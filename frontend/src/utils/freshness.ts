@@ -1,32 +1,11 @@
 /**
- * Provides freshness utility behavior shared by frontend workflows.
+ * Provides freshness and timestamp formatting utility behavior shared by frontend workflows.
  * Keeps non-UI policy and formatting rules reusable across components.
  */
-function clampAgeSeconds(ageSeconds: number): number {
-  if (!Number.isFinite(ageSeconds) || ageSeconds <= 0) {
-    return 0;
-  }
-  return Math.floor(ageSeconds);
-}
 
-/** Formats relative age for the shared frontend utility layer. */
-export function formatRelativeAge(ageSeconds: number): string {
-  const safeAgeSeconds = clampAgeSeconds(ageSeconds);
-
-  if (safeAgeSeconds < 60) {
-    return `${safeAgeSeconds}s ago`;
-  }
-
-  if (safeAgeSeconds < 3_600) {
-    return `${Math.floor(safeAgeSeconds / 60)}m ago`;
-  }
-
-  return `${Math.floor(safeAgeSeconds / 3_600)}h ago`;
-}
-
-/** Formats polling every for the shared frontend utility layer. */
+/** Formats polling cadence copy for the shared frontend utility layer. */
 export function formatPollingEvery(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined || seconds <= 0) {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) {
     return 'Polling every --';
   }
 
@@ -39,4 +18,22 @@ export function formatPollingEvery(seconds: number | null | undefined): string {
   }
 
   return `Polling every ${seconds}s`;
+}
+
+/**
+ * Formats an ISO/date timestamp string using the user's locale without ever returning
+ * "Invalid Date". Returns `emptyFallback` for blank/nullish input and the original string
+ * if parsing fails.
+ */
+export function formatTimestamp(dateStr?: string | null, emptyFallback = 'N/A'): string {
+  if (!dateStr || dateStr.trim() === '') {
+    return emptyFallback;
+  }
+
+  const date = new Date(dateStr);
+  if (Number.isNaN(date.getTime())) {
+    return dateStr;
+  }
+
+  return date.toLocaleString();
 }

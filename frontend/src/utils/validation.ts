@@ -110,19 +110,21 @@ export function validateIPOrHostname(value: string): string | null {
     return 'Invalid IP address or hostname';
   }
 
-  // Try hostname: total length <= 253, each label starts/ends with alphanumeric,
-  // may contain hyphens in the middle, and must contain at least one letter.
-  // Purely numeric labels (e.g. "12345") are rejected — they are not valid hostnames.
+  // Try hostname: total length <= 253, each label starts/ends with alphanumeric
+  // and may contain hyphens in the middle (RFC 1123). Intermediate numeric labels
+  // (e.g. "sw-core.10.corp.local") are allowed, while the final TLD label must
+  // contain at least one letter (rejecting bare numbers like "12345" and malformed
+  // IPv4 strings like "999.1.1.1").
   if (trimmed.length > 253) {
     return 'Invalid IP address or hostname';
   }
 
-  // Each label must start and end with alphanumeric, may contain hyphens in the middle,
-  // and must contain at least one letter (rejects bare numbers like "12345").
   const labelRegex = /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
   const hasLetter = /[a-zA-Z]/;
   const labels = trimmed.split('.');
-  const hostnameValid = labels.every((label) => labelRegex.test(label) && hasLetter.test(label));
+  const lastLabel = labels[labels.length - 1] ?? '';
+  const hostnameValid =
+    labels.every((label) => labelRegex.test(label)) && hasLetter.test(lastLabel);
   if (hostnameValid) {
     return null;
   }
@@ -153,28 +155,58 @@ export function validatePort(value: string | number, fieldName: string): string 
 }
 
 /**
+ * Strictly validates a local WinBox bridge TCP port (integer in 1..65535 with no extra
+ * characters, whitespace, path, or authority delimiters) and falls back to `fallback`.
+ */
+export function sanitizeBridgePort(
+  port: string | number | null | undefined,
+  fallback = '1337',
+): string {
+  if (typeof port === 'number') {
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+      return String(port);
+    }
+    return fallback;
+  }
+
+  if (typeof port === 'string' && /^[1-9]\d{0,4}$/.test(port)) {
+    const parsed = Number(port);
+    if (parsed >= 1 && parsed <= 65535) {
+      return port;
+    }
+  }
+
+  return fallback;
+}
+
+/**
  * Validates that a value is a valid http/https URL.
  * Empty values are treated as valid (URLs are optional fields).
  * Returns an error message string or null if valid.
  */
 export function validateURL(value: string, _fieldName: string): string | null {
-  if (value.trim() === '') {
+  const trimmed = value.trim();
+  if (trimmed === '') {
     return null;
   }
 
-  if (!value.startsWith('http://') && !value.startsWith('https://')) {
+  const lower = trimmed.toLowerCase();
+  if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
     return 'URL must start with http:// or https://';
   }
 
   try {
-    const url = new URL(value);
+    const url = new URL(trimmed);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return 'URL must start with http:// or https://';
+    }
     if (!url.hostname) {
       return 'URL must have a host';
     }
   } catch (err) {
     // new URL('http://') throws TypeError; distinguish "no host" from "malformed"
     const msg = err instanceof Error ? err.message : '';
-    if (msg.toLowerCase().includes('host') || value === 'http://' || value === 'https://') {
+    if (msg.toLowerCase().includes('host') || lower === 'http://' || lower === 'https://') {
       return 'URL must have a host';
     }
     return 'URL must start with http:// or https://';

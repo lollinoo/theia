@@ -987,7 +987,7 @@ describe('SettingsPanel — reliable autosave lifecycle', () => {
       await vi.advanceTimersByTimeAsync(500);
     });
 
-    expect(screen.getByText('Failed to save setting. Please try again.')).toBeInTheDocument();
+    expect(screen.getByText('disk full')).toBeInTheDocument();
   });
 
   it('sequences overlapping saves so an older completion cannot mark a newer value saved', async () => {

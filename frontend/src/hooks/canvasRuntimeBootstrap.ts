@@ -25,8 +25,12 @@ export function getCanvasRuntimeBootstrap(): CanvasRuntimeBootstrap | null {
 /** Publish canvas runtime bootstrap for the React hook lifecycle. */
 export function publishCanvasRuntimeBootstrap(bootstrap: CanvasRuntimeBootstrap): void {
   currentBootstrap = bootstrap;
-  for (const listener of listeners) {
-    listener(bootstrap);
+  for (const listener of [...listeners]) {
+    try {
+      listener(bootstrap);
+    } catch (error) {
+      console.error('Canvas runtime bootstrap listener failed:', error);
+    }
   }
 }
 
@@ -36,14 +40,23 @@ export function subscribeCanvasRuntimeBootstrap(
 ): () => void {
   listeners.add(listener);
   if (currentBootstrap !== null) {
-    listener(currentBootstrap);
+    try {
+      listener(currentBootstrap);
+    } catch (error) {
+      console.error('Canvas runtime bootstrap listener failed:', error);
+    }
   }
   return () => {
     listeners.delete(listener);
   };
 }
 
-/** Resets canvas runtime bootstrap for the React hook lifecycle. */
+/** Clears the cached canvas runtime bootstrap without detaching active subscribers. */
+export function clearCanvasRuntimeBootstrap(): void {
+  currentBootstrap = null;
+}
+
+/** Resets canvas runtime bootstrap and detaches all listeners (primarily for tests). */
 export function resetCanvasRuntimeBootstrap(): void {
   currentBootstrap = null;
   listeners.clear();

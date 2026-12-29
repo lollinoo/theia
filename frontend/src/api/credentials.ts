@@ -10,8 +10,10 @@ import {
 import { requestJSON, requestJSONWithBody } from './transport';
 
 // fetchCredentialProfiles loads saved credential profiles without revealing secrets.
-export async function fetchCredentialProfiles(): Promise<CredentialProfile[]> {
-  return parseCredentialProfilesResponse(await requestJSON('/api/v1/credential-profiles'));
+export async function fetchCredentialProfiles(signal?: AbortSignal): Promise<CredentialProfile[]> {
+  return parseCredentialProfilesResponse(
+    await requestJSON('/api/v1/credential-profiles', { signal }),
+  );
 }
 
 /** Describes the credential profile payload contract used by the frontend API boundary. */
@@ -28,9 +30,10 @@ export interface CredentialProfilePayload {
 // createCredentialProfile sends a new credential profile payload through the CSRF-aware transport.
 export async function createCredentialProfile(
   payload: CredentialProfilePayload,
+  signal?: AbortSignal,
 ): Promise<CredentialProfile> {
   return parseCredentialProfileResponse(
-    await requestJSONWithBody('/api/v1/credential-profiles', 'POST', payload),
+    await requestJSONWithBody('/api/v1/credential-profiles', 'POST', payload, { signal }),
   );
 }
 
@@ -38,17 +41,24 @@ export async function createCredentialProfile(
 export async function updateCredentialProfile(
   id: string,
   payload: CredentialProfilePayload,
+  signal?: AbortSignal,
 ): Promise<CredentialProfile> {
   return parseCredentialProfileResponse(
     await requestJSONWithBody(
       `/api/v1/credential-profiles/${encodeURIComponent(id)}`,
       'PUT',
       payload,
+      { signal },
     ),
   );
 }
 
 // deleteCredentialProfile removes one credential profile by ID.
-export async function deleteCredentialProfile(id: string): Promise<void> {
-  await requestJSONWithBody(`/api/v1/credential-profiles/${encodeURIComponent(id)}`, 'DELETE');
+export async function deleteCredentialProfile(id: string, signal?: AbortSignal): Promise<void> {
+  await requestJSONWithBody(
+    `/api/v1/credential-profiles/${encodeURIComponent(id)}`,
+    'DELETE',
+    undefined,
+    { signal },
+  );
 }

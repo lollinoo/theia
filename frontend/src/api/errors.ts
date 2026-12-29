@@ -33,6 +33,22 @@ export class RestoreOutcomeUnknownError extends Error {
 }
 
 /**
+ * Thrown by the API client when the backend returns a non-OK HTTP response
+ * that is not mapped to ValidationError or ServerError.
+ */
+export class ApiHttpError extends Error {
+  public readonly status: number;
+  public readonly path: string;
+
+  constructor(status: number, path: string, message: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+    this.path = path;
+  }
+}
+
+/**
  * Thrown by the API client when the backend returns a 500 Internal Server Error.
  * Contains an optional correlation ID for log lookup — displayed to the user as
  * "Something went wrong (ref: <correlationId>)" when present.

@@ -3,7 +3,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockResponse } from '../test/mockResponse';
-import { ServerError } from './errors';
+import { ApiHttpError, ServerError } from './errors';
 import { fetchRuntimeOverview } from './runtime';
 
 function validRuntimeOverview() {
@@ -49,12 +49,18 @@ describe('fetchRuntimeOverview', () => {
     });
   });
 
-  it('maps backend error payloads with the response status', async () => {
+  it('maps 4xx backend error payloads to ApiHttpError with the response status and masks 503 behind ServerError', async () => {
     vi.stubGlobal(
       'fetch',
       vi
         .fn()
-        .mockResolvedValue(
+        .mockResolvedValueOnce(
+          mockResponse(
+            { error: 'runtime access denied' },
+            { ok: false, status: 403, statusText: 'Forbidden' },
+          ),
+        )
+        .mockResolvedValueOnce(
           mockResponse(
             { error: 'runtime temporarily unavailable' },
             { ok: false, status: 503, statusText: 'Service Unavailable' },
@@ -62,9 +68,14 @@ describe('fetchRuntimeOverview', () => {
         ),
     );
 
-    await expect(fetchRuntimeOverview()).rejects.toThrow(
-      '/api/v1/runtime/overview failed: 503 runtime temporarily unavailable',
-    );
+    const forbiddenRequest = fetchRuntimeOverview();
+    await expect(forbiddenRequest).rejects.toBeInstanceOf(ApiHttpError);
+    await expect(forbiddenRequest).rejects.toMatchObject({
+      status: 403,
+      message: '/api/v1/runtime/overview failed: 403 runtime access denied',
+    });
+
+    await expect(fetchRuntimeOverview()).rejects.toBeInstanceOf(ServerError);
   });
 
   it('reuses the shared server error mapping for internal failures', async () => {

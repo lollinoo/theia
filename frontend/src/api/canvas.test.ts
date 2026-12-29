@@ -4,8 +4,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDocumentCookie } from '../test/documentCookie';
 import { mockResponse } from '../test/mockResponse';
+import { createArea } from './areas';
 import {
   addDeviceToCanvasMap,
+  CanvasTopologyFetchError,
   createCanvasMapArea,
   deleteCanvasMap,
   deleteCanvasMapArea,
@@ -13,15 +15,20 @@ import {
   duplicateCanvasMap,
   fetchCanvasBootstrap,
   fetchCanvasMapBootstrap,
+  fetchCanvasTopology,
   getCanvasBootstrapRequestKey,
+  invalidateCanvasBootstrapCache,
   removeDeviceFromCanvasMap,
   resetCanvasBootstrapRequestCache,
   saveCanvasMapLinkRoute,
+  setCanvasMapPrimary,
   updateCanvasMap,
   updateCanvasMapArea,
   updateCanvasMapDeviceAreas,
   updateCanvasMapDeviceVisualColor,
 } from './canvas';
+import { deleteDevice } from './device';
+import { ApiHttpError, ServerError } from './errors';
 
 function sampleTopologyPayload() {
   return {
@@ -270,5 +277,201 @@ describe('canvas API client', () => {
 
     await fetchCanvasMapBootstrap('map-1');
     expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it('invalidates both default and map-scoped caches on setCanvasMapPrimary and map mutations', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockResponse(sampleTopologyPayload()))
+      .mockResolvedValueOnce(mockResponse(sampleTopologyPayload()))
+      .mockResolvedValueOnce(mockResponse(sampleMapPayload('map-1')))
+      .mockResolvedValueOnce(mockResponse(sampleTopologyPayload()))
+      .mockResolvedValueOnce(mockResponse(sampleTopologyPayload()))
+      .mockResolvedValueOnce(mockResponse(sampleMapPayload('map-1')))
+      .mockResolvedValueOnce(mockResponse(sampleTopologyPayload()));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchCanvasBootstrap();
+    await fetchCanvasMapBootstrap('map-1');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await setCanvasMapPrimary('map-1');
+    await fetchCanvasBootstrap();
+    await fetchCanvasMapBootstrap('map-1');
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+
+    await updateCanvasMap('map-1', { name: 'Updated Primary' });
+    await fetchCanvasBootstrap();
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+  });
+
+  it('invalidates bootstrap cache from cross-module device and area mutations', async () => {
+    const areaPayload = {
+      data: {
+        id: 'area-1',
+        name: 'Core',
+        description: '',
+        color: '#3366ff',
+        created_at: '',
+        updated_at: '',
+      },
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockResponse(sampleTopologyPayload()))
+      .mockResolvedValueOnce(mockResponse(null, { status: 204 }))
+      .mockResolvedValueOnce(mockResponse(sampleTopologyPayload()))
+      .mockResolvedValueOnce(mockResponse(areaPayload))
+      .mockResolvedValueOnce(mockResponse(sampleTopologyPayload()));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchCanvasBootstrap();
+    await deleteDevice('dev-1');
+    await fetchCanvasBootstrap();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    await createArea({ name: 'Core', description: '', color: '#3366ff' });
+    await fetchCanvasBootstrap();
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it('prevents an older unforced bootstrap response from overwriting a newer force: true response', async () => {
+    let resolveStale!: (res: Response) => void;
+    let resolveFresh!: (res: Response) => void;
+    const stalePromise = new Promise<Response>((resolve) => {
+      resolveStale = resolve;
+    });
+    const freshPromise = new Promise<Response>((resolve) => {
+      resolveFresh = resolve;
+    });
+
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => stalePromise)
+      .mockImplementationOnce(() => freshPromise);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const staleRequest = fetchCanvasMapBootstrap('map-1');
+    const freshRequest = fetchCanvasMapBootstrap('map-1', { force: true });
+
+    resolveFresh(
+      mockResponse({
+        ...sampleTopologyPayload(),
+        topology_version: 'v2-fresh',
+      }),
+    );
+    const freshResult = await freshRequest;
+    expect(freshResult.topology.topology_version).toBe('v2-fresh');
+
+    resolveStale(
+      mockResponse({
+        ...sampleTopologyPayload(),
+        topology_version: 'v1-stale',
+      }),
+    );
+    await staleRequest;
+
+    const cachedResult = await fetchCanvasMapBootstrap('map-1');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(cachedResult.topology.topology_version).toBe('v2-fresh');
+  });
+
+  it('evicts expired cache entries and caps recent bootstrap entries to prevent unbounded growth', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .fn()
+        .mockImplementation((url: string) =>
+          Promise.resolve(mockResponse({ ...sampleTopologyPayload(), topology_version: url })),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      await fetchCanvasMapBootstrap('map-1');
+      await fetchCanvasMapBootstrap('map-2');
+      await fetchCanvasMapBootstrap('map-3');
+      await fetchCanvasMapBootstrap('map-4');
+      await fetchCanvasMapBootstrap('map-5');
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+
+      // map-1 was evicted when map-5 exceeded the 4-entry cap.
+      await fetchCanvasMapBootstrap('map-1');
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+
+      // map-5 is still cached before expiry.
+      await fetchCanvasMapBootstrap('map-5');
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+
+      // After the 2s reuse window expires, entries are pruned.
+      vi.advanceTimersByTime(2000);
+      await fetchCanvasMapBootstrap('map-5');
+      expect(fetchMock).toHaveBeenCalledTimes(7);
+
+      // Direct invalidation clears map and default keys.
+      invalidateCanvasBootstrapCache('map-5');
+      await fetchCanvasMapBootstrap('map-5');
+      expect(fetchMock).toHaveBeenCalledTimes(8);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('masks 5xx topology errors behind ServerError and preserves ApiHttpError for unsupported statuses', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        mockResponse(
+          { error: 'secret db error ref: topo-500' },
+          { ok: false, status: 500, statusText: 'Internal Server Error' },
+        ),
+      )
+      .mockResolvedValueOnce(
+        mockResponse(
+          { error: 'not implemented' },
+          { ok: false, status: 501, statusText: 'Not Implemented' },
+        ),
+      )
+      .mockResolvedValueOnce(
+        mockResponse(
+          { error: 'gateway failure' },
+          { ok: false, status: 503, statusText: 'Service Unavailable' },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchCanvasBootstrap()).rejects.toEqual(
+      new ServerError('Something went wrong (ref: topo-500)', 'topo-500'),
+    );
+
+    let unsupportedError: unknown;
+    try {
+      await fetchCanvasTopology();
+    } catch (error) {
+      unsupportedError = error;
+    }
+    expect(unsupportedError).toBeInstanceOf(CanvasTopologyFetchError);
+    expect(unsupportedError).toBeInstanceOf(ApiHttpError);
+    expect((unsupportedError as ApiHttpError).status).toBe(501);
+
+    await expect(fetchCanvasTopology()).rejects.toBeInstanceOf(ServerError);
+  });
+
+  it('forwards AbortSignal on bootstrap and topology fetches', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn().mockResolvedValue(mockResponse(sampleTopologyPayload()));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchCanvasBootstrap({ signal: controller.signal });
+    await fetchCanvasTopology('"etag-1"', controller.signal);
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/v1/canvas',
+      expect.objectContaining({ signal: controller.signal }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/v1/topology/canvas',
+      expect.objectContaining({ signal: controller.signal }),
+    );
   });
 });

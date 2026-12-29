@@ -3670,4 +3670,582 @@ describe('useWebSocket', () => {
       }),
     );
   });
+
+  it('ignores stale same-stream HTTP bootstraps after live WS deltas advance the cursor', () => {
+    const { result } = renderHook(() =>
+      useWebSocket('ws://localhost:8080/ws', null, { requireRuntimeBootstrap: true }),
+    );
+
+    publishRuntimeBootstrapSnapshot(
+      makeRuntimeSnapshot(50, '2026-01-01T00:00:00Z'),
+      100,
+      'rt-sha256:100',
+      RUNTIME_STREAM_ID,
+    );
+
+    act(() => {
+      mockInstance.simulateOpen();
+    });
+    mockInstance.send.mockClear();
+
+    sendFrames([
+      runtimeDeltaFrame({
+        baseVersion: 100,
+        version: 105,
+        streamId: RUNTIME_STREAM_ID,
+        delta: {
+          devices: { 'dev-1': { device_id: 'dev-1', cpu_percent: 88 } },
+          links: {},
+        },
+      }),
+    ]);
+
+    expectDeviceCpuPercent(result.current.snapshot, 88);
+
+    // Publish an older same-stream HTTP bootstrap (e.g., from a 2s response cache).
+    publishRuntimeBootstrapSnapshot(
+      makeRuntimeSnapshot(12, '2026-01-01T00:00:00Z'),
+      100,
+      'rt-sha256:100',
+      RUNTIME_STREAM_ID,
+    );
+
+    expectDeviceCpuPercent(result.current.snapshot, 88);
+    expect(getWebSocketDiagnostics().lastAppliedDeltaVersion).toBe('105');
+    expect(mockInstance.send).not.toHaveBeenCalled();
+
+    // Next delta built on v105 still applies cleanly without triggering base_version_mismatch.
+    sendFrames([
+      runtimeDeltaFrame({
+        baseVersion: 105,
+        version: 106,
+        streamId: RUNTIME_STREAM_ID,
+        delta: {
+          devices: { 'dev-1': { device_id: 'dev-1', cpu_percent: 91 } },
+          links: {},
+        },
+      }),
+    ]);
+    expectDeviceCpuPercent(result.current.snapshot, 91);
+    expect(getWebSocketDiagnostics().resyncRequiredCount).toBe(0);
+  });
+
+  it('clears orphaned recovery deadline timers and aborts in-flight HTTP fallback on newer HTTP bootstrap', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      runtimeOverviewResponse({
+        streamId: RUNTIME_STREAM_ID,
+        version: 30,
+        cpuPercent: 30,
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    renderHook(() =>
+      useWebSocket('ws://localhost:8080/ws', null, { requireRuntimeBootstrap: true }),
+    );
+
+    publishRuntimeBootstrapSnapshot(
+      makeRuntimeSnapshot(50, '2026-01-01T00:00:00Z'),
+      10,
+      'rt-sha256:10',
+      RUNTIME_STREAM_ID,
+    );
+    act(() => {
+      mockInstance.simulateOpen();
+    });
+
+    // Gen 1 recovery starts and arms a 5s deadline timer.
+    sendRuntimeGap({ baseVersion: 12, version: 13 });
+    expect(getWebSocketDiagnostics().runtimeRecoveryPhase).toBe('stream');
+
+    // After 1s, a newer HTTP bootstrap arrives and must clear Gen 1's deadline timer.
+    await advanceTimersByTime(1_000);
+    publishRuntimeBootstrapSnapshot(
+      makeRuntimeSnapshot(60, '2026-01-01T00:01:00Z'),
+      15,
+      'rt-sha256:15',
+      RUNTIME_STREAM_ID,
+    );
+    expect(getWebSocketDiagnostics().runtimeRecoveryPhase).toBe('idle');
+
+    // After 0.5s, a second gap enters Gen 2; it must arm its own 5s deadline and escalate to HTTP fallback.
+    await advanceTimersByTime(500);
+    sendRuntimeGap({ baseVersion: 18, version: 19 });
+    expect(getWebSocketDiagnostics().runtimeRecoveryPhase).toBe('stream');
+
+    await advanceTimersByTime(4_999);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await advanceTimersByTime(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getWebSocketDiagnostics().runtimeRecoveryPhase).toBe('http-fallback');
+  });
+
+  it('aborts an active HTTP fallback when a newer HTTP canvas bootstrap arrives', async () => {
+    let fallbackSignal: AbortSignal | undefined;
+    const deferredResponse = createDeferred<Response>();
+    const fetchMock = vi.fn((_path: RequestInfo | URL, options?: RequestInit) => {
+      fallbackSignal = options?.signal ?? undefined;
+      return deferredResponse.promise;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { result } = renderHook(() =>
+      useWebSocket('ws://localhost:8080/ws', null, { requireRuntimeBootstrap: true }),
+    );
+
+    publishRuntimeBootstrapSnapshot(
+      makeRuntimeSnapshot(50, '2026-01-01T00:00:00Z'),
+      10,
+      'rt-sha256:10',
+      RUNTIME_STREAM_ID,
+    );
+    act(() => {
+      mockInstance.simulateOpen();
+    });
+
+    sendRuntimeGap({ baseVersion: 12, version: 13 });
+    await advanceTimersByTime(5_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fallbackSignal?.aborted).toBe(false);
+
+    publishRuntimeBootstrapSnapshot(
+      makeRuntimeSnapshot(77, '2026-01-01T00:02:00Z'),
+      20,
+      'rt-sha256:20',
+      RUNTIME_STREAM_ID,
+    );
+
+    expect(fallbackSignal?.aborted).toBe(true);
+    expectDeviceCpuPercent(result.current.snapshot, 77);
+    expect(getWebSocketDiagnostics().runtimeRecoveryPhase).toBe('idle');
+    expect(mockInstance.close).not.toHaveBeenCalled();
+  });
+
+  it('sends hello immediately instead of stalling 5s when protocol-v2 recovery starts without a base snapshot', () => {
+    renderHook(() => useWebSocket('ws://localhost:8080/ws'));
+    act(() => {
+      mockInstance.simulateOpen();
+    });
+    mockInstance.send.mockClear();
+
+    sendFrames([readyFrame(42, RUNTIME_STREAM_ID, 'current')]);
+
+    expect(getWebSocketDiagnostics().runtimeRecoveryPhase).toBe('stream');
+    expect(sentControls()).toEqual([
+      {
+        type: 'hello',
+        payload: {
+          canvas_schema_version: 1,
+          runtime_protocol: 2,
+          subscriptions: {
+            runtime: true,
+            topology: true,
+            alerts: true,
+            details_device_id: null,
+          },
+        },
+      },
+    ]);
+  });
+
+  it('treats an older HTTP fallback as superseded when WS recovery already advanced on the same stream', async () => {
+    const deferredResponse = createDeferred<Response>();
+    const fetchMock = vi.fn(() => deferredResponse.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    const { result } = renderHook(() => useWebSocket('ws://localhost:8080/ws'));
+    openWithRuntimeSnapshot({ version: 10, cpuPercent: 50 });
+    mockInstance.send.mockClear();
+
+    sendRuntimeGap({ baseVersion: 12, version: 13 });
+    await advanceTimersByTime(5_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // WS snapshot advances to v200 while the slower HTTP fallback is still in flight.
+    sendFrames([
+      runtimeSnapshotFrame({
+        version: 200,
+        streamId: RUNTIME_STREAM_ID,
+        cpuPercent: 85,
+      }),
+    ]);
+    expectDeviceCpuPercent(result.current.snapshot, 85);
+
+    // HTTP fallback resolves with older v195 on the same stream; socket must stay open for ready(v200).
+    await resolveDeferredResponse(
+      deferredResponse,
+      runtimeOverviewResponse({
+        streamId: RUNTIME_STREAM_ID,
+        version: 195,
+        cpuPercent: 25,
+      }),
+    );
+
+    expectDeviceCpuPercent(result.current.snapshot, 85);
+    expect(mockInstance.close).not.toHaveBeenCalled();
+    expect(getWebSocketDiagnostics().runtimeRecoveryPhase).toBe('http-fallback');
+
+    sendFrames([readyFrame(200, RUNTIME_STREAM_ID, 'snapshot')]);
+    expect(getWebSocketDiagnostics()).toMatchObject({
+      runtimeRecoveryPhase: 'idle',
+      lastRuntimeRecoveryMode: 'snapshot',
+      lastAppliedSnapshotVersion: '200',
+    });
+    expect(mockInstance.close).not.toHaveBeenCalled();
+  });
+
+  it('fails fast without sending or arming a ready-barrier timer when socket closes before HTTP fallback finishes', async () => {
+    const deferredResponse = createDeferred<Response>();
+    const fetchMock = vi.fn(() => deferredResponse.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    renderHook(() => useWebSocket('ws://localhost:8080/ws'));
+    openWithRuntimeSnapshot({ version: 10, cpuPercent: 50 });
+    mockInstance.send.mockClear();
+    mockInstance.send.mockImplementation(() => {
+      if (mockInstance.readyState !== MockWebSocket.OPEN) {
+        throw new DOMException('socket is not open', 'InvalidStateError');
+      }
+    });
+
+    sendRuntimeGap({ baseVersion: 12, version: 13 });
+    await advanceTimersByTime(5_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sendsBeforeResolve = mockInstance.send.mock.calls.length;
+
+    mockInstance.readyState = MockWebSocket.CLOSING;
+
+    await resolveDeferredResponse(
+      deferredResponse,
+      runtimeOverviewResponse({
+        streamId: 'runtime-stream-2',
+        version: 20,
+        cpuPercent: 60,
+      }),
+    );
+
+    expect(mockInstance.send).toHaveBeenCalledTimes(sendsBeforeResolve);
+    expect(mockInstance.close).toHaveBeenCalledTimes(1);
+    expect(getWebSocketDiagnostics().runtimeRecoveryPhase).toBe('failed');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('requests recovery when a malformed snapshot frame fails parsing', () => {
+    const dispatchSpy = spyOnDispatchEvent();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    // Protocol-v2 lineage: malformed snapshot triggers stream recovery without closing the socket.
+    const { unmount } = renderHook(() => useWebSocket('ws://localhost:8080/ws'));
+    openWithRuntimeSnapshot({ version: 10, cpuPercent: 50 });
+    mockInstance.send.mockClear();
+
+    sendFrames([
+      {
+        type: 'snapshot',
+        payload: {
+          version: 11,
+          runtime_stream_id: RUNTIME_STREAM_ID,
+          snapshot: { devices: { 'dev-1': { operational_status: 'broken' } }, links: {} },
+        },
+      },
+    ]);
+
+    expect(mockInstance.close).not.toHaveBeenCalled();
+    expect(sentControls()).toEqual([
+      {
+        type: 'resume_runtime',
+        payload: {
+          runtime_stream_id: RUNTIME_STREAM_ID,
+          runtime_version: 10,
+        },
+      },
+    ]);
+    expect(getWebSocketDiagnostics().lastRejectedDeltaReason).toBe('invalid_snapshot_payload');
+    unmount();
+
+    // Legacy lineage: malformed snapshot triggers legacy resync.
+    resetCanvasDiagnostics();
+    renderHook(() => useWebSocket('ws://localhost:8080/ws'));
+    act(() => {
+      mockInstance.simulateOpen();
+    });
+    sendFrames([
+      {
+        type: 'snapshot',
+        payload: {
+          version: 1,
+          snapshot: { devices: { 'dev-1': { operational_status: 'broken' } }, links: {} },
+        },
+      },
+    ]);
+
+    expect(mockInstance.close).toHaveBeenCalled();
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: BACKEND_RESYNC_REQUIRED_EVENT,
+        detail: { scope: 'overview', reason: 'client_resync_scheduled' },
+      }),
+    );
+    expect(getWebSocketDiagnostics().lastRejectedDeltaReason).toBe('invalid_snapshot_payload');
+  });
+
+  it('defers alert state updates while paused and deduplicates identical alert and polling health payloads', () => {
+    const { result, rerender } = renderHook(
+      ({ paused }: { paused: boolean }) =>
+        useWebSocket('ws://localhost:8080/ws', null, { runtimeUpdatesPaused: paused }),
+      { initialProps: { paused: false } },
+    );
+
+    act(() => {
+      mockInstance.simulateOpen();
+    });
+
+    const alertPayload = {
+      version: 1,
+      alerts: [
+        {
+          device_id: 'dev-1',
+          severity: 'warning',
+          alert_name: 'CpuHigh',
+          state: 'firing',
+          summary: 'cpu high',
+        },
+      ],
+    };
+    const pollingHealthPayload = {
+      essential_overloaded: false,
+      degraded_risk: true,
+      essential_queue_lag_seconds: 2.5,
+      deadline_miss_total: 1,
+      active_workers: 16,
+      configured_workers: 32,
+      queues: {
+        essential: {
+          ready_depth: 2,
+          lag_seconds: 1.5,
+          active_workers: 8,
+          configured_workers: 16,
+        },
+      },
+      warnings: [{ code: 'lag', message: 'queue lagging' }],
+    };
+
+    sendFrames([
+      { type: 'alert', payload: alertPayload },
+      { type: 'polling_health_changed', payload: pollingHealthPayload },
+    ]);
+
+    const firstAlertsRef = result.current.alerts;
+    const firstPollingHealthRef = result.current.pollingHealth;
+
+    // Identical payloads with new object identities preserve state references.
+    sendFrames([
+      {
+        type: 'alert',
+        payload: { version: 2, alerts: alertPayload.alerts.map((alert) => ({ ...alert })) },
+      },
+      {
+        type: 'polling_health_changed',
+        payload: {
+          ...pollingHealthPayload,
+          queues: { essential: { ...pollingHealthPayload.queues.essential } },
+          warnings: [{ ...pollingHealthPayload.warnings[0] }],
+        },
+      },
+    ]);
+
+    expect(result.current.alerts).toBe(firstAlertsRef);
+    expect(result.current.pollingHealth).toBe(firstPollingHealthRef);
+
+    // Pause updates, push a new alert, verify deferred until resume.
+    act(() => {
+      rerender({ paused: true });
+    });
+
+    sendFrames([
+      {
+        type: 'alert',
+        payload: {
+          version: 3,
+          alerts: [
+            {
+              device_id: 'dev-2',
+              severity: 'critical',
+              alert_name: 'DeviceDown',
+              state: 'firing',
+              summary: 'unreachable',
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(result.current.alerts).toBe(firstAlertsRef);
+
+    act(() => {
+      rerender({ paused: false });
+    });
+
+    expect(result.current.alerts).toEqual([
+      {
+        device_id: 'dev-2',
+        severity: 'critical',
+        alert_name: 'DeviceDown',
+        state: 'firing',
+        summary: 'unreachable',
+      },
+    ]);
+  });
+
+  it('skips connected and pollingHealth React state updates when tracking options are disabled', () => {
+    let renderCount = 0;
+    const { result } = renderHook(() => {
+      renderCount += 1;
+      return useWebSocket('ws://localhost:8080/ws', null, {
+        trackConnected: false,
+        trackPollingHealth: false,
+      });
+    });
+
+    const rendersAfterMount = renderCount;
+
+    act(() => {
+      mockInstance.simulateOpen();
+      mockInstance.simulateMessage({
+        type: 'polling_health_changed',
+        payload: {
+          essential_overloaded: true,
+          degraded_risk: false,
+          essential_queue_lag_seconds: 5,
+          deadline_miss_total: 2,
+          active_workers: 8,
+          configured_workers: 8,
+        },
+      });
+    });
+
+    expect(renderCount).toBe(rendersAfterMount);
+    expect(result.current.connected).toBe(false);
+    expect(result.current.pollingHealth).toBeNull();
+    expect(getWebSocketDiagnostics().connected).toBe(true);
+  });
+
+  it('applies bounded randomized jitter to reconnect backoff delays', () => {
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    renderHook(() => useWebSocket('ws://localhost:8080/ws'));
+
+    act(() => {
+      mockInstance.simulateOpen();
+      mockInstance.simulateClose();
+    });
+
+    // At Math.random() === 0, attempt 0 uses 0.75 * 1000 = 750ms.
+    act(() => {
+      vi.advanceTimersByTime(749);
+    });
+    expect(mockInstances).toHaveLength(1);
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(mockInstances).toHaveLength(2);
+
+    // At Math.random() === 1 (clamped close to 1), attempt 1 uses ~2000ms (> 1500ms).
+    randomSpy.mockReturnValue(0.999);
+    act(() => {
+      mockInstances[1]?.simulateClose();
+    });
+    act(() => {
+      vi.advanceTimersByTime(1_500);
+    });
+    expect(mockInstances).toHaveLength(2);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(mockInstances).toHaveLength(3);
+  });
+
+  it('avoids spamming backend-session-check-required on consecutive failed reconnect attempts', () => {
+    const dispatchSpy = spyOnDispatchEvent();
+    renderHook(() => useWebSocket('ws://localhost:8080/ws'));
+
+    // Opened socket disconnects -> triggers one session check.
+    act(() => {
+      mockInstance.simulateOpen();
+      mockInstance.simulateClose();
+    });
+    const sessionCheckEvents = () =>
+      dispatchSpy.mock.calls.filter(([event]) => event.type === 'backend-session-check-required');
+    expect(sessionCheckEvents()).toHaveLength(1);
+
+    // Consecutive reconnect attempts fail without opening -> no extra session checks.
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    act(() => {
+      mockInstances[1]?.simulateClose();
+    });
+    expect(sessionCheckEvents()).toHaveLength(1);
+
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    act(() => {
+      mockInstances[2]?.simulateClose();
+    });
+    expect(sessionCheckEvents()).toHaveLength(1);
+
+    // Once a reconnect succeeds and later closes, session check fires again.
+    act(() => {
+      vi.advanceTimersByTime(4_000);
+    });
+    act(() => {
+      mockInstances[3]?.simulateOpen();
+      mockInstances[3]?.simulateClose();
+    });
+    expect(sessionCheckEvents()).toHaveLength(2);
+  });
+
+  it('resets reconnect attempt backoff and detail subscription tracking when url changes', () => {
+    const dispatchSpy = spyOnDispatchEvent();
+    const { rerender } = renderHook(
+      ({ wsUrl }: { wsUrl: string }) => useWebSocket(wsUrl, PRIMARY_DETAIL_DEVICE_ID),
+      { initialProps: { wsUrl: 'ws://localhost:8080/ws?v=1' } },
+    );
+
+    act(() => {
+      mockInstance.simulateOpen();
+      mockInstance.simulateClose();
+      vi.advanceTimersByTime(1_000);
+      mockInstances[1]?.simulateClose();
+      vi.advanceTimersByTime(2_000);
+    });
+
+    dispatchSpy.mockClear();
+
+    // Switching URL must reset reconnectAttemptRef and lastSubscribedDeviceIdRef.
+    act(() => {
+      rerender({ wsUrl: 'ws://localhost:8080/ws?v=2' });
+    });
+
+    const freshSocket = mockInstance;
+    act(() => {
+      freshSocket.simulateOpen();
+    });
+
+    expect(dispatchSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'backend-reconnected' }),
+    );
+    expect(freshSocket.send).toHaveBeenCalledWith(
+      JSON.stringify({
+        type: 'subscribe_detail',
+        payload: { device_id: PRIMARY_DETAIL_DEVICE_ID },
+      }),
+    );
+
+    // First disconnect on the new URL reconnects within attempt-0 backoff (<= 1000ms).
+    const countBeforeClose = mockInstances.length;
+    act(() => {
+      freshSocket.simulateClose();
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(mockInstances).toHaveLength(countBeforeClose + 1);
+  });
 });

@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDocumentCookie } from '../test/documentCookie';
 import { mockResponse } from '../test/mockResponse';
+import { fetchCanvasBootstrap, resetCanvasBootstrapRequestCache } from './canvas';
 import {
   applyDeviceImportTopologyLayout,
   commitDeviceImport,
@@ -16,7 +17,7 @@ import {
   previewDeviceImport,
   retryDeviceImportTopologyRun,
 } from './deviceImport';
-import { ValidationError } from './errors';
+import { ApiHttpError, ServerError, ValidationError } from './errors';
 
 function validPreviewPayload(): Record<string, unknown> {
   return {
@@ -294,8 +295,13 @@ describe('device import client', () => {
       status: 503,
       statusText: 'Service Unavailable',
       backendError: 'device import store unavailable',
-      expectedMessage:
-        '/api/v1/admin/device-imports/commit failed: 503 device import store unavailable',
+      expectedMessage: 'Something went wrong',
+    },
+    {
+      status: 422,
+      statusText: 'Unprocessable Entity',
+      backendError: 'device import rejected',
+      expectedMessage: '/api/v1/admin/device-imports/commit failed: 422 device import rejected',
     },
   ])(
     'preserves ordered partial commit results from an HTTP $status response',
@@ -469,5 +475,86 @@ describe('device import client', () => {
   ])('rejects malformed response: $name', ({ parse }) => {
     expect(parse).toThrow(ValidationError);
     expect(parse).toThrow(/Invalid device import response/);
+  });
+
+  it('maps HTTP 413 preview and commit errors to an actionable device import ValidationError', async () => {
+    const file = new File(['- targets: ["router.example.net"]\n'], 'targets.yml');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        mockResponse(
+          { error: 'request entity too large' },
+          { ok: false, status: 413, statusText: 'Content Too Large' },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      previewDeviceImport({
+        file,
+        metrics_mode: 'prometheus',
+        map_id: '11111111-1111-1111-1111-111111111111',
+      }),
+    ).rejects.toEqual(new ValidationError('Import files are limited to 2 MiB and 5,000 targets'));
+
+    await expect(
+      commitDeviceImport(
+        {
+          file,
+          metrics_mode: 'prometheus',
+          map_id: '11111111-1111-1111-1111-111111111111',
+        },
+        'sha256:preview',
+      ),
+    ).rejects.toEqual(new ValidationError('Import files are limited to 2 MiB and 5,000 targets'));
+  });
+
+  it('rethrows non-404 errors from fetchActiveDeviceImportTopologyRun', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        mockResponse({ error: 'forbidden' }, { ok: false, status: 403, statusText: 'Forbidden' }),
+      )
+      .mockResolvedValueOnce(
+        mockResponse({ error: 'db crash ref: imp-500' }, { ok: false, status: 500 }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchActiveDeviceImportTopologyRun('map-1')).rejects.toBeInstanceOf(ApiHttpError);
+    await expect(fetchActiveDeviceImportTopologyRun('map-1')).rejects.toBeInstanceOf(ServerError);
+  });
+
+  it('invalidates the canvas bootstrap cache and forwards AbortSignal on commitDeviceImport', async () => {
+    resetCanvasBootstrapRequestCache();
+    const controller = new AbortController();
+    const file = new File(['- targets: ["router.example.net"]\n'], 'targets.yml');
+    const topology = { devices: [], links: [], areas: [], link_routes: {} };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockResponse(topology))
+      .mockResolvedValueOnce(mockResponse(validCommitPayload()))
+      .mockResolvedValueOnce(mockResponse(topology));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchCanvasBootstrap();
+    await commitDeviceImport(
+      {
+        file,
+        metrics_mode: 'snmp',
+        map_id: '11111111-1111-1111-1111-111111111111',
+        snmp_profile_id: '33333333-3333-3333-3333-333333333333',
+      },
+      'sha256:preview',
+      controller.signal,
+    );
+    await fetchCanvasBootstrap();
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/v1/admin/device-imports/commit',
+      expect.objectContaining({ signal: controller.signal }),
+    );
+    resetCanvasBootstrapRequestCache();
   });
 });

@@ -437,6 +437,27 @@ describe('parseCanvasTopologyResponse', () => {
     expect(parseCanvasTopologyResponse(canvasTopologyPayload()).map).toBeUndefined();
   });
 
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+    'ignores invalid runtime_version %s in canvas topology responses',
+    (runtimeVersion) => {
+      expect(
+        parseCanvasTopologyResponse(canvasTopologyPayload({ runtime_version: runtimeVersion }))
+          .runtime_version,
+      ).toBeUndefined();
+    },
+  );
+
+  it('preserves zero and safe integer runtime_version values in canvas topology responses', () => {
+    expect(
+      parseCanvasTopologyResponse(canvasTopologyPayload({ runtime_version: 0 })).runtime_version,
+    ).toBe(0);
+    expect(
+      parseCanvasTopologyResponse(
+        canvasTopologyPayload({ runtime_version: Number.MAX_SAFE_INTEGER }),
+      ).runtime_version,
+    ).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
   it('rejects invalid present map metadata', () => {
     expect(() => parseCanvasTopologyResponse(canvasTopologyPayload({ map: 'map-1' }))).toThrow(
       'invalid canvas map payload',

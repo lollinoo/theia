@@ -7,14 +7,18 @@ import { setDocumentCookie } from '../test/documentCookie';
 import { mockResponse } from '../test/mockResponse';
 import {
   type CreateDevicePayload,
+  checkDeviceAddressReachability,
   createBridgeLaunchRequest,
   createDevice,
+  createLink,
+  fetchDeviceInterfaces,
   fetchDevices,
   fetchLinks,
+  fetchOrphanDevices,
   testSNMPConnection,
   testSSHConnection,
 } from './device';
-import { ValidationError } from './errors';
+import { ApiHttpError, ServerError, ValidationError } from './errors';
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -157,5 +161,74 @@ describe('device client', () => {
       error: 'SSH connection to 10.8.20.1 failed: SSH host key mismatch for 10.8.20.1:22',
       error_code: 'ssh_host_key_mismatch',
     });
+  });
+
+  it('preserves typed ServerError and ApiHttpError without re-wrapping on device and link reads', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        mockResponse({ error: 'db crash ref: dev-1' }, { ok: false, status: 500 }),
+      )
+      .mockResolvedValueOnce(mockResponse({ error: 'forbidden' }, { ok: false, status: 403 }))
+      .mockResolvedValueOnce(mockResponse({ error: 'bad gateway' }, { ok: false, status: 502 }))
+      .mockResolvedValueOnce(mockResponse({ error: 'not found' }, { ok: false, status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchDevices()).rejects.toEqual(
+      new ServerError('Something went wrong (ref: dev-1)', 'dev-1'),
+    );
+    await expect(fetchOrphanDevices()).rejects.toBeInstanceOf(ApiHttpError);
+    await expect(fetchLinks()).rejects.toBeInstanceOf(ServerError);
+    await expect(fetchDeviceInterfaces('dev-1')).rejects.toMatchObject({
+      name: 'ApiHttpError',
+      status: 404,
+    });
+  });
+
+  it('guards null responses and non-finite link speeds without throwing TypeError', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockResponse(null))
+      .mockResolvedValueOnce(mockResponse(null))
+      .mockResolvedValueOnce(mockResponse(null))
+      .mockResolvedValueOnce(mockResponse(null))
+      .mockResolvedValueOnce(
+        mockResponse({
+          data: {
+            id: 'link-1',
+            source_device_id: 'dev-1',
+            source_if_name: 'eth0',
+            target_device_id: 'dev-2',
+            target_if_name: 'eth1',
+            source_if_speed: Number.NaN,
+            target_if_speed: Number.POSITIVE_INFINITY,
+          },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(checkDeviceAddressReachability('dev-1', controller.signal)).resolves.toEqual([]);
+    await expect(testSNMPConnection('dev-1')).resolves.toMatchObject({ success: false });
+    await expect(testSSHConnection('dev-1')).resolves.toMatchObject({ success: false });
+    await expect(createBridgeLaunchRequest('dev-1')).rejects.toThrow(
+      'invalid bridge launch response',
+    );
+    await expect(
+      createLink({
+        source_device_id: 'dev-1',
+        source_if_name: 'eth0',
+        target_device_id: 'dev-2',
+        target_if_name: 'eth1',
+      }),
+    ).resolves.toMatchObject({
+      source_if_speed: 0,
+      target_if_speed: 0,
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/v1/devices/dev-1/addresses/reachability',
+      expect.objectContaining({ signal: controller.signal }),
+    );
   });
 });

@@ -13,6 +13,7 @@ import {
   parseAdminUsersEnvelope,
 } from './adminParsers';
 import type { AuthUser } from './auth';
+import { recordField } from './parsers';
 import { requestJSON, requestJSONWithBody } from './transport';
 
 /** Describes the admin dashboard stats contract used by the frontend API boundary. */
@@ -78,68 +79,96 @@ export interface AdminPasswordResetResponse {
 }
 
 // fetchAdminDashboard loads admin summary counters and recent audit logs.
-export async function fetchAdminDashboard(): Promise<AdminDashboardResponse> {
-  return parseAdminDashboard(await requestJSON('/api/v1/admin/dashboard'));
+export async function fetchAdminDashboard(signal?: AbortSignal): Promise<AdminDashboardResponse> {
+  return parseAdminDashboard(await requestJSON('/api/v1/admin/dashboard', { signal }));
 }
 
 // fetchAdminUsers loads safe admin user rows without exposing secret-bearing fields.
-export async function fetchAdminUsers(): Promise<AuthUser[]> {
-  return parseAdminUsersEnvelope(await requestJSON('/api/v1/admin/users'));
+export async function fetchAdminUsers(signal?: AbortSignal): Promise<AuthUser[]> {
+  return parseAdminUsersEnvelope(await requestJSON('/api/v1/admin/users', { signal }));
 }
 
 // fetchAdminRoles loads available roles and their permission keys.
-export async function fetchAdminRoles(): Promise<AdminRole[]> {
-  return parseAdminRolesEnvelope(await requestJSON('/api/v1/admin/roles'));
+export async function fetchAdminRoles(signal?: AbortSignal): Promise<AdminRole[]> {
+  return parseAdminRolesEnvelope(await requestJSON('/api/v1/admin/roles', { signal }));
 }
 
 // fetchAdminPermissions loads global admin permission keys.
-export async function fetchAdminPermissions(): Promise<string[]> {
-  return parseAdminPermissionsEnvelope(await requestJSON('/api/v1/admin/permissions'));
+export async function fetchAdminPermissions(signal?: AbortSignal): Promise<string[]> {
+  return parseAdminPermissionsEnvelope(await requestJSON('/api/v1/admin/permissions', { signal }));
 }
 
 // fetchAdminAuditLogs loads recent admin audit logs.
-export async function fetchAdminAuditLogs(): Promise<AdminAuditLog[]> {
-  return parseAdminAuditLogsEnvelope(await requestJSON('/api/v1/admin/audit-logs'));
+export async function fetchAdminAuditLogs(signal?: AbortSignal): Promise<AdminAuditLog[]> {
+  return parseAdminAuditLogsEnvelope(await requestJSON('/api/v1/admin/audit-logs', { signal }));
 }
 
 // createAdminUser creates an admin-managed user and parses the safe response user.
-export async function createAdminUser(payload: CreateAdminUserPayload): Promise<AuthUser> {
-  return parseAdminUserEnvelope(await requestJSONWithBody('/api/v1/admin/users', 'POST', payload));
+export async function createAdminUser(
+  payload: CreateAdminUserPayload,
+  signal?: AbortSignal,
+): Promise<AuthUser> {
+  return parseAdminUserEnvelope(
+    await requestJSONWithBody('/api/v1/admin/users', 'POST', payload, { signal }),
+  );
 }
 
 // updateAdminUser patches admin-managed user profile fields.
 export async function updateAdminUser(
   id: string,
   payload: UpdateAdminUserPayload,
+  signal?: AbortSignal,
 ): Promise<AuthUser> {
   return parseAdminUserEnvelope(
-    await requestJSONWithBody(`/api/v1/admin/users/${encodeURIComponent(id)}`, 'PATCH', payload),
+    await requestJSONWithBody(`/api/v1/admin/users/${encodeURIComponent(id)}`, 'PATCH', payload, {
+      signal,
+    }),
   );
 }
 
 // setAdminUserStatus updates account status and parses the safe response user.
-export async function setAdminUserStatus(id: string, status: string): Promise<AuthUser> {
+export async function setAdminUserStatus(
+  id: string,
+  status: string,
+  signal?: AbortSignal,
+): Promise<AuthUser> {
   return parseAdminUserEnvelope(
-    await requestJSONWithBody(`/api/v1/admin/users/${encodeURIComponent(id)}/status`, 'PATCH', {
-      status,
-    }),
+    await requestJSONWithBody(
+      `/api/v1/admin/users/${encodeURIComponent(id)}/status`,
+      'PATCH',
+      { status },
+      { signal },
+    ),
   );
 }
 
 // assignAdminUserRole assigns one role to a user and parses the safe response user.
-export async function assignAdminUserRole(userId: string, roleId: string): Promise<AuthUser> {
+export async function assignAdminUserRole(
+  userId: string,
+  roleId: string,
+  signal?: AbortSignal,
+): Promise<AuthUser> {
   return parseAdminUserEnvelope(
-    await requestJSONWithBody(`/api/v1/admin/users/${encodeURIComponent(userId)}/roles`, 'POST', {
-      role_id: roleId,
-    }),
+    await requestJSONWithBody(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/roles`,
+      'POST',
+      { role_id: roleId },
+      { signal },
+    ),
   );
 }
 
 // removeAdminUserRole removes one role assignment from a user.
-export async function removeAdminUserRole(userId: string, roleId: string): Promise<void> {
+export async function removeAdminUserRole(
+  userId: string,
+  roleId: string,
+  signal?: AbortSignal,
+): Promise<void> {
   await requestJSONWithBody(
     `/api/v1/admin/users/${encodeURIComponent(userId)}/roles/${encodeURIComponent(roleId)}`,
     'DELETE',
+    undefined,
+    { signal },
   );
 }
 
@@ -147,25 +176,29 @@ export async function removeAdminUserRole(userId: string, roleId: string): Promi
 export async function updateAdminRolePermissions(
   roleId: string,
   permissions: string[],
+  signal?: AbortSignal,
 ): Promise<AdminRole> {
   const payload = await requestJSONWithBody(
     `/api/v1/admin/roles/${encodeURIComponent(roleId)}/permissions`,
     'PATCH',
     { permissions },
+    { signal },
   );
-  const record =
-    typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {};
+  const record = recordField(payload) ?? {};
   return parseAdminRole(record.role);
 }
 
 // createAdminPasswordReset creates a reset token while preserving the legacy token fallback.
 export async function createAdminPasswordReset(
   userId: string,
+  signal?: AbortSignal,
 ): Promise<AdminPasswordResetResponse> {
   return parseAdminPasswordResetResponse(
     await requestJSONWithBody(
       `/api/v1/admin/users/${encodeURIComponent(userId)}/password-reset`,
       'POST',
+      undefined,
+      { signal },
     ),
   );
 }

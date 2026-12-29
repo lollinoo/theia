@@ -38,3 +38,13 @@ export function recordField(value: unknown): Record<string, unknown> | undefined
     ? (value as Record<string, unknown>)
     : undefined;
 }
+
+// finiteNumberField returns a finite numeric field or the fallback value.
+export function finiteNumberField(
+  record: Record<string, unknown> | undefined,
+  key: string,
+  fallback = 0,
+): number {
+  const value = record?.[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}

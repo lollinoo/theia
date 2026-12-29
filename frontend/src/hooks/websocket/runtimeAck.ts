@@ -31,11 +31,20 @@ interface RuntimeAckSchedulerOptions {
   clearTimeoutFn?: (timer: TimerHandle) => void;
 }
 
+// Wrap global timer methods so `this` always binds to `globalThis` instead of throwing Illegal invocation.
+function defaultSetTimeout(handler: () => void, timeout: number): TimerHandle {
+  return globalThis.setTimeout(handler, timeout);
+}
+
+function defaultClearTimeout(timer: TimerHandle): void {
+  globalThis.clearTimeout(timer);
+}
+
 /** Creates a scheduler that retains only the newest same-stream pending cursor. */
 export function createRuntimeAckScheduler({
   send,
-  setTimeoutFn = globalThis.setTimeout,
-  clearTimeoutFn = globalThis.clearTimeout,
+  setTimeoutFn = defaultSetTimeout,
+  clearTimeoutFn = defaultClearTimeout,
 }: RuntimeAckSchedulerOptions): RuntimeAckScheduler {
   let streamId: string | null = null;
   let lastSentVersion = -1;

@@ -11,18 +11,20 @@ import {
   type RestoreStatus,
   type RestoreStatusPhase,
 } from '../types/api';
+import { finiteNumberField, recordField } from './parsers';
 
 // parseInstanceBackup normalizes backend backup rows while preserving existing field defaults.
-export function parseInstanceBackup(data: Record<string, unknown>): InstanceBackup {
+export function parseInstanceBackup(value: unknown): InstanceBackup {
+  const data = recordField(value) ?? {};
   const status = typeof data.status === 'string' ? data.status : 'running';
   const trigger = typeof data.trigger === 'string' ? data.trigger : 'manual';
   const progress = parseInstanceBackupProgress(data.progress);
   return {
     id: typeof data.id === 'string' ? data.id : '',
     file_name: typeof data.file_name === 'string' ? data.file_name : '',
-    size_bytes: typeof data.size_bytes === 'number' ? data.size_bytes : 0,
+    size_bytes: finiteNumberField(data, 'size_bytes'),
     sha256: typeof data.sha256 === 'string' ? data.sha256 : '',
-    migration_version: typeof data.migration_version === 'number' ? data.migration_version : 0,
+    migration_version: finiteNumberField(data, 'migration_version'),
     status: (['running', 'success', 'failed', 'cancelled'].includes(status)
       ? status
       : 'running') as InstanceBackupStatus,
@@ -35,28 +37,28 @@ export function parseInstanceBackup(data: Record<string, unknown>): InstanceBack
 
 // parseInstanceBackupProgress preserves optional progress metadata without requiring complete counters.
 export function parseInstanceBackupProgress(value: unknown): InstanceBackupProgress | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const record = value as Record<string, unknown>;
+  const record = recordField(value);
+  if (!record) return undefined;
   return {
     phase: typeof record.phase === 'string' ? record.phase : '',
     message: typeof record.message === 'string' ? record.message : '',
-    current: typeof record.current === 'number' ? record.current : 0,
-    total: typeof record.total === 'number' ? record.total : 0,
+    current: finiteNumberField(record, 'current'),
+    total: finiteNumberField(record, 'total'),
   };
 }
 
 // parseRestoreReport normalizes dry-run and restore responses with zero-value defaults.
-export function parseRestoreReport(data: Record<string, unknown>): RestoreReport {
+export function parseRestoreReport(value: unknown): RestoreReport {
+  const data = recordField(value) ?? {};
   return {
     valid: typeof data.valid === 'boolean' ? data.valid : false,
-    migration_version: typeof data.migration_version === 'number' ? data.migration_version : 0,
+    migration_version: finiteNumberField(data, 'migration_version'),
     created_at: typeof data.created_at === 'string' ? data.created_at : '',
-    db_size_bytes: typeof data.db_size_bytes === 'number' ? data.db_size_bytes : 0,
-    backup_file_count: typeof data.backup_file_count === 'number' ? data.backup_file_count : 0,
-    total_size_bytes: typeof data.total_size_bytes === 'number' ? data.total_size_bytes : 0,
+    db_size_bytes: finiteNumberField(data, 'db_size_bytes'),
+    backup_file_count: finiteNumberField(data, 'backup_file_count'),
+    total_size_bytes: finiteNumberField(data, 'total_size_bytes'),
     needs_migration: typeof data.needs_migration === 'boolean' ? data.needs_migration : false,
-    current_migration_version:
-      typeof data.current_migration_version === 'number' ? data.current_migration_version : 0,
+    current_migration_version: finiteNumberField(data, 'current_migration_version'),
     message: typeof data.message === 'string' ? data.message : '',
   };
 }
@@ -76,15 +78,15 @@ const restoreStatusPhases: RestoreStatusPhase[] = [
 
 /** Parses restore status for the frontend API boundary. */
 export function parseRestoreStatus(data: unknown): RestoreStatus | null {
-  if (!data || typeof data !== 'object') return null;
-  const record = data as Record<string, unknown>;
+  const record = recordField(data);
+  if (!record) return null;
   const phase = typeof record.phase === 'string' ? record.phase : '';
   return {
     operation_id: typeof record.operation_id === 'string' ? record.operation_id : '',
     phase: (restoreStatusPhases.includes(phase as RestoreStatusPhase)
       ? phase
       : 'validation_passed') as RestoreStatusPhase,
-    attempt_count: typeof record.attempt_count === 'number' ? record.attempt_count : 0,
+    attempt_count: finiteNumberField(record, 'attempt_count'),
     last_error: typeof record.last_error === 'string' ? record.last_error : '',
     missing_key_id: typeof record.missing_key_id === 'string' ? record.missing_key_id : '',
     created_at: typeof record.created_at === 'string' ? record.created_at : '',
@@ -94,10 +96,10 @@ export function parseRestoreStatus(data: unknown): RestoreStatus | null {
 
 /** Parses encryption key onboarding status for the frontend API boundary. */
 export function parseEncryptionKeyStatus(data: unknown): EncryptionKeyStatus {
-  if (!data || typeof data !== 'object') {
+  const record = recordField(data);
+  if (!record) {
     return { active_key_id: '', key_ids: [], acknowledged: true, managed_by_env: false };
   }
-  const record = data as Record<string, unknown>;
   return {
     active_key_id: typeof record.active_key_id === 'string' ? record.active_key_id : '',
     key_ids: Array.isArray(record.key_ids)

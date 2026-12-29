@@ -3,13 +3,19 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  type AlertDTO,
+  alertStatusForDevice,
+  buildAlertStatusByDeviceMap,
   type DeviceRuntimeDTO,
+  isSafeRuntimeVersion,
   type LinkRuntimeDTO,
   mergeRuntimeDeltaPatch,
   mergeSnapshotDelta,
   parseDeviceRuntime,
   parseLinkRuntime,
   parseWSMessage,
+  type ReadyWSMessage,
+  type ResyncRequiredWSMessage,
   type RuntimeDeltaEnvelopePayload,
   type SnapshotDeltaEnvelopePayload,
   type SnapshotEnvelopePayload,
@@ -562,6 +568,98 @@ describe('parseWSMessage', () => {
       alerts: [],
     });
   });
+
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+    'ignores invalid runtime/alert version %s across optional websocket envelopes',
+    (invalidVersion) => {
+      const ready = parseWSMessage({
+        type: 'ready',
+        payload: {
+          runtime_version: invalidVersion,
+          alert_version: invalidVersion,
+        },
+      }) as ReadyWSMessage;
+      expect(ready.payload.runtime_version).toBeUndefined();
+      expect(ready.payload.alert_version).toBeUndefined();
+
+      const snapshot = parseWSMessage({
+        type: 'snapshot',
+        payload: {
+          version: invalidVersion,
+          snapshot: { devices: {}, links: {} },
+        },
+      }) as { payload: SnapshotEnvelopePayload };
+      expect(snapshot.payload.version).toBeNull();
+
+      expect(() =>
+        parseWSMessage({
+          type: 'snapshot_delta',
+          payload: {
+            base_version: invalidVersion,
+            version: invalidVersion,
+            delta: { devices: {}, links: {} },
+          },
+        }),
+      ).toThrow('invalid snapshot delta base_version');
+
+      expect(() =>
+        parseWSMessage({
+          type: 'runtime_delta',
+          payload: {
+            base_version: invalidVersion,
+            version: invalidVersion,
+            delta: { devices: {}, links: {} },
+          },
+        }),
+      ).toThrow('invalid runtime delta base_version');
+
+      const resync = parseWSMessage({
+        type: 'resync_required',
+        payload: {
+          scope: 'overview',
+          reason: 'state_changes_dropped',
+          strategy: 'stream',
+          target_version: invalidVersion,
+        },
+      }) as ResyncRequiredWSMessage;
+      expect(resync.payload.target_version).toBeUndefined();
+
+      const alert = parseWSMessage({
+        type: 'alert',
+        payload: {
+          version: invalidVersion,
+          alerts: [],
+        },
+      }) as { payload: { version?: number; alerts: AlertDTO[] } };
+      expect(alert.payload.version).toBeUndefined();
+
+      const nullAlert = parseWSMessage({
+        type: 'alert',
+        payload: {
+          version: invalidVersion,
+          alerts: null,
+        },
+      }) as { payload: { version?: number; alerts: AlertDTO[] } };
+      expect(nullAlert.payload.version).toBeUndefined();
+    },
+  );
+});
+
+describe('isSafeRuntimeVersion', () => {
+  it('accepts non-negative safe integers and rejects invalid values', () => {
+    expect(isSafeRuntimeVersion(0)).toBe(true);
+    expect(isSafeRuntimeVersion(42)).toBe(true);
+    expect(isSafeRuntimeVersion(Number.MAX_SAFE_INTEGER)).toBe(true);
+
+    expect(isSafeRuntimeVersion(-1)).toBe(false);
+    expect(isSafeRuntimeVersion(1.5)).toBe(false);
+    expect(isSafeRuntimeVersion(Number.NaN)).toBe(false);
+    expect(isSafeRuntimeVersion(Number.POSITIVE_INFINITY)).toBe(false);
+    expect(isSafeRuntimeVersion(Number.MAX_SAFE_INTEGER + 1)).toBe(false);
+    expect(isSafeRuntimeVersion('42')).toBe(false);
+    expect(isSafeRuntimeVersion(null)).toBe(false);
+    expect(isSafeRuntimeVersion(undefined)).toBe(false);
+  });
 });
 
 describe('mergeSnapshotDelta', () => {
@@ -664,6 +762,36 @@ describe('mergeSnapshotDelta', () => {
     expect(result.devices['dev-1']).toEqual(delta.devices['dev-1']);
     expect(result.devices['dev-1'].last_polled_at).toBeNull();
     expect(result.devices['dev-1'].cpu_percent).toBeNull();
+  });
+
+  it('returns the existing snapshot reference unchanged for empty deltas', () => {
+    const existing = makeSnapshot({
+      devices: { 'dev-1': makeDeviceRuntime() },
+      links: { 'link-1': makeLinkRuntime() },
+    });
+
+    expect(mergeSnapshotDelta(existing, makeSnapshot())).toBe(existing);
+  });
+
+  it('preserves untouched sub-map references when only one side of the delta is populated', () => {
+    const existing = makeSnapshot({
+      devices: { 'dev-1': makeDeviceRuntime() },
+      links: { 'link-1': makeLinkRuntime() },
+    });
+
+    const deviceOnly = mergeSnapshotDelta(
+      existing,
+      makeSnapshot({ devices: { 'dev-1': makeDeviceRuntime({ cpu_percent: 80 }) } }),
+    );
+    expect(deviceOnly).not.toBe(existing);
+    expect(deviceOnly.links).toBe(existing.links);
+
+    const linkOnly = mergeSnapshotDelta(
+      existing,
+      makeSnapshot({ links: { 'link-1': makeLinkRuntime({ rx_bps: 999 }) } }),
+    );
+    expect(linkOnly).not.toBe(existing);
+    expect(linkOnly.devices).toBe(existing.devices);
   });
 });
 
@@ -1089,5 +1217,79 @@ describe('parseSnapshotPayload', () => {
         },
       }),
     ).toThrow('invalid snapshot payload');
+  });
+});
+
+describe('alertStatusForDevice and buildAlertStatusByDeviceMap', () => {
+  const sampleAlerts: AlertDTO[] = [
+    {
+      device_id: 'dev-warning',
+      severity: 'warning',
+      alert_name: 'CpuHigh',
+      state: 'firing',
+      summary: 'cpu high',
+    },
+    {
+      device_id: 'dev-critical-first',
+      severity: 'critical',
+      alert_name: 'DeviceDown',
+      state: 'firing',
+      summary: 'down',
+    },
+    {
+      device_id: 'dev-critical-first',
+      severity: 'warning',
+      alert_name: 'CpuHigh',
+      state: 'firing',
+      summary: 'cpu high',
+    },
+    {
+      device_id: 'dev-critical-second',
+      severity: 'warning',
+      alert_name: 'CpuHigh',
+      state: 'firing',
+      summary: 'cpu high',
+    },
+    {
+      device_id: 'dev-critical-second',
+      severity: 'critical',
+      alert_name: 'DeviceDown',
+      state: 'firing',
+      summary: 'down',
+    },
+    {
+      device_id: 'dev-resolved',
+      severity: 'critical',
+      alert_name: 'DeviceDown',
+      state: 'resolved',
+      summary: 'recovered',
+    },
+    {
+      device_id: 'dev-info',
+      severity: 'info',
+      alert_name: 'Notice',
+      state: 'firing',
+      summary: 'info only',
+    },
+  ];
+
+  it('derives device alert status in a single pass with critical overriding warning', () => {
+    expect(alertStatusForDevice('dev-warning', sampleAlerts)).toBe('degraded');
+    expect(alertStatusForDevice('dev-critical-first', sampleAlerts)).toBe('down');
+    expect(alertStatusForDevice('dev-critical-second', sampleAlerts)).toBe('down');
+    expect(alertStatusForDevice('dev-resolved', sampleAlerts)).toBe('normal');
+    expect(alertStatusForDevice('dev-info', sampleAlerts)).toBe('normal');
+    expect(alertStatusForDevice('dev-missing', sampleAlerts)).toBe('normal');
+  });
+
+  it('indexes active firing alert severities into a per-device map in one pass', () => {
+    const statusByDevice = buildAlertStatusByDeviceMap(sampleAlerts);
+
+    expect(statusByDevice.get('dev-warning')).toBe('degraded');
+    expect(statusByDevice.get('dev-critical-first')).toBe('down');
+    expect(statusByDevice.get('dev-critical-second')).toBe('down');
+    expect(statusByDevice.get('dev-resolved')).toBeUndefined();
+    expect(statusByDevice.get('dev-info')).toBeUndefined();
+    expect(statusByDevice.size).toBe(3);
   });
 });

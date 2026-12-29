@@ -2,35 +2,43 @@
  * Coordinates runtime update pause state and side effects for consuming components.
  * Owns cleanup-sensitive lifecycle work so callers receive stable state and actions.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const runtimeUpdatePauseIdleDelayMs = 1500;
 
 /**
- * Keeps runtime WebSocket updates paused briefly after canvas interaction ends.
- * This prevents background deltas from moving nodes while drag/selection gestures are settling.
+ * Keeps runtime WebSocket updates paused during canvas interactions and briefly after they end.
+ * Pause engages synchronously during render when interaction starts (avoiding a double render
+ * and 1-render leak window) and clears after the post-interaction cooldown elapses.
  */
 export function useRuntimeUpdatePause(canvasInteractionActive: boolean): boolean {
-  const [runtimeUpdatesPaused, setRuntimeUpdatesPaused] = useState(false);
+  const [cooldownActive, setCooldownActive] = useState(false);
+  const wasInteractionActiveRef = useRef(canvasInteractionActive);
+
+  // Preserve continuity on the exact render interaction ends before the cooldown effect commits.
+  const enteringCooldown = wasInteractionActiveRef.current && !canvasInteractionActive;
 
   useEffect(() => {
     if (canvasInteractionActive) {
-      setRuntimeUpdatesPaused(true);
+      wasInteractionActiveRef.current = true;
       return;
     }
 
-    if (!runtimeUpdatesPaused) {
+    if (!wasInteractionActiveRef.current && !cooldownActive) {
       return;
     }
+
+    wasInteractionActiveRef.current = false;
+    setCooldownActive(true);
 
     const timer = window.setTimeout(() => {
-      setRuntimeUpdatesPaused(false);
+      setCooldownActive(false);
     }, runtimeUpdatePauseIdleDelayMs);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [canvasInteractionActive, runtimeUpdatesPaused]);
+  }, [canvasInteractionActive]);
 
-  return runtimeUpdatesPaused;
+  return canvasInteractionActive || cooldownActive || enteringCooldown;
 }
