@@ -464,4 +464,102 @@ describe('LinkCreatePanel — handleSubmit catch handles typed errors', () => {
       expect(screen.getByText('link already exists between these ports')).toBeInTheDocument();
     });
   });
+
+  it('shows Loading ports... while interface fetches are pending and surfaces fetch errors', async () => {
+    const sourceFetch = deferred<InterfaceInfo[]>();
+    vi.mocked(fetchDeviceInterfaces).mockImplementation((deviceId: string) => {
+      if (deviceId === 'dev-p1') return sourceFetch.promise;
+      return Promise.reject(new Error('failed to query ports'));
+    });
+
+    render(
+      <LinkCreatePanel
+        devices={[physical1, physical2]}
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+        initialSourceDeviceId="dev-p1"
+        initialTargetDeviceId="dev-p2"
+      />,
+    );
+
+    expect(screen.getAllByRole('option', { name: 'Loading ports...' }).length).toBeGreaterThan(0);
+    expect(
+      screen.queryByRole('option', { name: 'No ports available yet' }),
+    ).not.toBeInTheDocument();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('failed to query ports');
+  });
+
+  it('refreshes selected device interfaces and reports refresh errors when Refresh is clicked', async () => {
+    mockPhysicalInterfaces();
+    const onRefreshDevices = vi.fn().mockRejectedValueOnce(new Error('refresh failed'));
+
+    render(
+      <LinkCreatePanel
+        devices={[physical1, physical2]}
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+        onRefreshDevices={onRefreshDevices}
+        initialSourceDeviceId="dev-p1"
+        initialTargetDeviceId="dev-p2"
+      />,
+    );
+
+    await screen.findAllByText(/ether1/);
+    const callsBefore = vi.mocked(fetchDeviceInterfaces).mock.calls.length;
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    });
+
+    expect(onRefreshDevices).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetchDeviceInterfaces).mock.calls.length).toBe(callsBefore + 2);
+    expect(await screen.findByText('refresh failed')).toBeInTheDocument();
+  });
+
+  it('prevents duplicate createLink submissions and ignores completion after unmount', async () => {
+    mockPhysicalInterfaces();
+    const { createLink } = await import('../api/client');
+    const createRequest = deferred<unknown>();
+    const onCreated = vi.fn();
+    vi.mocked(createLink).mockImplementationOnce(() => createRequest.promise as never);
+
+    const { unmount } = render(
+      <LinkCreatePanel
+        devices={[physical1, physical2]}
+        onCreated={onCreated}
+        onClose={vi.fn()}
+        initialSourceDeviceId="dev-p1"
+        initialTargetDeviceId="dev-p2"
+      />,
+    );
+
+    await screen.findAllByText(/ether1/);
+    const selects = screen.getAllByRole('combobox');
+    fireEvent.change(selects[0], { target: { value: 'ether1' } });
+    fireEvent.change(selects[1], { target: { value: 'ether1' } });
+
+    const form = selects[0].closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(createLink).toHaveBeenCalledTimes(1);
+
+    unmount();
+    await act(async () => {
+      createRequest.resolve({ id: 'link-1' });
+    });
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it('focuses the device search input via effect when opening the dropdown', () => {
+    render(
+      <LinkCreatePanel devices={[physical1, physical2]} onCreated={vi.fn()} onClose={vi.fn()} />,
+    );
+
+    const [sourceDropdownButton] = screen.getAllByRole('button', { name: 'Select device...' });
+    fireEvent.click(sourceDropdownButton);
+
+    const searchInput = screen.getByPlaceholderText('Search by IP or name...');
+    expect(searchInput).toHaveFocus();
+  });
 });

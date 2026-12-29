@@ -180,13 +180,16 @@ describe('deviceFormModels', () => {
     expect(next.snmp.privPassword).toBe('priv-pass');
   });
 
-  it('does not overwrite current secrets from redacted SNMP profile metadata', () => {
+  it('preserves redacted community for v2c profiles while clearing unused v3 credentials', () => {
     const form = {
       ...createAddDeviceFormModel(),
       snmp: {
         ...createAddDeviceFormModel().snmp,
+        version: '3' as const,
         community: 'current-community',
+        authProtocol: 'SHA-256',
         authPassword: 'current-auth',
+        privProtocol: 'AES',
         privPassword: 'current-priv',
       },
     };
@@ -204,7 +207,123 @@ describe('deviceFormModels', () => {
       updated_at: '',
     });
 
+    expect(next.snmp.version).toBe('2c');
     expect(next.snmp.community).toBe('current-community');
+    expect(next.snmp.authProtocol).toBe('');
+    expect(next.snmp.authPassword).toBe('');
+    expect(next.snmp.privProtocol).toBe('');
+    expect(next.snmp.privPassword).toBe('');
+  });
+
+  it('clears auth and priv secrets and protocols when applying noAuthNoPriv after authPriv', () => {
+    const form = {
+      ...createAddDeviceFormModel(),
+      snmp: {
+        ...createAddDeviceFormModel().snmp,
+        version: '3' as const,
+        username: 'old-user',
+        securityLevel: 'authPriv',
+        authProtocol: 'SHA-512',
+        authPassword: 'stale-auth-password',
+        privProtocol: 'AES',
+        privPassword: 'stale-priv-password',
+      },
+    };
+    const next = applySNMPProfile(form, {
+      id: 'profile-noauth',
+      name: 'NoAuth Profile',
+      description: '',
+      snmp: {
+        version: '3',
+        username: 'readonly-user',
+        security_level: 'noAuthNoPriv',
+      },
+      created_at: '',
+      updated_at: '',
+    });
+
+    expect(next.snmp).toMatchObject({
+      version: '3',
+      community: '',
+      username: 'readonly-user',
+      securityLevel: 'noAuthNoPriv',
+      authProtocol: '',
+      authPassword: '',
+      privProtocol: '',
+      privPassword: '',
+    });
+  });
+
+  it('clears priv secret and protocol when applying authNoPriv after authPriv', () => {
+    const form = {
+      ...createAddDeviceFormModel(),
+      snmp: {
+        ...createAddDeviceFormModel().snmp,
+        version: '3' as const,
+        username: 'old-user',
+        securityLevel: 'authPriv',
+        authProtocol: 'SHA',
+        authPassword: 'old-auth-password',
+        privProtocol: 'AES',
+        privPassword: 'stale-priv-password',
+      },
+    };
+    const next = applySNMPProfile(form, {
+      id: 'profile-auth-only',
+      name: 'AuthNoPriv Profile',
+      description: '',
+      snmp: {
+        version: '3',
+        username: 'auth-user',
+        security_level: 'authNoPriv',
+        auth_protocol: 'SHA-256',
+        auth_password: 'new-auth-password',
+      },
+      created_at: '',
+      updated_at: '',
+    });
+
+    expect(next.snmp).toMatchObject({
+      version: '3',
+      community: '',
+      username: 'auth-user',
+      securityLevel: 'authNoPriv',
+      authProtocol: 'SHA-256',
+      authPassword: 'new-auth-password',
+      privProtocol: '',
+      privPassword: '',
+    });
+  });
+
+  it('preserves redacted v3 secrets when auth_password_set and priv_password_set are true', () => {
+    const form = {
+      ...createAddDeviceFormModel(),
+      snmp: {
+        ...createAddDeviceFormModel().snmp,
+        version: '3' as const,
+        community: 'stale-community',
+        authPassword: 'current-auth',
+        privPassword: 'current-priv',
+      },
+    };
+    const next = applySNMPProfile(form, {
+      id: 'profile-redacted-v3',
+      name: 'Redacted v3',
+      description: '',
+      snmp: {
+        version: '3',
+        username: 'v3-user',
+        security_level: 'authPriv',
+        auth_protocol: 'SHA',
+        priv_protocol: 'AES',
+        auth_password_set: true,
+        priv_password_set: true,
+      },
+      created_at: '',
+      updated_at: '',
+    });
+
+    expect(next.snmp.community).toBe('');
     expect(next.snmp.authPassword).toBe('current-auth');
     expect(next.snmp.privPassword).toBe('current-priv');
   });

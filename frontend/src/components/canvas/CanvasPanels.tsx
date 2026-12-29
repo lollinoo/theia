@@ -2,7 +2,7 @@
  * Defines canvas panels behavior for the topology canvas.
  * Documents how canonical topology data is projected into the interactive view layer.
  */
-import { useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   checkDeviceAddressReachability,
@@ -13,30 +13,61 @@ import {
 } from '../../api/client';
 import type { Area, Device, Link } from '../../types/api';
 import type { AlertDTO } from '../../types/metrics';
-import { AddDevicePanel } from '../AddDevicePanel';
-import { AlertsPanel } from '../AlertsPanel';
-import { BulkEditPanel } from '../BulkEditPanel';
 import type { DeviceNode } from '../DeviceCard';
-import { DeviceConfigPanel } from '../DeviceConfigPanel';
-import {
-  type DeviceAddressReachabilityPanelState,
-  DeviceDetailsPanel,
-} from '../DeviceDetailsPanel';
+import type { DeviceAddressReachabilityPanelState } from '../DeviceDetailsPanel';
 import {
   resolveDeviceMonitoringState,
   sanitizeDeviceMetricsForDisplay,
 } from '../deviceVisualState';
-import { LinkCreatePanel } from '../LinkCreatePanel';
-import { LinkDetailsPanel } from '../LinkDetailsPanel';
-import {
-  DeviceInterfaceStatsPanelRoute,
-  LinkInterfaceStatsPanelRoute,
-} from './InterfaceStatsPanelRoutes';
 import { buildAlertsPanelModel } from './panelAdapters';
 import type { RuntimeState } from './runtimeAdapters';
 
+const LazyAddDevicePanel = lazy(() =>
+  import('../AddDevicePanel').then((module) => ({ default: module.AddDevicePanel })),
+);
+const LazyAlertsPanel = lazy(() =>
+  import('../AlertsPanel').then((module) => ({ default: module.AlertsPanel })),
+);
+const LazyBulkEditPanel = lazy(() =>
+  import('../BulkEditPanel').then((module) => ({ default: module.BulkEditPanel })),
+);
+const LazyDeviceConfigPanel = lazy(() =>
+  import('../DeviceConfigPanel').then((module) => ({ default: module.DeviceConfigPanel })),
+);
+const LazyDeviceDetailsPanel = lazy(() =>
+  import('../DeviceDetailsPanel').then((module) => ({ default: module.DeviceDetailsPanel })),
+);
+const LazyDeviceInterfaceStatsPanelRoute = lazy(() =>
+  import('./InterfaceStatsPanelRoutes').then((module) => ({
+    default: module.DeviceInterfaceStatsPanelRoute,
+  })),
+);
+const LazyLinkInterfaceStatsPanelRoute = lazy(() =>
+  import('./InterfaceStatsPanelRoutes').then((module) => ({
+    default: module.LinkInterfaceStatsPanelRoute,
+  })),
+);
+const LazyLinkCreatePanel = lazy(() =>
+  import('../LinkCreatePanel').then((module) => ({ default: module.LinkCreatePanel })),
+);
+const LazyLinkDetailsPanel = lazy(() =>
+  import('../LinkDetailsPanel').then((module) => ({ default: module.LinkDetailsPanel })),
+);
+
 const emptyAlerts: AlertDTO[] = [];
+const emptyAreas: Area[] = [];
 const mutationOnlyPanelTypes = new Set(['addDevice', 'create-link', 'bulkEdit']);
+const EMPTY_ADDRESS_REACHABILITY_STATE: DeviceAddressReachabilityPanelState = {
+  results: [],
+  loading: false,
+  error: null,
+};
+const MAX_ADDRESS_REACHABILITY_CACHE_ENTRIES = 32;
+
+const panelSuspenseFallback = <div className="p-4 text-sm text-on-bg-secondary">Loading...</div>;
+const interfacesSuspenseFallback = (
+  <div className="p-4 text-sm text-on-bg-secondary">Loading interface details...</div>
+);
 
 function sameAreaIds(first: string[] = [], second: string[] = []): boolean {
   if (first.length !== second.length) return false;
@@ -91,7 +122,7 @@ export function CanvasPanels({
   alerts = emptyAlerts,
   devices,
   topologyLinks,
-  topologyAreas = [],
+  topologyAreas = emptyAreas,
   loadTopology,
   requestNewNodePlacement,
   setDevices,
@@ -109,6 +140,36 @@ export function CanvasPanels({
     Map<string, DeviceAddressReachabilityPanelState>
   >(new Map());
   const addressReachabilityRequestRef = useRef(new Map<string, number>());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      addressReachabilityRequestRef.current.clear();
+    };
+  }, []);
+
+  const isAlertsPanelOpen = panelContent?.type === 'alerts';
+  const alertsPanelModel = useMemo(
+    () => (isAlertsPanelOpen ? buildAlertsPanelModel({ alerts, runtimeState }) : null),
+    [isAlertsPanelOpen, alerts, runtimeState],
+  );
+
+  const bulkEditDeviceIds = useMemo(() => {
+    if (panelContent?.type !== 'bulkEdit') return null;
+    const data = panelContent.data as { deviceIds?: string[] } | undefined;
+    return data?.deviceIds && data.deviceIds.length > 0 ? data.deviceIds : null;
+  }, [panelContent]);
+
+  const bulkEditSelectedDevices = useMemo(() => {
+    if (!bulkEditDeviceIds) return null;
+    const devicesById = new Map(devices.map((device) => [device.id, device]));
+    const selected = bulkEditDeviceIds
+      .map((id) => devicesById.get(id))
+      .filter((device): device is Device => device !== undefined);
+    return selected.length > 0 ? selected : null;
+  }, [bulkEditDeviceIds, devices]);
 
   function actionErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : 'Address action failed';
@@ -120,8 +181,27 @@ export function CanvasPanels({
   ) {
     setAddressReachabilityByDevice((prev) => {
       const next = new Map(prev);
-      const current = prev.get(deviceId) ?? { results: [], loading: false, error: null };
+      const current = prev.get(deviceId) ?? EMPTY_ADDRESS_REACHABILITY_STATE;
+      next.delete(deviceId);
       next.set(deviceId, { ...current, ...patch });
+      while (next.size > MAX_ADDRESS_REACHABILITY_CACHE_ENTRIES) {
+        const oldestKey = next.keys().next().value;
+        if (oldestKey === undefined) break;
+        next.delete(oldestKey);
+      }
+      return next;
+    });
+  }
+
+  function clearAddressReachabilityState(deviceId: string) {
+    addressReachabilityRequestRef.current.set(
+      deviceId,
+      (addressReachabilityRequestRef.current.get(deviceId) ?? 0) + 1,
+    );
+    setAddressReachabilityByDevice((prev) => {
+      if (!prev.has(deviceId)) return prev;
+      const next = new Map(prev);
+      next.delete(deviceId);
       return next;
     });
   }
@@ -135,14 +215,20 @@ export function CanvasPanels({
 
     try {
       const results = await checkDeviceAddressReachability(deviceId);
-      if (addressReachabilityRequestRef.current.get(deviceId) !== requestId) {
+      if (
+        !mountedRef.current ||
+        addressReachabilityRequestRef.current.get(deviceId) !== requestId
+      ) {
         return [];
       }
 
       updateAddressReachabilityState(deviceId, { loading: false, results, error: null });
       return results;
     } catch (error) {
-      if (addressReachabilityRequestRef.current.get(deviceId) !== requestId) {
+      if (
+        !mountedRef.current ||
+        addressReachabilityRequestRef.current.get(deviceId) !== requestId
+      ) {
         return [];
       }
 
@@ -163,7 +249,7 @@ export function CanvasPanels({
   }
 
   return (
-    <>
+    <Suspense fallback={panelSuspenseFallback}>
       {panelContent?.type === 'interfaceStats' &&
         (() => {
           const data = panelContent.data as { linkId?: string } | undefined;
@@ -176,7 +262,7 @@ export function CanvasPanels({
             if (!currentSource || !currentTarget)
               return <div className="text-on-bg-secondary text-sm">No data available.</div>;
             return (
-              <LinkInterfaceStatsPanelRoute
+              <LazyLinkInterfaceStatsPanelRoute
                 link={link}
                 sourceDevice={currentSource}
                 targetDevice={currentTarget}
@@ -186,9 +272,7 @@ export function CanvasPanels({
           }
           return <div className="text-on-bg-secondary text-sm">No data available.</div>;
         })()}
-      {panelContent?.type === 'alerts' && (
-        <AlertsPanel model={buildAlertsPanelModel({ alerts, runtimeState })} />
-      )}
+      {isAlertsPanelOpen && alertsPanelModel && <LazyAlertsPanel model={alertsPanelModel} />}
       {panelContent?.type === 'deviceDetails' &&
         (() => {
           const data = panelContent.data as { deviceId?: string } | undefined;
@@ -196,9 +280,10 @@ export function CanvasPanels({
             ? devices.find((candidate) => candidate.id === data.deviceId)
             : undefined;
           if (!device) return null;
-          const addressReachabilityState = addressReachabilityByDevice.get(device.id);
+          const addressReachabilityState =
+            addressReachabilityByDevice.get(device.id) ?? EMPTY_ADDRESS_REACHABILITY_STATE;
           return (
-            <DeviceDetailsPanel
+            <LazyDeviceDetailsPanel
               device={device}
               detailMetrics={runtimeState.devicesById.get(device.id)?.metrics ?? null}
               onCheckAddressReachability={handleCheckAddressReachability}
@@ -215,23 +300,27 @@ export function CanvasPanels({
                         ip: address.address,
                         addresses: buildPromotedAddressPayloads(device, addressId),
                       });
+                      if (!mountedRef.current) return;
+                      clearAddressReachabilityState(device.id);
                       await loadTopology(true);
                     }
               }
               interfaceStats={
                 device.device_type !== 'virtual' ? (
-                  <DeviceInterfaceStatsPanelRoute
-                    device={device}
-                    runtimeState={runtimeState}
-                    links={topologyLinks}
-                  />
+                  <Suspense fallback={interfacesSuspenseFallback}>
+                    <LazyDeviceInterfaceStatsPanelRoute
+                      device={device}
+                      runtimeState={runtimeState}
+                      links={topologyLinks}
+                    />
+                  </Suspense>
                 ) : undefined
               }
             />
           );
         })()}
       {panelContent?.type === 'addDevice' && (
-        <AddDevicePanel
+        <LazyAddDevicePanel
           areas={topologyAreas}
           devices={devices}
           mapContext={mapId ? { mapId } : undefined}
@@ -242,7 +331,7 @@ export function CanvasPanels({
         />
       )}
       {panelContent?.type === 'create-link' && (
-        <LinkCreatePanel
+        <LazyLinkCreatePanel
           devices={devices}
           onCreated={() => {
             setPanelContent(null);
@@ -251,7 +340,9 @@ export function CanvasPanels({
           onClose={() => setPanelContent(null)}
           onRefreshDevices={async () => {
             const refreshedDevices = await fetchDevices();
-            setDevices(refreshedDevices);
+            if (mountedRef.current) {
+              setDevices(refreshedDevices);
+            }
           }}
           initialSourceDeviceId={
             (panelContent.data as { initialSourceDeviceId?: string })?.initialSourceDeviceId
@@ -268,7 +359,7 @@ export function CanvasPanels({
             const liveLink =
               topologyLinks.find((candidate) => candidate.id === data.link!.id) ?? data.link;
             return (
-              <LinkDetailsPanel
+              <LazyLinkDetailsPanel
                 link={liveLink}
                 readOnly={!editMode || mutationBlocked}
                 devices={devices}
@@ -294,7 +385,7 @@ export function CanvasPanels({
             : undefined;
           if (device) {
             return (
-              <DeviceConfigPanel
+              <LazyDeviceConfigPanel
                 device={device}
                 readOnly={!editMode || mutationBlocked}
                 isVirtual={device.device_type === 'virtual'}
@@ -306,6 +397,7 @@ export function CanvasPanels({
                   const mapScopedAreaChanged =
                     Boolean(mapId && onRemoveDeviceFromMap) &&
                     !sameAreaIds(device.area_ids ?? [], updated.area_ids ?? []);
+                  clearAddressReachabilityState(updated.id);
                   setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
                   setNodes((prev) =>
                     prev.map((n) =>
@@ -343,6 +435,7 @@ export function CanvasPanels({
                   }
                 }}
                 onDeviceDeleted={() => {
+                  clearAddressReachabilityState(device.id);
                   setPanelContent(null);
                   void loadTopology(true);
                 }}
@@ -355,57 +448,77 @@ export function CanvasPanels({
           }
           return null;
         })()}
-      {panelContent?.type === 'bulkEdit' &&
-        (() => {
-          const data = panelContent.data as { deviceIds?: string[] } | undefined;
-          if (data?.deviceIds && data.deviceIds.length > 1) {
-            const selectedDevices = data.deviceIds
-              .map((id) => devices.find((d) => d.id === id))
-              .filter((d): d is Device => d !== undefined);
-            if (selectedDevices.length < 2) return null;
-            return (
-              <BulkEditPanel
-                devices={selectedDevices}
-                areas={topologyAreas}
-                mapContext={mapId ? { mapId, mapName } : undefined}
-                onDevicesUpdated={(updatedDevices) => {
-                  const updatedMap = new Map(updatedDevices.map((d) => [d.id, d]));
-                  setDevices((prev) => prev.map((d) => updatedMap.get(d.id) ?? d));
-                  setNodes((nds) =>
-                    nds.map((n) => {
-                      const u = updatedMap.get(n.id);
-                      return u
-                        ? {
-                            ...n,
-                            data: {
-                              ...n.data,
-                              device: u,
-                              runtime: {
-                                ...n.data.runtime,
-                                monitoringState: resolveDeviceMonitoringState(u),
-                              },
-                              isVirtual: u.device_type === 'virtual',
-                              subtype: resolveVirtualSubtype(u),
-                            },
-                          }
-                        : n;
-                    }),
-                  );
-                  // Re-open bulk panel with fresh device data
-                  setPanelContent({
-                    type: 'bulkEdit',
-                    data: { deviceIds: data.deviceIds },
-                  });
-                }}
-                onDevicesDeleted={() => {
-                  setPanelContent(null);
-                  void loadTopology(true);
-                }}
-              />
+      {panelContent?.type === 'bulkEdit' && bulkEditDeviceIds && bulkEditSelectedDevices && (
+        <LazyBulkEditPanel
+          devices={bulkEditSelectedDevices}
+          areas={topologyAreas}
+          mapContext={mapId ? { mapId, mapName } : undefined}
+          onDevicesUpdated={(updatedDevices) => {
+            const updatedMap = new Map(updatedDevices.map((d) => [d.id, d]));
+            for (const updated of updatedDevices) {
+              clearAddressReachabilityState(updated.id);
+            }
+            setDevices((prev) => prev.map((d) => updatedMap.get(d.id) ?? d));
+            setNodes((nds) =>
+              nds.map((n) => {
+                const u = updatedMap.get(n.id);
+                if (!u) return n;
+                const ipChanged = n.data.device.ip !== u.ip;
+                const nextMonitoringState = resolveDeviceMonitoringState(u);
+                return {
+                  ...n,
+                  data: {
+                    ...n.data,
+                    device: u,
+                    runtime: {
+                      ...n.data.runtime,
+                      status: ipChanged ? u.status : n.data.runtime.status,
+                      monitoringState: nextMonitoringState,
+                      metrics: ipChanged
+                        ? null
+                        : sanitizeDeviceMetricsForDisplay(
+                            u,
+                            n.data.runtime.metrics,
+                            nextMonitoringState,
+                          ),
+                    },
+                    isVirtual: u.device_type === 'virtual',
+                    subtype: resolveVirtualSubtype(u),
+                  },
+                };
+              }),
             );
-          }
-          return null;
-        })()}
-    </>
+            // Re-open bulk panel with fresh device data
+            setPanelContent({
+              type: 'bulkEdit',
+              data: { deviceIds: bulkEditDeviceIds },
+            });
+          }}
+          onPartialDevicesDeleted={(deletedIds) => {
+            const deletedSet = new Set(deletedIds);
+            for (const deletedId of deletedIds) {
+              clearAddressReachabilityState(deletedId);
+            }
+            const remainingIds = bulkEditDeviceIds.filter((id) => !deletedSet.has(id));
+            setPanelContent(
+              remainingIds.length > 0
+                ? {
+                    type: 'bulkEdit',
+                    data: { deviceIds: remainingIds },
+                  }
+                : null,
+            );
+            void loadTopology(true);
+          }}
+          onDevicesDeleted={() => {
+            for (const id of bulkEditDeviceIds) {
+              clearAddressReachabilityState(id);
+            }
+            setPanelContent(null);
+            void loadTopology(true);
+          }}
+        />
+      )}
+    </Suspense>
   );
 }

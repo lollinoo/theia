@@ -1223,4 +1223,52 @@ describe('panelAdapters', () => {
       statusTone: 'neutral',
     });
   });
+
+  it('pre-indexes firing alerts by device without losing per-device alert caps or resolved rows', () => {
+    const devices = Array.from({ length: 10 }, (_, index) =>
+      mockDevice({
+        id: `dev-${index}`,
+        hostname: `router-${index}`,
+        ip: `10.0.0.${index + 1}`,
+        tags: { display_name: `Router ${index}` },
+      }),
+    );
+    const snapshotDevices = Object.fromEntries(
+      devices.map((device, index) => [
+        device.id,
+        mockRuntimeDevice({
+          device_id: device.id,
+          alert_status: index % 2 === 0 ? 'down' : 'normal',
+          firing_alert_count: index % 2 === 0 ? 1 : 0,
+        }),
+      ]),
+    );
+    const alerts: AlertDTO[] = [
+      ...devices.flatMap((device) => [
+        mockAlert({ device_id: device.id, alert_name: 'AlertA', summary: `A on ${device.id}` }),
+        mockAlert({ device_id: device.id, alert_name: 'AlertB', summary: `B on ${device.id}` }),
+      ]),
+      mockAlert({
+        device_id: 'dev-0',
+        alert_name: 'RecoveredLink',
+        state: 'resolved',
+        summary: 'link recovered',
+      }),
+    ];
+    const runtimeState = buildRuntimeState({
+      devices,
+      links: [],
+      snapshot: mockSnapshot({ devices: snapshotDevices, links: {} }),
+      alerts,
+      prometheusStatus: null,
+    });
+
+    const model = buildAlertsPanelModel({ alerts, runtimeState });
+
+    // Only even devices (5 total) have alert_status !== 'normal', each capped at firing_alert_count = 1.
+    expect(model.firingAlerts).toHaveLength(5);
+    expect(model.firingAlerts.every((row) => row.alertName === 'AlertA')).toBe(true);
+    expect(model.resolvedAlerts).toHaveLength(1);
+    expect(model.resolvedAlerts[0].alertName).toBe('RecoveredLink');
+  });
 });

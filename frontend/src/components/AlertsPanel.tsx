@@ -2,8 +2,11 @@
  * Renders alerts panel UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
+import { useMemo, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 import type { AlertsPanelModel } from './panelModels';
+
+const ALERTS_PAGE_SIZE = 100;
 
 interface AlertsPanelProps {
   model: AlertsPanelModel;
@@ -93,26 +96,62 @@ function readableAlertTitle(alertName: string) {
     .join(' ');
 }
 
+/** Builds a stable row key keyed by state group, device, and alert name (with collision suffix only on duplicates). */
 export function alertRowKey(
   alert: AlertsPanelModel['firingAlerts'][number],
   stateGroup: string,
-  occurrence: number,
+  duplicateIndex = 0,
 ): string {
-  return [
-    stateGroup,
-    occurrence,
-    alert.deviceId,
-    alert.alertName,
-    alert.deviceLabel,
-    alert.severity,
-    alert.state,
-    alert.summary,
-  ].join(':');
+  const baseKey = `${stateGroup}:${alert.deviceId}:${alert.alertName}`;
+  return duplicateIndex > 0 ? `${baseKey}:${duplicateIndex}` : baseKey;
+}
+
+function assignStableAlertKeys(
+  alerts: AlertsPanelModel['firingAlerts'],
+  stateGroup: string,
+): Array<{ alert: AlertsPanelModel['firingAlerts'][number]; key: string }> {
+  const seenCounts = new Map<string, number>();
+  return alerts.map((alert) => {
+    const baseKey = alertRowKey(alert, stateGroup, 0);
+    const duplicateIndex = seenCounts.get(baseKey) ?? 0;
+    seenCounts.set(baseKey, duplicateIndex + 1);
+    return {
+      alert,
+      key: duplicateIndex === 0 ? baseKey : alertRowKey(alert, stateGroup, duplicateIndex),
+    };
+  });
 }
 
 /** Renders the AlertsPanel component within the UI component boundary. */
 export function AlertsPanel({ model }: AlertsPanelProps) {
   const { activeAlertCount, firingAlerts, resolvedAlerts, prometheusDiagnostics } = model;
+  const [visibleFiringCount, setVisibleFiringCount] = useState(ALERTS_PAGE_SIZE);
+  const [visibleResolvedCount, setVisibleResolvedCount] = useState(ALERTS_PAGE_SIZE);
+
+  const keyedFiringAlerts = useMemo(
+    () => assignStableAlertKeys(firingAlerts, 'firing'),
+    [firingAlerts],
+  );
+  const keyedResolvedAlerts = useMemo(
+    () => assignStableAlertKeys(resolvedAlerts, 'resolved'),
+    [resolvedAlerts],
+  );
+
+  const displayedFiringAlerts =
+    keyedFiringAlerts.length > ALERTS_PAGE_SIZE
+      ? keyedFiringAlerts.slice(0, visibleFiringCount)
+      : keyedFiringAlerts;
+  const remainingFiringCount = Math.max(keyedFiringAlerts.length - displayedFiringAlerts.length, 0);
+
+  const displayedResolvedAlerts =
+    keyedResolvedAlerts.length > ALERTS_PAGE_SIZE
+      ? keyedResolvedAlerts.slice(0, visibleResolvedCount)
+      : keyedResolvedAlerts;
+  const remainingResolvedCount = Math.max(
+    keyedResolvedAlerts.length - displayedResolvedAlerts.length,
+    0,
+  );
+
   const hasActiveAlerts = activeAlertCount > 0 || firingAlerts.length > 0;
   const hiddenActiveAlerts = Math.max(activeAlertCount - firingAlerts.length, 0);
   const activeAlertLabel = activeAlertCount === 1 ? 'active alert' : 'active alerts';
@@ -147,9 +186,9 @@ export function AlertsPanel({ model }: AlertsPanelProps) {
           {hiddenActiveAlerts > 0 && (
             <p className="text-[11px] text-on-bg-secondary">{hiddenActiveAlertsMessage}</p>
           )}
-          {firingAlerts.map((alert, index) => (
+          {displayedFiringAlerts.map(({ alert, key }) => (
             <div
-              key={alertRowKey(alert, 'firing', index)}
+              key={key}
               className="rounded-lg bg-elevated shadow-panel p-3 space-y-1.5 transition-colors duration-200"
             >
               <div className="flex items-center gap-2">
@@ -163,6 +202,30 @@ export function AlertsPanel({ model }: AlertsPanelProps) {
               <p className="text-[11px] text-on-bg-secondary">Details: {alert.summary}</p>
             </div>
           ))}
+          {keyedFiringAlerts.length > ALERTS_PAGE_SIZE && (
+            <div className="flex items-center justify-between gap-2 pt-1 text-xs text-on-bg-secondary">
+              <span>
+                Showing {displayedFiringAlerts.length} of {keyedFiringAlerts.length} active alerts
+              </span>
+              {remainingFiringCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setVisibleFiringCount((count) => count + ALERTS_PAGE_SIZE)}
+                  className="rounded-md border border-outline-subtle bg-surface-high px-2.5 py-1 text-xs font-medium text-on-bg transition-colors hover:bg-elevated"
+                >
+                  Show more ({remainingFiringCount} remaining)
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setVisibleFiringCount(ALERTS_PAGE_SIZE)}
+                  className="rounded-md border border-outline-subtle bg-surface-high px-2.5 py-1 text-xs font-medium text-on-bg transition-colors hover:bg-elevated"
+                >
+                  Show fewer
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div className="flex flex-col items-center justify-center py-8 text-center">
@@ -178,9 +241,9 @@ export function AlertsPanel({ model }: AlertsPanelProps) {
           <p className="text-xs font-medium uppercase tracking-widest text-on-bg-secondary">
             Resolved alerts ({resolvedAlerts.length})
           </p>
-          {resolvedAlerts.map((alert, index) => (
+          {displayedResolvedAlerts.map(({ alert, key }) => (
             <div
-              key={alertRowKey(alert, 'resolved', index)}
+              key={key}
               className="rounded-lg bg-surface-high p-3 space-y-1.5 opacity-60 transition-colors duration-200"
             >
               <div className="flex items-center gap-2">
@@ -194,6 +257,31 @@ export function AlertsPanel({ model }: AlertsPanelProps) {
               <p className="text-[11px] text-on-bg-secondary">Details: {alert.summary}</p>
             </div>
           ))}
+          {keyedResolvedAlerts.length > ALERTS_PAGE_SIZE && (
+            <div className="flex items-center justify-between gap-2 pt-1 text-xs text-on-bg-secondary">
+              <span>
+                Showing {displayedResolvedAlerts.length} of {keyedResolvedAlerts.length} resolved
+                alerts
+              </span>
+              {remainingResolvedCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setVisibleResolvedCount((count) => count + ALERTS_PAGE_SIZE)}
+                  className="rounded-md border border-outline-subtle bg-surface-high px-2.5 py-1 text-xs font-medium text-on-bg transition-colors hover:bg-elevated"
+                >
+                  Show more resolved ({remainingResolvedCount} remaining)
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setVisibleResolvedCount(ALERTS_PAGE_SIZE)}
+                  className="rounded-md border border-outline-subtle bg-surface-high px-2.5 py-1 text-xs font-medium text-on-bg transition-colors hover:bg-elevated"
+                >
+                  Show fewer
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

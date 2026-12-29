@@ -17,11 +17,15 @@ const fetchCanvasMapsMock = vi.hoisted(() => vi.fn<() => Promise<CanvasMap[]>>()
 const fetchCanvasMapAreasMock = vi.hoisted(() => vi.fn<(mapId: string) => Promise<Area[]>>());
 const fetchSNMPProfilesMock = vi.hoisted(() => vi.fn<() => Promise<SNMPProfile[]>>());
 const previewDeviceImportMock = vi.hoisted(() =>
-  vi.fn<(configuration: unknown) => Promise<DeviceImportPreview>>(),
+  vi.fn<(configuration: unknown, signal?: AbortSignal) => Promise<DeviceImportPreview>>(),
 );
 const commitDeviceImportMock = vi.hoisted(() =>
   vi.fn<
-    (configuration: unknown, expectedFileDigest: string) => Promise<DeviceImportCommitResult>
+    (
+      configuration: unknown,
+      expectedFileDigest: string,
+      signal?: AbortSignal,
+    ) => Promise<DeviceImportCommitResult>
   >(),
 );
 
@@ -32,9 +36,13 @@ vi.mock('../api/client', async (importOriginal) => {
     fetchCanvasMaps: () => fetchCanvasMapsMock(),
     fetchCanvasMapAreas: (mapId: string) => fetchCanvasMapAreasMock(mapId),
     fetchSNMPProfiles: () => fetchSNMPProfilesMock(),
-    previewDeviceImport: (configuration: unknown) => previewDeviceImportMock(configuration),
-    commitDeviceImport: (configuration: unknown, expectedFileDigest: string) =>
-      commitDeviceImportMock(configuration, expectedFileDigest),
+    previewDeviceImport: (configuration: unknown, signal?: AbortSignal) =>
+      previewDeviceImportMock(configuration, signal),
+    commitDeviceImport: (
+      configuration: unknown,
+      expectedFileDigest: string,
+      signal?: AbortSignal,
+    ) => commitDeviceImportMock(configuration, expectedFileDigest, signal),
   };
 });
 
@@ -730,5 +738,202 @@ describe('DeviceImportPanel', () => {
     expect(screen.getByLabelText('Prometheus file-SD YAML')).toHaveValue('');
     expect(screen.getByRole('radio', { name: 'Prometheus' })).toBeChecked();
     expect(screen.getByRole('combobox', { name: 'Destination map' })).toHaveValue(primaryMap.id);
+  });
+
+  it('rejects files larger than 2 MiB on the client before calling preview', async () => {
+    await renderPanel();
+    const oversizedFile = new File(['x'], 'huge.yml', { type: 'application/yaml' });
+    Object.defineProperty(oversizedFile, 'size', { value: 2 * 1024 * 1024 + 1 });
+
+    await chooseFile(oversizedFile);
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/2 MiB/i);
+    expect(screen.getByRole('button', { name: 'Preview import' })).toBeDisabled();
+    expect(previewDeviceImportMock).not.toHaveBeenCalled();
+  });
+
+  it('paginates large preview and result tables and supports status filter pills', async () => {
+    const manyTargets = Array.from({ length: 125 }, (_, index) => ({
+      group_index: 0,
+      item_index: index,
+      target: `host-${index}.example.net:9100`,
+      address: index === 120 ? '' : `host-${index}.example.net`,
+      status: (index === 120 ? 'invalid' : 'ready') as 'ready' | 'invalid',
+      ...(index === 120 ? { message: 'bad syntax' } : {}),
+    }));
+    previewDeviceImportMock.mockResolvedValueOnce(
+      previewFixture({
+        summary: {
+          total: 125,
+          ready: 124,
+          invalid: 1,
+          invalid_groups: 0,
+          skipped_existing: 0,
+          skipped_duplicate_in_file: 0,
+        },
+        targets: manyTargets,
+        diagnostics: [],
+      }),
+    );
+
+    const manyResults = Array.from({ length: 115 }, (_, index) => ({
+      group_index: 0,
+      item_index: index,
+      target: `host-${index}.example.net:9100`,
+      address: `host-${index}.example.net`,
+      status: (index === 110 ? 'failed' : 'created') as 'created' | 'failed',
+      ...(index === 110 ? { message: 'db timeout' } : { device_id: `dev-${index}` }),
+    }));
+    commitDeviceImportMock.mockResolvedValueOnce({
+      ...commitFixture(),
+      summary: { total: 115, created: 114, skipped: 0, failed: 1, not_processed: 0 },
+      results: manyResults,
+      diagnostics: [],
+      incomplete: false,
+    });
+
+    await renderPanel();
+    await chooseFile();
+    await click(screen.getByRole('button', { name: 'Preview import' }));
+
+    expect(await screen.findAllByTestId('device-import-preview-row')).toHaveLength(100);
+    expect(screen.getByText('Page 1 of 2')).toBeVisible();
+
+    await click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getAllByTestId('device-import-preview-row')).toHaveLength(25);
+    expect(screen.getByText('Page 2 of 2')).toBeVisible();
+
+    await click(screen.getByRole('button', { name: 'Invalid (1)' }));
+    const invalidRows = screen.getAllByTestId('device-import-preview-row');
+    expect(invalidRows).toHaveLength(1);
+    expect(within(invalidRows[0]).getByTestId('target-value')).toHaveTextContent(
+      'host-120.example.net:9100',
+    );
+
+    await click(screen.getByRole('button', { name: 'Commit import' }));
+    expect(await screen.findAllByTestId('device-import-result-row')).toHaveLength(100);
+    await click(screen.getByRole('button', { name: 'Failed (1)' }));
+    expect(screen.getAllByTestId('device-import-result-row')).toHaveLength(1);
+    expect(screen.getByText('db timeout')).toBeVisible();
+  });
+
+  it('stays on the result view instead of auto-opening the map when any target fails', async () => {
+    const onOpenMap = vi.fn();
+    commitDeviceImportMock.mockResolvedValueOnce({
+      ...commitFixture(),
+      summary: { total: 2, created: 1, skipped: 0, failed: 1, not_processed: 0 },
+      results: [
+        {
+          group_index: 0,
+          item_index: 0,
+          target: 'ok.example.net:9100',
+          address: 'ok.example.net',
+          status: 'created',
+          device_id: 'dev-ok',
+        },
+        {
+          group_index: 0,
+          item_index: 1,
+          target: 'bad.example.net:9100',
+          address: 'bad.example.net',
+          status: 'failed',
+          message: 'insert failed',
+        },
+      ],
+      diagnostics: [],
+      incomplete: false,
+    });
+
+    await renderPanel({ onOpenMap });
+    await chooseFile();
+    await click(screen.getByRole('button', { name: 'Preview import' }));
+    await click(await screen.findByRole('button', { name: 'Commit import' }));
+
+    expect(await screen.findByText('Import completed')).toBeVisible();
+    expect(screen.getByText('insert failed')).toBeVisible();
+    expect(onOpenMap).not.toHaveBeenCalled();
+
+    await click(screen.getByRole('button', { name: 'Open destination map' }));
+    expect(onOpenMap).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts an in-flight commit on unmount and never calls onOpenMap post-unmount', async () => {
+    const onOpenMap = vi.fn();
+    let capturedSignal: AbortSignal | undefined;
+    let resolveCommit: ((value: DeviceImportCommitResult) => void) | undefined;
+    commitDeviceImportMock.mockImplementationOnce((_config, _digest, signal) => {
+      capturedSignal = signal;
+      return new Promise((resolve) => {
+        resolveCommit = resolve;
+      });
+    });
+
+    const rendered = await renderPanel({ onOpenMap });
+    await chooseFile();
+    await click(screen.getByRole('button', { name: 'Preview import' }));
+    await click(await screen.findByRole('button', { name: 'Commit import' }));
+
+    expect(capturedSignal?.aborted).toBe(false);
+    rendered.unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      resolveCommit?.({
+        ...commitFixture(),
+        summary: { total: 1, created: 1, skipped: 0, failed: 0, not_processed: 0 },
+        incomplete: false,
+      });
+    });
+
+    expect(onOpenMap).not.toHaveBeenCalled();
+  });
+
+  it('aborts an in-flight retry preview on Reset and leaves the reset form unlocked', async () => {
+    commitDeviceImportMock.mockRejectedValueOnce(
+      new DeviceImportPartialCommitError('store busy', commitFixture()),
+    );
+    await renderPanel();
+    await chooseFile();
+    await click(screen.getByRole('button', { name: 'Preview import' }));
+    await click(await screen.findByRole('button', { name: 'Commit import' }));
+    expect(await screen.findByText('Import incomplete')).toBeVisible();
+
+    let capturedSignal: AbortSignal | undefined;
+    let resolveRetry: ((value: DeviceImportPreview) => void) | undefined;
+    previewDeviceImportMock.mockImplementationOnce((_config, signal) => {
+      capturedSignal = signal;
+      return new Promise((resolve) => {
+        resolveRetry = resolve;
+      });
+    });
+
+    await click(screen.getByRole('button', { name: 'Retry import' }));
+    expect(screen.getByRole('button', { name: /Retrying/ })).toBeDisabled();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await click(screen.getByRole('button', { name: 'Reset import' }));
+    expect(capturedSignal?.aborted).toBe(true);
+
+    const previewButton = screen.getByRole('button', { name: 'Preview import' });
+    expect(previewButton).toBeVisible();
+    expect(screen.getByRole('radio', { name: 'Prometheus' })).toBeEnabled();
+
+    await act(async () => {
+      resolveRetry?.(previewFixture());
+    });
+    expect(screen.queryByTestId('device-import-preview-summary')).not.toBeInTheDocument();
+  });
+
+  it('clears an areas load error independently when switching to a map whose areas load cleanly', async () => {
+    fetchCanvasMapAreasMock
+      .mockRejectedValueOnce(new Error('areas unavailable for primary'))
+      .mockResolvedValueOnce([secondaryArea]);
+
+    await renderPanel();
+    expect(await screen.findByRole('alert')).toHaveTextContent('areas unavailable for primary');
+
+    await change(screen.getByRole('combobox', { name: 'Destination map' }), secondaryMap.id);
+    expect(await screen.findByRole('option', { name: 'Branches' })).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

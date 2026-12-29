@@ -88,9 +88,14 @@ vi.mock('../DeviceConfigPanel', () => ({
 }));
 
 vi.mock('../BulkEditPanel', () => ({
-  BulkEditPanel: (props: { devices: Device[]; onDevicesUpdated?: (devices: Device[]) => void }) => (
+  BulkEditPanel: (props: {
+    devices: Device[];
+    onDevicesUpdated?: (devices: Device[]) => void;
+    onPartialDevicesDeleted?: (deletedIds: string[]) => void;
+  }) => (
     <div>
       <div>Bulk edit count:{props.devices.length}</div>
+      <div>Bulk edit ids:{props.devices.map((d) => d.id).join(',')}</div>
       <button
         type="button"
         onClick={() =>
@@ -105,6 +110,29 @@ vi.mock('../BulkEditPanel', () => ({
         }
       >
         Save bulk devices
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          props.onDevicesUpdated?.(
+            props.devices.map((d) => ({
+              ...d,
+              polling_enabled: false,
+            })),
+          )
+        }
+      >
+        Save bulk polling disabled
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          if (props.devices[0]) {
+            props.onPartialDevicesDeleted?.([props.devices[0].id]);
+          }
+        }}
+      >
+        Partial delete first device
       </button>
     </div>
   ),
@@ -125,6 +153,7 @@ vi.mock('../DeviceDetailsPanel', () => ({
     <div>
       <div>Details device:{props.device.hostname}</div>
       {props.interfaceStats}
+      <div>Address reachability defined:{String(props.addressReachabilityState !== undefined)}</div>
       <div>
         Address reachability loading:{String(props.addressReachabilityState?.loading ?? false)}
       </div>
@@ -291,8 +320,9 @@ describe('CanvasPanels', () => {
       />,
     );
 
+    const completeAddButton = await screen.findByRole('button', { name: 'Complete mocked add' });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Complete mocked add' }));
+      fireEvent.click(completeAddButton);
     });
 
     expect(setPanelContent).toHaveBeenCalledWith(null);
@@ -328,7 +358,7 @@ describe('CanvasPanels', () => {
     );
   });
 
-  it('forwards WinBox availability updates for the open device config panel', () => {
+  it('forwards WinBox availability updates for the open device config panel', async () => {
     const onWinBoxAvailabilityChange = vi.fn();
     const device = mockDevice();
     const runtimeState = buildRuntimeState({
@@ -354,12 +384,12 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Notify WinBox' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Notify WinBox' }));
 
     expect(onWinBoxAvailabilityChange).toHaveBeenCalledWith(device.id, true);
   });
 
-  it('looks up the live device for device config panels by device id', () => {
+  it('looks up the live device for device config panels by device id', async () => {
     const staleDevice = mockDevice({ hostname: 'stale-router' });
     const liveDevice = mockDevice({ hostname: 'live-router' });
     const runtimeState = buildRuntimeState({
@@ -387,10 +417,10 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Config device:live-router')).toBeInTheDocument();
+    expect(await screen.findByText('Config device:live-router')).toBeInTheDocument();
   });
 
-  it('passes device config panels as read-only unless edit mode is enabled', () => {
+  it('passes device config panels as read-only unless edit mode is enabled', async () => {
     const device = mockDevice();
     const runtimeState = buildRuntimeState({
       devices: [device],
@@ -415,7 +445,7 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Device config read-only:true')).toBeInTheDocument();
+    expect(await screen.findByText('Device config read-only:true')).toBeInTheDocument();
 
     rerender(
       <CanvasPanels
@@ -432,10 +462,10 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Device config read-only:false')).toBeInTheDocument();
+    expect(await screen.findByText('Device config read-only:false')).toBeInTheDocument();
   });
 
-  it('passes saved map context and remove callback to device config panels', () => {
+  it('passes saved map context and remove callback to device config panels', async () => {
     const device = mockDevice();
     const onRemoveDeviceFromMap = vi.fn();
     const runtimeState = buildRuntimeState({
@@ -463,14 +493,14 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Device config map:Backbone')).toBeInTheDocument();
+    expect(await screen.findByText('Device config map:Backbone')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove mocked map device' }));
 
     expect(onRemoveDeviceFromMap).toHaveBeenCalledWith(device.id);
   });
 
-  it('passes map-local topology areas to device config panels', () => {
+  it('passes map-local topology areas to device config panels', async () => {
     const device = mockDevice();
     const runtimeState = buildRuntimeState({
       devices: [device],
@@ -507,10 +537,10 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Device config areas:Map Local Area')).toBeInTheDocument();
+    expect(await screen.findByText('Device config areas:Map Local Area')).toBeInTheDocument();
   });
 
-  it('refreshes saved-map topology after device area assignment changes', () => {
+  it('refreshes saved-map topology after device area assignment changes', async () => {
     const device = mockDevice();
     const loadTopology = vi.fn().mockResolvedValue(undefined);
     const runtimeState = buildRuntimeState({
@@ -538,7 +568,7 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save area change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save area change' }));
 
     expect(loadTopology).toHaveBeenCalledWith(true);
   });
@@ -569,7 +599,7 @@ describe('CanvasPanels', () => {
     expect(screen.queryByText('Polling Interval')).not.toBeInTheDocument();
   });
 
-  it('clears node metrics immediately when a device config update changes the IP', () => {
+  it('clears node metrics immediately when a device config update changes the IP', async () => {
     const device = mockDevice();
     const runtimeState = buildRuntimeState({
       devices: [device],
@@ -595,7 +625,7 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save IP change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save IP change' }));
 
     const updateNodes = setNodes.mock.calls[0]?.[0] as
       | ((nodes: DeviceNode[]) => DeviceNode[])
@@ -631,7 +661,7 @@ describe('CanvasPanels', () => {
     expect(updatedNode.data.subtype).toBeUndefined();
   });
 
-  it('renders link details in read-only mode when edit mode is disabled', () => {
+  it('renders link details in read-only mode when edit mode is disabled', async () => {
     const sourceDevice = mockDevice();
     const targetDevice = mockDevice({
       id: 'dev-2',
@@ -661,10 +691,10 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Link Details Read Only:ether2')).toBeInTheDocument();
+    expect(await screen.findByText('Link Details Read Only:ether2')).toBeInTheDocument();
   });
 
-  it('updates link details read-only state when edit mode changes', () => {
+  it('updates link details read-only state when edit mode changes', async () => {
     const sourceDevice = mockDevice();
     const targetDevice = mockDevice({
       id: 'dev-2',
@@ -693,14 +723,14 @@ describe('CanvasPanels', () => {
 
     const { rerender } = render(<CanvasPanels {...sharedProps} editMode={false} />);
 
-    expect(screen.getByText('Link Details Read Only:ether2')).toBeInTheDocument();
+    expect(await screen.findByText('Link Details Read Only:ether2')).toBeInTheDocument();
 
     rerender(<CanvasPanels {...sharedProps} editMode />);
 
-    expect(screen.getByText('Link Details Editable:ether2')).toBeInTheDocument();
+    expect(await screen.findByText('Link Details Editable:ether2')).toBeInTheDocument();
   });
 
-  it('keeps link details read-only while topology bootstrap owns the map', () => {
+  it('keeps link details read-only while topology bootstrap owns the map', async () => {
     const sourceDevice = mockDevice();
     const targetDevice = mockDevice({ id: 'dev-2', hostname: 'router-02', ip: '10.0.0.2' });
     const link = mockLink();
@@ -727,10 +757,10 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Link Details Read Only:ether2')).toBeInTheDocument();
+    expect(await screen.findByText('Link Details Read Only:ether2')).toBeInTheDocument();
   });
 
-  it('renders live device details from a deviceDetails panel target', () => {
+  it('renders live device details from a deviceDetails panel target', async () => {
     const staleDevice = mockDevice({ hostname: 'stale-router' });
     const liveDevice = mockDevice({ hostname: 'live-router' });
     const runtimeState = buildRuntimeState({
@@ -758,10 +788,11 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Details device:live-router')).toBeInTheDocument();
+    expect(await screen.findByText('Details device:live-router')).toBeInTheDocument();
+    expect(screen.getByText('Address reachability defined:true')).toBeInTheDocument();
   });
 
-  it('wires device address reachability checks into the details panel', () => {
+  it('wires device address reachability checks into the details panel', async () => {
     const device = mockDevice();
     const runtimeState = buildRuntimeState({
       devices: [device],
@@ -785,7 +816,12 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Check mocked address reachability' }));
+    const checkBtn = await screen.findByRole('button', {
+      name: 'Check mocked address reachability',
+    });
+    await act(async () => {
+      fireEvent.click(checkBtn);
+    });
 
     expect(checkDeviceAddressReachability).toHaveBeenCalledWith('dev-1');
   });
@@ -826,7 +862,9 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Check mocked address reachability' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Check mocked address reachability' }),
+    );
 
     expect(screen.getByText('Address reachability loading:true')).toBeInTheDocument();
 
@@ -911,7 +949,7 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Promote mocked address' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Promote mocked address' }));
 
     expect(updateDevice).toHaveBeenCalledWith('dev-1', {
       ip: '198.51.100.10',
@@ -939,7 +977,7 @@ describe('CanvasPanels', () => {
     });
   });
 
-  it('disables address promotion while topology bootstrap owns the map', () => {
+  it('disables address promotion while topology bootstrap owns the map', async () => {
     const device = mockDevice();
 
     render(
@@ -963,10 +1001,10 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Address promotion enabled:false')).toBeInTheDocument();
+    expect(await screen.findByText('Address promotion enabled:false')).toBeInTheDocument();
   });
 
-  it('prefers the live topology link over stale panel data for link details', () => {
+  it('prefers the live topology link over stale panel data for link details', async () => {
     const sourceDevice = mockDevice();
     const targetDevice = mockDevice({
       id: 'dev-2',
@@ -999,10 +1037,10 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Link Details Read Only:ether2')).toBeInTheDocument();
+    expect(await screen.findByText('Link Details Read Only:ether2')).toBeInTheDocument();
   });
 
-  it('passes separate alert state through to the alerts panel', () => {
+  it('passes separate alert state through to the alerts panel', async () => {
     const device = mockDevice();
     const runtimeState = buildRuntimeState({
       devices: [device],
@@ -1029,10 +1067,10 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Alert count: 1 router-01 DeviceDown')).toBeInTheDocument();
+    expect(await screen.findByText('Alert count: 1 router-01 DeviceDown')).toBeInTheDocument();
   });
 
-  it('routes link interface panels by link id against live topology state', () => {
+  it('routes link interface panels by link id against live topology state', async () => {
     const sourceDevice = mockDevice();
     const targetDevice = mockDevice({
       id: 'dev-2',
@@ -1067,7 +1105,7 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Link interface model:ether1')).toBeInTheDocument();
+    expect(await screen.findByText('Link interface model:ether1')).toBeInTheDocument();
   });
 
   it('does not render the removed device-scoped interface stats panel', () => {
@@ -1101,7 +1139,7 @@ describe('CanvasPanels', () => {
     expect(screen.queryByText('Device interface model:dev-2')).not.toBeInTheDocument();
   });
 
-  it('updates runtime.monitoringState, isVirtual, and subtype without top-level monitoringState on device update', () => {
+  it('updates runtime.monitoringState, isVirtual, and subtype without top-level monitoringState on device update', async () => {
     const device = mockDevice();
     const setNodes = vi.fn();
     const runtimeState = buildRuntimeState({
@@ -1127,7 +1165,7 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save virtual change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save virtual change' }));
 
     const updateNodes = setNodes.mock.calls[0]?.[0] as
       | ((nodes: DeviceNode[]) => DeviceNode[])
@@ -1162,7 +1200,7 @@ describe('CanvasPanels', () => {
     ).toBeUndefined();
   });
 
-  it('updates runtime.monitoringState, isVirtual, and subtype on bulk devices update', () => {
+  it('updates runtime.monitoringState, isVirtual, and subtype on bulk devices update', async () => {
     const dev1 = mockDevice({ id: 'dev-1', ip: '10.0.0.1' });
     const dev2 = mockDevice({ id: 'dev-2', ip: '10.0.0.2' });
     const setNodes = vi.fn();
@@ -1193,7 +1231,7 @@ describe('CanvasPanels', () => {
       />,
     );
 
-    expect(screen.getByText('Bulk edit count:2')).toBeInTheDocument();
+    expect(await screen.findByText('Bulk edit count:2')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Save bulk devices' }));
 
@@ -1255,5 +1293,238 @@ describe('CanvasPanels', () => {
     expect(updated[1].data.subtype).toBe('cloud');
     expect(updated[1].data.runtime.monitoringState).toBe('unmonitored');
     expect((updated[1].data as unknown as Record<string, unknown>).monitoringState).toBeUndefined();
+  });
+
+  it('sanitizes node display metrics when bulk edit disables polling on selected devices', async () => {
+    const dev1 = mockDevice({ id: 'dev-1', ip: '10.0.0.1', polling_enabled: true });
+    const dev2 = mockDevice({ id: 'dev-2', ip: '10.0.0.2', polling_enabled: true });
+    const setNodes = vi.fn();
+    const runtimeState = buildRuntimeState({
+      devices: [dev1, dev2],
+      links: [],
+      snapshot: null,
+      alerts: [],
+      prometheusStatus: null,
+    });
+
+    render(
+      <CanvasPanels
+        panelContent={{ type: 'bulkEdit', data: { deviceIds: ['dev-1', 'dev-2'] } }}
+        setPanelContent={vi.fn()}
+        devices={[dev1, dev2]}
+        topologyLinks={[]}
+        loadTopology={vi.fn().mockResolvedValue(undefined)}
+        requestNewNodePlacement={vi.fn().mockResolvedValue(undefined)}
+        setDevices={vi.fn()}
+        setNodes={setNodes}
+        runtimeState={runtimeState}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save bulk polling disabled' }));
+
+    const updateNodes = setNodes.mock.calls[0]?.[0] as (nodes: DeviceNode[]) => DeviceNode[];
+    const previousNodes: DeviceNode[] = [dev1, dev2].map((device) => ({
+      id: device.id,
+      type: 'device',
+      position: { x: 0, y: 0 },
+      data: {
+        device,
+        runtime: {
+          status: 'up',
+          metrics: mockMetrics({ device_id: device.id }),
+          alertStatus: 'normal',
+          monitoringState: 'monitorable',
+        },
+        pinned: false,
+      },
+    }));
+
+    const updated = updateNodes(previousNodes);
+    expect(updated[0].data.runtime.monitoringState).toBe('monitorable');
+    expect(updated[0].data.runtime.metrics).toBeNull();
+    expect(updated[1].data.runtime.monitoringState).toBe('monitorable');
+    expect(updated[1].data.runtime.metrics).toBeNull();
+  });
+
+  it('keeps BulkEditPanel open with remaining device IDs and reloads topology on partial bulk delete', async () => {
+    const dev1 = mockDevice({ id: 'dev-1', ip: '10.0.0.1' });
+    const dev2 = mockDevice({ id: 'dev-2', ip: '10.0.0.2' });
+    const setPanelContent = vi.fn();
+    const loadTopology = vi.fn().mockResolvedValue(undefined);
+    const runtimeState = buildRuntimeState({
+      devices: [dev1, dev2],
+      links: [],
+      snapshot: null,
+      alerts: [],
+      prometheusStatus: null,
+    });
+
+    const { rerender } = render(
+      <CanvasPanels
+        panelContent={{ type: 'bulkEdit', data: { deviceIds: ['dev-1', 'dev-2'] } }}
+        setPanelContent={setPanelContent}
+        devices={[dev1, dev2]}
+        topologyLinks={[]}
+        loadTopology={loadTopology}
+        requestNewNodePlacement={vi.fn().mockResolvedValue(undefined)}
+        setDevices={vi.fn()}
+        setNodes={vi.fn()}
+        runtimeState={runtimeState}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Partial delete first device' }));
+
+    expect(setPanelContent).toHaveBeenCalledWith({
+      type: 'bulkEdit',
+      data: { deviceIds: ['dev-2'] },
+    });
+    expect(loadTopology).toHaveBeenCalledWith(true);
+
+    rerender(
+      <CanvasPanels
+        panelContent={{ type: 'bulkEdit', data: { deviceIds: ['dev-2'] } }}
+        setPanelContent={setPanelContent}
+        devices={[dev2]}
+        topologyLinks={[]}
+        loadTopology={loadTopology}
+        requestNewNodePlacement={vi.fn().mockResolvedValue(undefined)}
+        setDevices={vi.fn()}
+        setNodes={vi.fn()}
+        runtimeState={runtimeState}
+      />,
+    );
+
+    expect(await screen.findByText('Bulk edit ids:dev-2')).toBeInTheDocument();
+  });
+
+  it('clears cached address reachability after address promotion succeeds', async () => {
+    const device = mockDevice({
+      addresses: [
+        {
+          id: 'addr-1',
+          device_id: 'dev-1',
+          address: '10.0.0.1',
+          label: 'Primary',
+          role: 'primary',
+          is_primary: true,
+          priority: 0,
+          probe_ports: [22],
+        },
+        {
+          id: 'addr-2',
+          device_id: 'dev-1',
+          address: '198.51.100.10',
+          label: 'Backup',
+          role: 'backup',
+          is_primary: false,
+          priority: 1,
+          probe_ports: [22],
+        },
+      ],
+    });
+    const runtimeState = buildRuntimeState({
+      devices: [device],
+      links: [],
+      snapshot: null,
+      alerts: [],
+      prometheusStatus: null,
+    });
+    vi.mocked(checkDeviceAddressReachability).mockResolvedValueOnce([
+      {
+        address_id: 'addr-1',
+        address: '10.0.0.1',
+        role: 'primary',
+        label: 'Primary',
+        is_primary: true,
+        probe_ports: [22],
+        reachable_ports: [{ port: 22, reachable: true, error: '' }],
+        reachable: true,
+        error: '',
+      },
+    ]);
+
+    render(
+      <CanvasPanels
+        panelContent={{ type: 'deviceDetails', data: { deviceId: device.id } }}
+        setPanelContent={vi.fn()}
+        devices={[device]}
+        topologyLinks={[]}
+        loadTopology={vi.fn().mockResolvedValue(undefined)}
+        requestNewNodePlacement={vi.fn().mockResolvedValue(undefined)}
+        setDevices={vi.fn()}
+        setNodes={vi.fn()}
+        runtimeState={runtimeState}
+      />,
+    );
+
+    await act(async () => {
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Check mocked address reachability' }),
+      );
+    });
+    expect(screen.getByText('Address reachability results:1')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Promote mocked address' }));
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Address reachability results:0')).toBeInTheDocument();
+    });
+  });
+
+  it('ignores reachability resolution after CanvasPanels unmounts', async () => {
+    const device = mockDevice();
+    let resolveProbe: (results: unknown[]) => void = () => {};
+    vi.mocked(checkDeviceAddressReachability).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+
+    const { unmount } = render(
+      <CanvasPanels
+        panelContent={{ type: 'deviceDetails', data: { deviceId: device.id } }}
+        setPanelContent={vi.fn()}
+        devices={[device]}
+        topologyLinks={[]}
+        loadTopology={vi.fn().mockResolvedValue(undefined)}
+        requestNewNodePlacement={vi.fn().mockResolvedValue(undefined)}
+        setDevices={vi.fn()}
+        setNodes={vi.fn()}
+        runtimeState={buildRuntimeState({
+          devices: [device],
+          links: [],
+          snapshot: null,
+          alerts: [],
+          prometheusStatus: null,
+        })}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Check mocked address reachability' }),
+    );
+    unmount();
+
+    await act(async () => {
+      resolveProbe([
+        {
+          address_id: 'addr-1',
+          address: '10.0.0.1',
+          role: 'primary',
+          label: 'Primary',
+          is_primary: true,
+          probe_ports: [22],
+          reachable_ports: [{ port: 22, reachable: true, error: '' }],
+          reachable: true,
+          error: '',
+        },
+      ]);
+    });
+
+    expect(checkDeviceAddressReachability).toHaveBeenCalledTimes(1);
   });
 });

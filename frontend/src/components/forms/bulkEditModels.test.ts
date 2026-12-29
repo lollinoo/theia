@@ -31,6 +31,14 @@ function mockDevice(overrides: Partial<Device> = {}): Device {
 }
 
 describe('bulkEditModels', () => {
+  it('returns a clean empty model without throwing when given no devices', () => {
+    expect(createBulkEditModel([])).toEqual({
+      areaIds: { value: [], mixed: false, dirty: false },
+      metricsSource: { value: '', mixed: false, dirty: false },
+      vendor: { value: '', mixed: false, dirty: false },
+    });
+  });
+
   it('records mixed values separately from unchanged values', () => {
     const model = createBulkEditModel([
       mockDevice({ vendor: 'mikrotik' }),

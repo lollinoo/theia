@@ -2,9 +2,10 @@
  * Renders link details panel UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { deleteLink, fetchDeviceInterfaces, updateLink } from '../api/client';
 import type { Device, DeviceInterface, InterfaceInfo, Link } from '../types/api';
+import { InterfaceSelect } from './LinkInterfaceSelect';
 import { formatBandwidth } from './linkSemantics';
 
 interface LinkDetailsPanelProps {
@@ -17,72 +18,6 @@ interface LinkDetailsPanelProps {
 }
 
 type InterfaceLabelInfo = Pick<DeviceInterface, 'if_name' | 'if_descr'>;
-
-function formatSpeed(bps: number): string {
-  if (bps <= 0) return '';
-  if (bps >= 1_000_000_000) return `${(bps / 1_000_000_000).toFixed(0)}G`;
-  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(0)}M`;
-  if (bps >= 1_000) return `${(bps / 1_000).toFixed(0)}K`;
-  return `${bps}`;
-}
-
-function InterfaceSelect({
-  label,
-  interfaces,
-  value,
-  onChange,
-  loading,
-}: {
-  label: string;
-  interfaces: InterfaceInfo[];
-  value: string;
-  onChange: (v: string) => void;
-  loading: boolean;
-}) {
-  const upInterfaces = interfaces.filter((i) => i.oper_status === 'up');
-  const downInterfaces = interfaces.filter((i) => i.oper_status !== 'up');
-
-  return (
-    <div className="space-y-1.5">
-      <label className="text-xs font-medium uppercase tracking-widest text-on-bg-secondary">
-        {label}
-      </label>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={loading}
-        className="w-full rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-sm text-on-bg focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        <option value="">{loading ? 'Loading...' : 'Select port...'}</option>
-        {upInterfaces.map((iface) => (
-          <option key={iface.if_name} value={iface.if_name}>
-            {iface.if_name}
-            {formatSpeed(iface.speed) ? `  ${formatSpeed(iface.speed)}` : ''}
-            {'  '}up
-            {iface.in_use ? `  (in use${iface.in_use_by ? ` by ${iface.in_use_by}` : ''})` : ''}
-          </option>
-        ))}
-        {downInterfaces.length > 0 && upInterfaces.length > 0 && (
-          <option disabled value="">
-            ── down ──
-          </option>
-        )}
-        {downInterfaces.map((iface) => (
-          <option
-            key={iface.if_name}
-            value={iface.if_name}
-            style={{ color: 'var(--nt-on-bg-muted)' }}
-          >
-            {iface.if_name}
-            {formatSpeed(iface.speed) ? `  ${formatSpeed(iface.speed)}` : ''}
-            {'  '}down
-            {iface.in_use ? `  (in use${iface.in_use_by ? ` by ${iface.in_use_by}` : ''})` : ''}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
 
 // If value matches an if_name exactly, keep it. If it only matches an if_descr
 // (e.g. LLDP-discovered "ether4- uplink potenza centro" vs SNMP if_name "ether4"),
@@ -148,82 +83,199 @@ export function LinkDetailsPanel({
   const [targetInterfaces, setTargetInterfaces] = useState<InterfaceInfo[]>([]);
   const [sourceLoading, setSourceLoading] = useState(false);
   const [targetLoading, setTargetLoading] = useState(false);
+  const [sourceError, setSourceError] = useState<string | null>(null);
+  const [targetError, setTargetError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const isEditing = editing && !readOnly;
+
+  const mountedRef = useRef(true);
+  const activeLinkIdRef = useRef(link.id);
+  const savingRef = useRef(false);
+  const deletingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Load interfaces when entering edit mode (skip for virtual nodes — they have no interfaces)
   useEffect(() => {
-    if (!isEditing) return;
+    if (!isEditing) {
+      setSourceLoading(false);
+      setTargetLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let stale = false;
 
     if (link.source_device_id && !sourceIsVirtual) {
+      setSourceInterfaces([]);
+      setSourceError(null);
       setSourceLoading(true);
-      fetchDeviceInterfaces(link.source_device_id)
+      fetchDeviceInterfaces(link.source_device_id, controller.signal)
         .then((ifaces) => {
+          if (stale || controller.signal.aborted) return;
           setSourceInterfaces(ifaces);
           setSourceIfName((prev) => resolveIfName(prev, ifaces));
         })
-        .catch(() => setSourceInterfaces([]))
-        .finally(() => setSourceLoading(false));
+        .catch((err) => {
+          if (stale || controller.signal.aborted) return;
+          setSourceInterfaces([]);
+          setSourceError(err instanceof Error ? err.message : 'Failed to load source ports.');
+        })
+        .finally(() => {
+          if (!stale && !controller.signal.aborted) setSourceLoading(false);
+        });
+    } else {
+      setSourceInterfaces([]);
+      setSourceError(null);
+      setSourceLoading(false);
     }
 
     if (link.target_device_id && !targetIsVirtual) {
+      setTargetInterfaces([]);
+      setTargetError(null);
       setTargetLoading(true);
-      fetchDeviceInterfaces(link.target_device_id)
+      fetchDeviceInterfaces(link.target_device_id, controller.signal)
         .then((ifaces) => {
+          if (stale || controller.signal.aborted) return;
           setTargetInterfaces(ifaces);
           setTargetIfName((prev) => resolveIfName(prev, ifaces));
         })
-        .catch(() => setTargetInterfaces([]))
-        .finally(() => setTargetLoading(false));
+        .catch((err) => {
+          if (stale || controller.signal.aborted) return;
+          setTargetInterfaces([]);
+          setTargetError(err instanceof Error ? err.message : 'Failed to load target ports.');
+        })
+        .finally(() => {
+          if (!stale && !controller.signal.aborted) setTargetLoading(false);
+        });
+    } else {
+      setTargetInterfaces([]);
+      setTargetError(null);
+      setTargetLoading(false);
     }
-  }, [isEditing, link.source_device_id, link.target_device_id, sourceIsVirtual, targetIsVirtual]);
 
-  // Reset edit state when link changes
+    return () => {
+      stale = true;
+      controller.abort();
+    };
+  }, [
+    isEditing,
+    link.id,
+    link.source_device_id,
+    link.target_device_id,
+    sourceIsVirtual,
+    targetIsVirtual,
+  ]);
+
+  useLayoutEffect(() => {
+    activeLinkIdRef.current = link.id;
+  }, [link.id]);
+
+  // Reset edit state only when switching to a different link (keep drafts alive across WS port updates).
   useEffect(() => {
+    savingRef.current = false;
+    deletingRef.current = false;
     setEditing(false);
     setSourceIfName(link.source_if_name);
     setTargetIfName(link.target_if_name);
+    setSourceInterfaces([]);
+    setTargetInterfaces([]);
+    setSourceError(null);
+    setTargetError(null);
+    setSaving(false);
     setSaveError(null);
     setConfirmDelete(false);
-  }, [link.id, link.source_if_name, link.target_if_name]);
+    setDeleting(false);
+    setDeleteError(null);
+  }, [link.id]);
+
+  // Keep view-mode port values synced with live WS updates when the user is not actively editing.
+  useEffect(() => {
+    if (editing) return;
+    setSourceIfName(link.source_if_name);
+    setTargetIfName(link.target_if_name);
+  }, [editing, link.source_if_name, link.target_if_name]);
 
   useEffect(() => {
     if (!readOnly) return;
     setEditing(false);
     setSaveError(null);
+    setDeleteError(null);
     setConfirmDelete(false);
   }, [readOnly]);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (readOnly) return;
+    if (readOnly || savingRef.current || saving) return;
+
+    const effectiveSourceIfName = sourceIsVirtual ? '' : sourceIfName;
+    const effectiveTargetIfName = targetIsVirtual ? '' : targetIfName;
+
+    if (
+      !sourceIsVirtual &&
+      !targetIsVirtual &&
+      link.source_device_id === link.target_device_id &&
+      effectiveSourceIfName !== '' &&
+      effectiveSourceIfName === effectiveTargetIfName
+    ) {
+      setSaveError('Source and target port cannot be the same.');
+      return;
+    }
+
+    const targetLinkId = link.id;
+    savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     try {
-      await updateLink(link.id, {
-        source_if_name: sourceIfName,
-        target_if_name: targetIfName,
+      await updateLink(targetLinkId, {
+        source_if_name: effectiveSourceIfName,
+        target_if_name: effectiveTargetIfName,
       });
+      if (!mountedRef.current || activeLinkIdRef.current !== targetLinkId) return;
       onUpdated();
     } catch (err) {
+      if (!mountedRef.current || activeLinkIdRef.current !== targetLinkId) return;
       setSaveError(err instanceof Error ? err.message : 'Failed to update link.');
     } finally {
-      setSaving(false);
+      if (activeLinkIdRef.current === targetLinkId) {
+        savingRef.current = false;
+        if (mountedRef.current) {
+          setSaving(false);
+        }
+      }
     }
   }
 
   async function handleDelete() {
-    if (readOnly) return;
+    if (readOnly || deletingRef.current || deleting) return;
+    const targetLinkId = link.id;
+    deletingRef.current = true;
     setDeleting(true);
+    setDeleteError(null);
     try {
-      await deleteLink(link.id);
+      await deleteLink(targetLinkId);
+      if (!mountedRef.current || activeLinkIdRef.current !== targetLinkId) return;
       onDeleted();
-    } catch {
-      setDeleting(false);
+    } catch (err) {
+      if (!mountedRef.current || activeLinkIdRef.current !== targetLinkId) return;
+      setDeleteError(err instanceof Error ? err.message : 'Failed to delete link.');
       setConfirmDelete(false);
+    } finally {
+      if (activeLinkIdRef.current === targetLinkId) {
+        deletingRef.current = false;
+        if (mountedRef.current) {
+          setDeleting(false);
+        }
+      }
     }
   }
 
@@ -360,6 +412,7 @@ export function LinkDetailsPanel({
                 value={sourceIfName}
                 onChange={setSourceIfName}
                 loading={sourceLoading}
+                error={sourceError}
               />
             )}
           </div>
@@ -380,6 +433,7 @@ export function LinkDetailsPanel({
                 value={targetIfName}
                 onChange={setTargetIfName}
                 loading={targetLoading}
+                error={targetError}
               />
             )}
           </div>
@@ -406,7 +460,11 @@ export function LinkDetailsPanel({
             <button
               type="submit"
               disabled={
-                saving || (!sourceIsVirtual && !sourceIfName) || (!targetIsVirtual && !targetIfName)
+                saving ||
+                sourceLoading ||
+                targetLoading ||
+                (!sourceIsVirtual && !sourceIfName) ||
+                (!targetIsVirtual && !targetIfName)
               }
               className="flex-1 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -418,10 +476,21 @@ export function LinkDetailsPanel({
 
       {!readOnly && (
         <div className="mt-6 space-y-3">
+          {deleteError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+            >
+              {deleteError}
+            </p>
+          )}
           {!confirmDelete ? (
             <button
               type="button"
-              onClick={() => setConfirmDelete(true)}
+              onClick={() => {
+                setDeleteError(null);
+                setConfirmDelete(true);
+              }}
               className="w-full rounded-lg border border-status-down/30 bg-status-down/10 px-4 py-2 text-sm font-medium text-status-down transition-colors hover:bg-status-down/20"
             >
               Delete Link

@@ -1,7 +1,7 @@
 /**
  * Exercises interface stats panel component behavior so refactors preserve the documented contract.
  */
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { DeviceInterfaceStatsPanel, InterfaceStatsPanel } from './InterfaceStatsPanel';
@@ -159,5 +159,40 @@ describe('InterfaceStatsPanel', () => {
     );
 
     expect(screen.getByText('unknown')).toHaveClass('text-on-bg-secondary');
+  });
+
+  it('uses transition-[width] instead of transition-all on utilization progress bars', () => {
+    const { container } = render(<InterfaceStatsPanel model={mockLinkModel()} />);
+    const progressBar = container.querySelector('[style*="width: 42%"]');
+
+    expect(progressBar).not.toBeNull();
+    expect(progressBar?.className).toContain('transition-[width]');
+    expect(progressBar?.className).not.toContain('transition-all');
+  });
+
+  it('paginates and filters large device interface lists above 100 entries', () => {
+    const sections = Array.from({ length: 135 }, (_, index) => ({
+      ...mockDeviceModel().sections[0],
+      ifName: `vlan${index}`,
+      interfaceDescription: index === 130 ? 'Core Uplink 130' : `Customer VLAN ${index}`,
+    }));
+
+    render(<DeviceInterfaceStatsPanel model={mockDeviceModel({ sections })} />);
+
+    expect(screen.getByText('Showing 1–100 of 135 interfaces')).toBeInTheDocument();
+    expect(screen.getByText('Page 1 of 2')).toBeInTheDocument();
+    expect(screen.getByText('vlan0')).toBeInTheDocument();
+    expect(screen.queryByText('vlan130')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Showing 101–135 of 135 interfaces')).toBeInTheDocument();
+    expect(screen.getByText('vlan130')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Filter interfaces' }), {
+      target: { value: 'Core Uplink 130' },
+    });
+    expect(screen.getByText('Showing 1–1 of 1 interfaces')).toBeInTheDocument();
+    expect(screen.getByText('vlan130')).toBeInTheDocument();
+    expect(screen.queryByText('vlan101')).not.toBeInTheDocument();
   });
 });

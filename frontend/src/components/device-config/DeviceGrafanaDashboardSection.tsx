@@ -8,6 +8,7 @@ import {
   fetchSettings,
   saveDeviceGrafanaDashboardOverride,
 } from '../../api/client';
+import { ServerError, ValidationError } from '../../api/errors';
 import type { Device, GrafanaDashboardProfile } from '../../types/api';
 import { validateURL } from '../../utils/validation';
 
@@ -16,6 +17,18 @@ interface DeviceGrafanaDashboardSectionProps {
   readOnly?: boolean;
   isVirtual?: boolean;
   onSettingsChange?: () => void;
+}
+
+function formatGrafanaError(err: unknown): string {
+  if (err instanceof ServerError) {
+    return err.correlationId
+      ? `Something went wrong (ref: ${err.correlationId})`
+      : 'Something went wrong';
+  }
+  if (err instanceof ValidationError) {
+    return err.message;
+  }
+  return err instanceof Error ? err.message : 'Failed to save Grafana dashboard override.';
 }
 
 /** Renders the DeviceGrafanaDashboardSection component within the device configuration workflow. */
@@ -31,10 +44,13 @@ export function DeviceGrafanaDashboardSection({
   const [grafanaError, setGrafanaError] = useState<string | null>(null);
   const [savedGrafana, setSavedGrafana] = useState(false);
 
+  const mountedRef = useRef(true);
   const grafanaTimerRef = useRef<number | null>(null);
   const savedGrafanaTimerRef = useRef<number | null>(null);
   const grafanaUrlRef = useRef('');
   const grafanaProfileIdRef = useRef('');
+  const userEditedUrlRef = useRef(false);
+  const userEditedProfileRef = useRef(false);
   const saveGenerationRef = useRef(0);
   const isHidden = isVirtual && !device.ip;
 
@@ -59,21 +75,41 @@ export function DeviceGrafanaDashboardSection({
   }
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      invalidateGrafanaWork();
+    };
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
+    userEditedUrlRef.current = false;
+    userEditedProfileRef.current = false;
+    grafanaProfileIdRef.current = '';
+    grafanaUrlRef.current = '';
+    setGrafanaProfileId('');
+    setGrafanaUrl('');
     setGrafanaError(null);
     setSavedGrafana(false);
-    Promise.all([fetchSettings(), fetchGrafanaDashboardConfig()])
+
+    Promise.all([fetchSettings(controller.signal), fetchGrafanaDashboardConfig(controller.signal)])
       .then(([rawSettings, grafanaConfig]) => {
-        if (cancelled) return;
+        if (cancelled || !mountedRef.current) return;
         setGrafanaProfiles(grafanaConfig.profiles);
         const override = grafanaConfig.device_overrides[device.id];
-        const nextProfileId = override?.profile_id ?? '';
-        const nextGrafanaUrl =
-          override?.custom_url ?? rawSettings[`grafana_dashboard_url:${device.id}`] ?? '';
-        grafanaProfileIdRef.current = nextProfileId;
-        grafanaUrlRef.current = nextGrafanaUrl;
-        setGrafanaProfileId(nextProfileId);
-        setGrafanaUrl(nextGrafanaUrl);
+        if (!userEditedProfileRef.current) {
+          const nextProfileId = override?.profile_id ?? '';
+          grafanaProfileIdRef.current = nextProfileId;
+          setGrafanaProfileId(nextProfileId);
+        }
+        if (!userEditedUrlRef.current) {
+          const nextGrafanaUrl =
+            override?.custom_url ?? rawSettings[`grafana_dashboard_url:${device.id}`] ?? '';
+          grafanaUrlRef.current = nextGrafanaUrl;
+          setGrafanaUrl(nextGrafanaUrl);
+        }
       })
       .catch(() => {
         /* non-fatal */
@@ -81,15 +117,10 @@ export function DeviceGrafanaDashboardSection({
 
     return () => {
       cancelled = true;
+      controller.abort();
       invalidateGrafanaWork();
     };
   }, [device.id]);
-
-  useEffect(() => {
-    return () => {
-      invalidateGrafanaWork();
-    };
-  }, []);
 
   useEffect(() => {
     if (readOnly) {
@@ -108,28 +139,39 @@ export function DeviceGrafanaDashboardSection({
   function showSaved() {
     setSavedGrafana(true);
     clearSavedGrafanaTimer();
-    savedGrafanaTimerRef.current = window.setTimeout(() => setSavedGrafana(false), 2000);
+    savedGrafanaTimerRef.current = window.setTimeout(() => {
+      savedGrafanaTimerRef.current = null;
+      if (mountedRef.current) {
+        setSavedGrafana(false);
+      }
+    }, 2000);
   }
 
   async function saveGrafanaOverride(profileId: string, customUrl: string) {
-    const saveGeneration = saveGenerationRef.current;
+    const saveGeneration = saveGenerationRef.current + 1;
+    saveGenerationRef.current = saveGeneration;
     try {
       const nextConfig = await saveDeviceGrafanaDashboardOverride(device.id, {
         profile_id: profileId || null,
         custom_url: customUrl.trim(),
       });
-      if (saveGeneration !== saveGenerationRef.current) {
+      if (!mountedRef.current || saveGeneration !== saveGenerationRef.current) {
         return;
       }
       setGrafanaProfiles(nextConfig.profiles);
+      setGrafanaError(null);
       showSaved();
       onSettingsChange?.();
-    } catch {
-      // ignore background save failure
+    } catch (err) {
+      if (!mountedRef.current || saveGeneration !== saveGenerationRef.current) {
+        return;
+      }
+      setSavedGrafana(false);
+      setGrafanaError(formatGrafanaError(err));
     }
   }
 
-  function scheduleGrafanaUpdate(value: string, profileId: string) {
+  function scheduleGrafanaUpdate(value: string) {
     if (readOnly) return;
     clearGrafanaTimer();
 
@@ -140,17 +182,26 @@ export function DeviceGrafanaDashboardSection({
     }
 
     grafanaTimerRef.current = window.setTimeout(() => {
-      void saveGrafanaOverride(profileId, value);
+      grafanaTimerRef.current = null;
+      void saveGrafanaOverride(grafanaProfileIdRef.current, grafanaUrlRef.current);
     }, 500);
   }
 
   function handleGrafanaProfileChange(profileId: string) {
     if (readOnly) return;
+    userEditedProfileRef.current = true;
     grafanaProfileIdRef.current = profileId;
     setGrafanaProfileId(profileId);
-    setGrafanaError(null);
     clearGrafanaTimer();
-    void saveGrafanaOverride(profileId, grafanaUrlRef.current);
+
+    const currentUrl = grafanaUrlRef.current;
+    const urlError = currentUrl.trim() === '' ? null : validateURL(currentUrl, 'Grafana URL');
+    setGrafanaError(urlError);
+    if (urlError) {
+      return;
+    }
+
+    void saveGrafanaOverride(profileId, currentUrl);
   }
 
   if (isHidden) {
@@ -192,14 +243,21 @@ export function DeviceGrafanaDashboardSection({
         disabled={readOnly}
         onChange={(e) => {
           const nextUrl = e.target.value;
+          userEditedUrlRef.current = true;
           grafanaUrlRef.current = nextUrl;
           setGrafanaUrl(nextUrl);
-          scheduleGrafanaUpdate(nextUrl, grafanaProfileIdRef.current);
+          scheduleGrafanaUpdate(nextUrl);
         }}
-        onBlur={() => setGrafanaError(validateURL(grafanaUrl, 'Grafana URL'))}
+        onBlur={() =>
+          setGrafanaError(grafanaUrl.trim() === '' ? null : validateURL(grafanaUrl, 'Grafana URL'))
+        }
         className={`w-full rounded-lg border bg-elevated px-3 py-2 text-sm text-on-bg placeholder-on-bg-muted focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60${grafanaError ? ' border-status-down' : ' border-outline-subtle'}`}
       />
-      {grafanaError && <p className="mt-1 text-xs text-status-down">{grafanaError}</p>}
+      {grafanaError && (
+        <p role="alert" className="mt-1 text-xs text-status-down">
+          {grafanaError}
+        </p>
+      )}
     </div>
   );
 }

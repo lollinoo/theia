@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createLink, fetchDeviceInterfaces } from '../api/client';
 import { ServerError, ValidationError } from '../api/errors';
 import type { Device, InterfaceInfo } from '../types/api';
+import { InterfaceSelect } from './LinkInterfaceSelect';
 
 interface LinkCreatePanelProps {
   devices: Device[];
@@ -14,14 +15,6 @@ interface LinkCreatePanelProps {
   onRefreshDevices?: () => Promise<void>;
   initialSourceDeviceId?: string;
   initialTargetDeviceId?: string;
-}
-
-function formatSpeed(bps: number): string {
-  if (bps <= 0) return '';
-  if (bps >= 1_000_000_000) return `${(bps / 1_000_000_000).toFixed(0)}G`;
-  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(0)}M`;
-  if (bps >= 1_000) return `${(bps / 1_000).toFixed(0)}K`;
-  return `${bps}`;
 }
 
 function deviceLabel(d: Device): string {
@@ -67,14 +60,19 @@ function SearchableDeviceSelect({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  useEffect(() => {
+    if (open) {
+      inputRef.current?.focus();
+    }
+  }, [open]);
+
   return (
     <div ref={containerRef} className="relative">
       <button
         type="button"
         onClick={() => {
-          setOpen(!open);
+          setOpen((prev) => !prev);
           setSearch('');
-          setTimeout(() => inputRef.current?.focus(), 0);
         }}
         className="w-full rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-left text-sm text-on-bg focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none"
       >
@@ -148,64 +146,6 @@ function SearchableDeviceSelect({
   );
 }
 
-function InterfaceSelect({
-  label,
-  interfaces,
-  value,
-  onChange,
-  placeholder,
-}: {
-  label: string;
-  interfaces: InterfaceInfo[];
-  value: string;
-  onChange: (v: string) => void;
-  placeholder: string;
-}) {
-  const upInterfaces = interfaces.filter((i) => i.oper_status === 'up');
-  const downInterfaces = interfaces.filter((i) => i.oper_status !== 'up');
-
-  return (
-    <div className="space-y-1.5">
-      <label className="text-xs font-medium uppercase tracking-widest text-on-bg-secondary">
-        {label}
-      </label>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={interfaces.length === 0}
-        className="w-full rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-sm text-on-bg focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        <option value="">{placeholder}</option>
-        {upInterfaces.map((iface) => (
-          <option key={iface.if_name} value={iface.if_name}>
-            {iface.if_name}
-            {formatSpeed(iface.speed) ? `  ${formatSpeed(iface.speed)}` : ''}
-            {'  '}up
-            {iface.in_use ? `  (in use${iface.in_use_by ? ` by ${iface.in_use_by}` : ''})` : ''}
-          </option>
-        ))}
-        {downInterfaces.length > 0 && upInterfaces.length > 0 && (
-          <option disabled value="">
-            ── down ──
-          </option>
-        )}
-        {downInterfaces.map((iface) => (
-          <option
-            key={iface.if_name}
-            value={iface.if_name}
-            style={{ color: 'var(--nt-on-bg-muted)' }}
-          >
-            {iface.if_name}
-            {formatSpeed(iface.speed) ? `  ${formatSpeed(iface.speed)}` : ''}
-            {'  '}down
-            {iface.in_use ? `  (in use${iface.in_use_by ? ` by ${iface.in_use_by}` : ''})` : ''}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
-
 /** Renders the LinkCreatePanel component within the UI component boundary. */
 export function LinkCreatePanel({
   devices,
@@ -222,6 +162,18 @@ export function LinkCreatePanel({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  const mountedRef = useRef(true);
+  const submitInFlightRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const sourceDevice = devices.find((d) => d.id === sourceDeviceId);
   const targetDevice = devices.find((d) => d.id === targetDeviceId);
@@ -234,58 +186,76 @@ export function LinkCreatePanel({
   const [targetInterfaces, setTargetInterfaces] = useState<InterfaceInfo[]>([]);
   const [sourceLoading, setSourceLoading] = useState(false);
   const [targetLoading, setTargetLoading] = useState(false);
+  const [sourceError, setSourceError] = useState<string | null>(null);
+  const [targetError, setTargetError] = useState<string | null>(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     let stale = false;
-    setSourceIfName('');
     setSourceInterfaces([]);
+    setSourceError(null);
     if (!sourceDeviceId || sourceIsVirtual) {
+      setSourceIfName('');
       setSourceLoading(false);
       return () => {
         stale = true;
+        controller.abort();
       };
     }
     setSourceLoading(true);
-    fetchDeviceInterfaces(sourceDeviceId)
+    fetchDeviceInterfaces(sourceDeviceId, controller.signal)
       .then((ifaces) => {
-        if (!stale) setSourceInterfaces(ifaces);
+        if (stale || controller.signal.aborted) return;
+        setSourceInterfaces(ifaces);
+        setSourceIfName((prev) => (ifaces.some((i) => i.if_name === prev) ? prev : ''));
       })
-      .catch(() => {
-        if (!stale) setSourceInterfaces([]);
+      .catch((err) => {
+        if (stale || controller.signal.aborted) return;
+        setSourceInterfaces([]);
+        setSourceError(err instanceof Error ? err.message : 'Failed to load source ports.');
       })
       .finally(() => {
-        if (!stale) setSourceLoading(false);
+        if (!stale && !controller.signal.aborted) setSourceLoading(false);
       });
     return () => {
       stale = true;
+      controller.abort();
     };
-  }, [sourceDeviceId, sourceIsVirtual]);
+  }, [sourceDeviceId, sourceIsVirtual, refreshNonce]);
 
   useEffect(() => {
+    const controller = new AbortController();
     let stale = false;
-    setTargetIfName('');
     setTargetInterfaces([]);
+    setTargetError(null);
     if (!targetDeviceId || targetIsVirtual) {
+      setTargetIfName('');
       setTargetLoading(false);
       return () => {
         stale = true;
+        controller.abort();
       };
     }
     setTargetLoading(true);
-    fetchDeviceInterfaces(targetDeviceId)
+    fetchDeviceInterfaces(targetDeviceId, controller.signal)
       .then((ifaces) => {
-        if (!stale) setTargetInterfaces(ifaces);
+        if (stale || controller.signal.aborted) return;
+        setTargetInterfaces(ifaces);
+        setTargetIfName((prev) => (ifaces.some((i) => i.if_name === prev) ? prev : ''));
       })
-      .catch(() => {
-        if (!stale) setTargetInterfaces([]);
+      .catch((err) => {
+        if (stale || controller.signal.aborted) return;
+        setTargetInterfaces([]);
+        setTargetError(err instanceof Error ? err.message : 'Failed to load target ports.');
       })
       .finally(() => {
-        if (!stale) setTargetLoading(false);
+        if (!stale && !controller.signal.aborted) setTargetLoading(false);
       });
     return () => {
       stale = true;
+      controller.abort();
     };
-  }, [targetDeviceId, targetIsVirtual]);
+  }, [targetDeviceId, targetIsVirtual, refreshNonce]);
 
   function handleSourceDeviceChange(id: string) {
     setSourceDeviceId(id);
@@ -298,17 +268,28 @@ export function LinkCreatePanel({
   }
 
   async function handleRefresh() {
-    if (!onRefreshDevices || refreshing) return;
+    if (!onRefreshDevices || refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     setRefreshing(true);
+    setError(null);
+    setRefreshNonce((nonce) => nonce + 1);
     try {
       await onRefreshDevices();
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Failed to refresh devices.');
+      }
     } finally {
-      setRefreshing(false);
+      refreshInFlightRef.current = false;
+      if (mountedRef.current) {
+        setRefreshing(false);
+      }
     }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitInFlightRef.current || submitting) return;
     const effectiveSourceIfName = sourceIsVirtual ? '' : sourceIfName;
     const effectiveTargetIfName = targetIsVirtual ? '' : targetIfName;
 
@@ -337,6 +318,7 @@ export function LinkCreatePanel({
       setError('Source and target port cannot be the same.');
       return;
     }
+    submitInFlightRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -346,8 +328,10 @@ export function LinkCreatePanel({
         target_device_id: targetDeviceId,
         target_if_name: effectiveTargetIfName,
       });
+      if (!mountedRef.current) return;
       onCreated();
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ServerError) {
         setError(
           err.correlationId
@@ -360,7 +344,10 @@ export function LinkCreatePanel({
         setError(err instanceof Error ? err.message : 'Failed to create link.');
       }
     } finally {
-      setSubmitting(false);
+      submitInFlightRef.current = false;
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
     }
   }
 
@@ -422,6 +409,8 @@ export function LinkCreatePanel({
             interfaces={sourceInterfaces}
             value={sourceIfName}
             onChange={setSourceIfName}
+            loading={sourceLoading}
+            error={sourceError}
             placeholder={
               sourceDeviceId
                 ? sourceInterfaces.length === 0
@@ -459,6 +448,8 @@ export function LinkCreatePanel({
             interfaces={targetInterfaces}
             value={targetIfName}
             onChange={setTargetIfName}
+            loading={targetLoading}
+            error={targetError}
             placeholder={
               targetDeviceId
                 ? targetInterfaces.length === 0

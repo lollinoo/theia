@@ -142,7 +142,7 @@ describe('DeviceCredentialsSection', () => {
     expect(screen.queryByText('Select a profile...')).not.toBeInTheDocument();
   });
 
-  it('unassigns after delete confirmation and reloads assignments', async () => {
+  it('unassigns after confirmation and reloads assignments', async () => {
     const { fetchDeviceCredentialProfiles, unassignCredentialProfile } = await import(
       '../../api/client'
     );
@@ -155,9 +155,9 @@ describe('DeviceCredentialsSection', () => {
     render(<DeviceCredentialsSection device={mockDevice()} />);
 
     fireEvent.click(await screen.findByTitle('Remove assignment'));
-    expect(screen.getByText('Delete this profile?')).toBeInTheDocument();
+    expect(screen.getByText('Unassign this profile?')).toBeInTheDocument();
     expect(screen.getByText('Keep Profile')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Delete'));
+    fireEvent.click(screen.getByText('Unassign'));
 
     await waitFor(() => {
       expect(unassignCredentialProfile).toHaveBeenCalledWith('dev-1', 'p1');
@@ -165,7 +165,7 @@ describe('DeviceCredentialsSection', () => {
         screen.getByText('No credentials assigned. Add a profile to enable WinBox launch.'),
       ).toBeInTheDocument();
     });
-    expect(screen.queryByText('Delete this profile?')).not.toBeInTheDocument();
+    expect(screen.queryByText('Unassign this profile?')).not.toBeInTheDocument();
   });
 
   it('toggles WinBox designation and notifies from the reloaded assignments', async () => {
@@ -243,7 +243,7 @@ describe('DeviceCredentialsSection', () => {
     });
   });
 
-  it('keeps read-only controls inert', async () => {
+  it('keeps read-only controls disabled and inert', async () => {
     const {
       assignCredentialProfile,
       fetchDeviceCredentialProfiles,
@@ -256,15 +256,78 @@ describe('DeviceCredentialsSection', () => {
 
     render(<DeviceCredentialsSection device={mockDevice()} readOnly />);
 
-    fireEvent.click(await screen.findByTitle('Designate as WinBox profile'));
-    fireEvent.click(screen.getByTitle('Remove assignment'));
-    fireEvent.click(screen.getByText('+ Add'));
-    fireEvent.change(screen.getByDisplayValue('Select a profile...'), {
-      target: { value: 'p2' },
-    });
+    const winboxBtn = await screen.findByTitle('Designate as WinBox profile');
+    const removeBtn = screen.getByTitle('Remove assignment');
+    const addBtn = screen.getByRole('button', { name: '+ Add' });
 
+    expect(winboxBtn).toBeDisabled();
+    expect(removeBtn).toBeDisabled();
+    expect(addBtn).toBeDisabled();
+
+    fireEvent.click(winboxBtn);
+    fireEvent.click(removeBtn);
+    fireEvent.click(addBtn);
+
+    expect(screen.queryByDisplayValue('Select a profile...')).not.toBeInTheDocument();
     expect(setWinBoxProfile).not.toHaveBeenCalled();
     expect(unassignCredentialProfile).not.toHaveBeenCalled();
     expect(assignCredentialProfile).not.toHaveBeenCalled();
+  });
+
+  it('surfaces inline role=alert errors when assign, unassign, or WinBox toggle fails', async () => {
+    const {
+      assignCredentialProfile,
+      fetchDeviceCredentialProfiles,
+      setWinBoxProfile,
+      unassignCredentialProfile,
+    } = await import('../../api/client');
+    (fetchDeviceCredentialProfiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      { profile_id: 'p1', name: 'Admin SSH', role: 'Admin', is_winbox: false },
+    ]);
+    (assignCredentialProfile as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('Assign denied'),
+    );
+    (setWinBoxProfile as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('WinBox toggle failed'),
+    );
+    (unassignCredentialProfile as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('Unassign failed'),
+    );
+
+    render(<DeviceCredentialsSection device={mockDevice()} />);
+
+    fireEvent.click(await screen.findByTitle('Designate as WinBox profile'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('WinBox toggle failed');
+
+    fireEvent.click(screen.getByTitle('Remove assignment'));
+    fireEvent.click(screen.getByText('Unassign'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unassign failed');
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add' }));
+    fireEvent.change(screen.getByDisplayValue('Select a profile...'), {
+      target: { value: 'p2' },
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Assign denied');
+  });
+
+  it('ignores stale initial assignment load when a mutation starts first', async () => {
+    const { fetchDeviceCredentialProfiles, setWinBoxProfile } = await import('../../api/client');
+    const staleLoad = createDeferredAssignments([
+      { profile_id: 'p1', name: 'Stale SSH', role: 'Admin', is_winbox: false },
+    ]);
+    (fetchDeviceCredentialProfiles as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce([
+        { profile_id: 'p1', name: 'Admin SSH', role: 'Admin', is_winbox: false },
+      ])
+      .mockReturnValueOnce(staleLoad.promise)
+      .mockResolvedValueOnce([
+        { profile_id: 'p1', name: 'Admin SSH', role: 'Admin', is_winbox: true },
+      ]);
+
+    const { unmount } = render(<DeviceCredentialsSection device={mockDevice()} />);
+    fireEvent.click(await screen.findByTitle('Designate as WinBox profile'));
+    expect(setWinBoxProfile).toHaveBeenCalledWith('dev-1', 'p1');
+    unmount();
+    staleLoad.resolve();
   });
 });

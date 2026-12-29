@@ -63,13 +63,13 @@ function buildSnmpPayload(form: DeviceFormModel): SNMPPayload {
       security_level: form.snmp.securityLevel,
       ...(needsAuth
         ? {
-            auth_protocol: form.snmp.authProtocol,
+            auth_protocol: form.snmp.authProtocol || 'SHA',
             auth_password: form.snmp.authPassword,
           }
         : {}),
       ...(needsPriv
         ? {
-            priv_protocol: form.snmp.privProtocol,
+            priv_protocol: form.snmp.privProtocol || 'AES',
             priv_password: form.snmp.privPassword,
           }
         : {}),
@@ -89,16 +89,19 @@ function buildAddressPayloads(
   existingAddresses: Device['addresses'] = [],
 ): DeviceAddressPayload[] | undefined {
   const additionalAddresses = form.additionalAddresses
+    .filter((row) => row.address.trim() !== '')
     .map((row, index) => {
+      const trimmedAddress = row.address.trim();
+      const normalizedAddress = trimmedAddress.toLowerCase();
       const probePorts = validProbePorts(row.probePorts);
       const clearsExistingProbePorts = existingAddresses.some(
         (address) =>
-          address.address === row.address.trim() &&
+          address.address.trim().toLowerCase() === normalizedAddress &&
           address.role === row.role &&
           (address.probe_ports?.length ?? 0) > 0,
       );
       return {
-        address: row.address.trim(),
+        address: trimmedAddress,
         role: row.role,
         label: row.label.trim(),
         is_primary: false,
@@ -109,8 +112,7 @@ function buildAddressPayloads(
             ? { probe_ports: null }
             : {}),
       };
-    })
-    .filter((row) => row.address !== '');
+    });
 
   if (additionalAddresses.length === 0 && !includeLegacyPrimaryOnly) {
     return undefined;

@@ -49,6 +49,7 @@ export function DeviceConfigPanel({
     editError,
     editSaved,
     usesSNMP,
+    externalUpdateAvailable,
     deviceConfigSyncKey,
     updateForm,
     updateSnmp,
@@ -60,6 +61,8 @@ export function DeviceConfigPanel({
     validateDisplayNameField,
     applyProfile,
     handleEditSave,
+    reloadExternalUpdate,
+    dismissExternalUpdate,
   } = useDeviceConfigEditor({
     device,
     readOnly,
@@ -75,7 +78,7 @@ export function DeviceConfigPanel({
         <DevicePollingSection
           device={device}
           readOnly={readOnly}
-          resetKey={deviceConfigSyncKey}
+          resetKey={device.id}
           onDeviceUpdated={onDeviceUpdated}
         />
       )}
@@ -118,6 +121,33 @@ export function DeviceConfigPanel({
             Saved
           </span>
         </div>
+
+        {externalUpdateAvailable && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning"
+          >
+            <span>
+              Device updated externally. Reload to discard local edits or dismiss to keep them.
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={reloadExternalUpdate}
+                className="rounded bg-surface-high px-2 py-1 text-xs font-medium text-on-bg hover:bg-elevated"
+              >
+                Reload
+              </button>
+              <button
+                type="button"
+                onClick={dismissExternalUpdate}
+                className="rounded px-2 py-1 text-xs font-medium text-on-bg-secondary hover:text-on-bg"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {device.sys_name && (
           <div className="bg-surface-high rounded-lg px-3 py-2">

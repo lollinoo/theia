@@ -2,8 +2,9 @@
  * Renders bulk edit panel UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  checkPrometheusHealth,
   deleteDevice,
   fetchAreas,
   removeDeviceFromCanvasMap,
@@ -12,11 +13,16 @@ import {
 } from '../api/client';
 import { ServerError, ValidationError } from '../api/errors';
 import type { Area, Device } from '../types/api';
+import { createAsyncStaleGuard } from '../utils/asyncStaleGuard';
+import { AreaMultiSelect } from './forms/AreaMultiSelect';
 import {
   type BulkEditModel,
   buildBulkUpdatePayload,
   createBulkEditModel,
 } from './forms/bulkEditModels';
+import { DEFAULT_BULK_CONCURRENCY, mapWithConcurrency } from './forms/concurrency';
+import { formatPrometheusOptionLabel } from './forms/deviceFormModels';
+import { VendorSelect } from './forms/VendorSelect';
 
 interface BulkEditPanelProps {
   devices: Device[];
@@ -24,9 +30,41 @@ interface BulkEditPanelProps {
   mapContext?: { mapId: string; mapName: string };
   onDevicesUpdated: (updated: Device[]) => void;
   onDevicesDeleted: () => void;
+  onPartialDevicesDeleted?: (deletedIds: string[]) => void;
 }
 
 type BulkDeleteAction = 'remove-from-map' | 'delete-everywhere';
+
+function formatBulkError(err: unknown, fallback: string): string {
+  if (err instanceof ServerError) {
+    return err.correlationId
+      ? `Something went wrong (ref: ${err.correlationId})`
+      : 'Something went wrong';
+  }
+  if (err instanceof ValidationError) {
+    return err.message;
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
+function formatPerDeviceError(reason: unknown): string {
+  if (reason instanceof ServerError) {
+    return reason.correlationId ? `server error (ref: ${reason.correlationId})` : 'server error';
+  }
+  if (reason instanceof ValidationError) {
+    return reason.message;
+  }
+  return reason instanceof Error ? reason.message : 'failed';
+}
+
+function buildDevicesEditSignature(devices: Device[]): string {
+  return devices
+    .map(
+      (device) =>
+        `${device.id}\u0001${device.vendor || ''}\u0001${device.metrics_source || 'snmp'}\u0001${[...(device.area_ids ?? [])].sort().join(',')}`,
+    )
+    .join('\u0000');
+}
 
 /** Renders the BulkEditPanel component within the UI component boundary. */
 export function BulkEditPanel({
@@ -35,10 +73,23 @@ export function BulkEditPanel({
   mapContext,
   onDevicesUpdated,
   onDevicesDeleted,
+  onPartialDevicesDeleted,
 }: BulkEditPanelProps) {
   const [loadedAreas, setLoadedAreas] = useState<Area[]>([]);
+  const [prometheusAvailable, setPrometheusAvailable] = useState<boolean | null>(null);
+
   const selectionKey = useMemo(() => devices.map((device) => device.id).join('|'), [devices]);
+  const devicesEditSignature = useMemo(() => buildDevicesEditSignature(devices), [devices]);
+
+  const mountedRef = useRef(true);
   const selectionKeyRef = useRef(selectionKey);
+  const lastSyncedSelectionKeyRef = useRef(selectionKey);
+  const lastSyncedSignatureRef = useRef(devicesEditSignature);
+  const pendingPartialDeleteSelectionKeyRef = useRef<string | null>(null);
+  const operationGenerationRef = useRef(0);
+  const savedTimerRef = useRef<number | null>(null);
+  const inFlightRef = useRef(false);
+
   const [baselineModel, setBaselineModel] = useState<BulkEditModel>(() =>
     createBulkEditModel(devices),
   );
@@ -52,161 +103,294 @@ export function BulkEditPanel({
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteProgress, setDeleteProgress] = useState(0);
 
-  // Load reference data
+  function clearSavedTimer() {
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+  }
+
+  useLayoutEffect(() => {
+    selectionKeyRef.current = selectionKey;
+  }, [selectionKey]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      operationGenerationRef.current += 1;
+      inFlightRef.current = false;
+      clearSavedTimer();
+    };
+  }, []);
+
+  // Load reference data (areas + Prometheus availability)
   useEffect(() => {
     if (providedAreas) {
+      setLoadedAreas([]);
       return;
     }
-    fetchAreas()
-      .then(setLoadedAreas)
+    const staleGuard = createAsyncStaleGuard();
+    const controller = new AbortController();
+    fetchAreas(controller.signal)
+      .then((nextAreas) => {
+        staleGuard.run(() => setLoadedAreas(nextAreas));
+      })
       .catch(() => {
         /* non-fatal */
       });
+    return () => {
+      staleGuard.cancel();
+      controller.abort();
+    };
   }, [providedAreas]);
+
+  useEffect(() => {
+    const staleGuard = createAsyncStaleGuard();
+    const controller = new AbortController();
+    checkPrometheusHealth(controller.signal)
+      .then((result) => {
+        staleGuard.run(() => setPrometheusAvailable(result.enabled !== false && result.available));
+      })
+      .catch(() => {
+        staleGuard.run(() => setPrometheusAvailable(false));
+      });
+    return () => {
+      staleGuard.cancel();
+      controller.abort();
+    };
+  }, []);
 
   const areas = providedAreas ?? loadedAreas;
   const hasChanges = model.areaIds.dirty || model.metricsSource.dirty || model.vendor.dirty;
+  const prometheusDisabled = prometheusAvailable !== true;
 
   useEffect(() => {
-    const nextModel = createBulkEditModel(devices);
-    if (selectionKeyRef.current !== selectionKey) {
-      selectionKeyRef.current = selectionKey;
+    if (lastSyncedSelectionKeyRef.current !== selectionKey) {
+      const preservePartialDeleteError =
+        pendingPartialDeleteSelectionKeyRef.current === selectionKey;
+      pendingPartialDeleteSelectionKeyRef.current = null;
+      lastSyncedSelectionKeyRef.current = selectionKey;
+      lastSyncedSignatureRef.current = devicesEditSignature;
+      operationGenerationRef.current += 1;
+      inFlightRef.current = false;
+      clearSavedTimer();
+      const nextModel = createBulkEditModel(devices);
       setBaselineModel(nextModel);
       setModel(nextModel);
-      setSaveError(null);
+      setSaving(false);
+      if (!preservePartialDeleteError) {
+        setSaveError(null);
+      }
       setSaved(false);
       setConfirmDelete(null);
+      setDeleteLoading(false);
       setDeleteProgress(0);
       return;
     }
-    if (!hasChanges) {
+
+    if (!hasChanges && lastSyncedSignatureRef.current !== devicesEditSignature) {
+      lastSyncedSignatureRef.current = devicesEditSignature;
+      const nextModel = createBulkEditModel(devices);
       setBaselineModel(nextModel);
       setModel(nextModel);
     }
-  }, [devices, hasChanges, selectionKey]);
+  }, [devices, devicesEditSignature, hasChanges, selectionKey]);
+
+  function isCurrentSelection(targetSelectionKey: string, targetGeneration: number): boolean {
+    return (
+      mountedRef.current &&
+      selectionKeyRef.current === targetSelectionKey &&
+      operationGenerationRef.current === targetGeneration
+    );
+  }
 
   async function handleSave() {
-    if (!hasChanges) return;
+    if (!hasChanges || inFlightRef.current || devices.length === 0) return;
+
+    const targetDevices = devices;
+    const targetSelectionKey = selectionKey;
+    const targetGeneration = operationGenerationRef.current + 1;
+    operationGenerationRef.current = targetGeneration;
+    const saveModel = model;
+
+    inFlightRef.current = true;
+    clearSavedTimer();
     setSaving(true);
     setSaveError(null);
     setSaved(false);
 
     try {
-      const mapScopedAreaEdit = Boolean(mapContext && model.areaIds.dirty);
+      const mapScopedAreaEdit = Boolean(mapContext && saveModel.areaIds.dirty);
       const globalModel = mapScopedAreaEdit
-        ? { ...model, areaIds: { ...model.areaIds, dirty: false } }
-        : model;
+        ? { ...saveModel, areaIds: { ...saveModel.areaIds, dirty: false } }
+        : saveModel;
       const hasGlobalChanges =
         globalModel.areaIds.dirty || globalModel.metricsSource.dirty || globalModel.vendor.dirty;
 
-      const updatedDevices: Device[] = [];
+      const succeededGlobalDevices: Device[] = [];
       const errors: string[] = [];
-      if (hasGlobalChanges) {
-        const results = await Promise.allSettled(
-          devices.map((device) =>
-            updateDevice(device.id, buildBulkUpdatePayload(device, globalModel)),
-          ),
-        );
 
-        for (let i = 0; i < results.length; i++) {
+      if (hasGlobalChanges) {
+        const results = await mapWithConcurrency(
+          targetDevices,
+          DEFAULT_BULK_CONCURRENCY,
+          (device) => updateDevice(device.id, buildBulkUpdatePayload(device, globalModel)),
+        );
+        if (!isCurrentSelection(targetSelectionKey, targetGeneration)) return;
+
+        for (let i = 0; i < results.length; i += 1) {
           const result = results[i];
           if (result.status === 'fulfilled') {
-            updatedDevices.push(result.value);
+            succeededGlobalDevices.push(result.value);
           } else {
-            const reason = result.reason;
-            let errMsg: string;
-            if (reason instanceof ServerError) {
-              errMsg = reason.correlationId
-                ? `server error (ref: ${reason.correlationId})`
-                : 'server error';
-            } else if (reason instanceof ValidationError) {
-              errMsg = reason.message;
-            } else {
-              errMsg = reason instanceof Error ? reason.message : 'failed';
-            }
-            errors.push(`${devices[i].hostname || devices[i].ip}: ${errMsg}`);
+            const device = targetDevices[i];
+            errors.push(`${device.hostname || device.ip}: ${formatPerDeviceError(result.reason)}`);
           }
         }
       }
 
+      let updatedDevices: Device[] = [...succeededGlobalDevices];
+      let mapAreasError: string | null = null;
+
       if (mapScopedAreaEdit && mapContext) {
-        await updateCanvasMapDeviceAreas(mapContext.mapId, {
-          device_ids: devices.map((device) => device.id),
-          area_ids: model.areaIds.value,
-        });
-        const updatedByID = new Map(updatedDevices.map((device) => [device.id, device]));
-        updatedDevices.splice(
-          0,
-          updatedDevices.length,
-          ...devices.map((device) => ({
-            ...(updatedByID.get(device.id) ?? device),
-            area_ids: [...model.areaIds.value],
-          })),
+        const areaTargetDevices = hasGlobalChanges ? succeededGlobalDevices : targetDevices;
+        if (areaTargetDevices.length > 0) {
+          try {
+            await updateCanvasMapDeviceAreas(mapContext.mapId, {
+              device_ids: areaTargetDevices.map((device) => device.id),
+              area_ids: saveModel.areaIds.value,
+            });
+            if (!isCurrentSelection(targetSelectionKey, targetGeneration)) return;
+            updatedDevices = areaTargetDevices.map((device) => ({
+              ...device,
+              area_ids: [...saveModel.areaIds.value],
+            }));
+          } catch (mapErr) {
+            if (!isCurrentSelection(targetSelectionKey, targetGeneration)) return;
+            mapAreasError = formatBulkError(mapErr, 'Failed to update map areas');
+          }
+        }
+      }
+
+      const errorParts: string[] = [];
+      if (errors.length > 0) {
+        errorParts.push(
+          `${errors.length} of ${targetDevices.length} updates failed:\n${errors.join('\n')}`,
+        );
+      }
+      if (mapAreasError) {
+        errorParts.push(
+          hasGlobalChanges && succeededGlobalDevices.length > 0
+            ? `Device settings updated, but map area update failed: ${mapAreasError}`
+            : mapAreasError,
         );
       }
 
-      if (errors.length > 0) {
-        setSaveError(`${errors.length} of ${devices.length} updates failed:\n${errors.join('\n')}`);
+      if (errorParts.length > 0) {
+        setSaveError(errorParts.join('\n'));
       }
 
       if (updatedDevices.length > 0) {
         onDevicesUpdated(updatedDevices);
-        setSaved(true);
+      }
+
+      if (errorParts.length === 0 && updatedDevices.length > 0) {
         const nextModel = createBulkEditModel(updatedDevices);
+        lastSyncedSignatureRef.current = buildDevicesEditSignature(updatedDevices);
         setBaselineModel(nextModel);
         setModel(nextModel);
-        setTimeout(() => setSaved(false), 2000);
+        setSaved(true);
+        clearSavedTimer();
+        savedTimerRef.current = window.setTimeout(() => {
+          savedTimerRef.current = null;
+          if (mountedRef.current) {
+            setSaved(false);
+          }
+        }, 2000);
+      } else if (errors.length === 0 && mapAreasError !== null && hasGlobalChanges) {
+        // Global fields succeeded for every selected device; clear their dirty flags while keeping map areas dirty for retry.
+        const updatedBaseline = createBulkEditModel(succeededGlobalDevices);
+        setBaselineModel(updatedBaseline);
+        setModel((current) => ({
+          ...current,
+          vendor: updatedBaseline.vendor,
+          metricsSource: updatedBaseline.metricsSource,
+        }));
       }
     } catch (err) {
-      if (err instanceof ServerError) {
-        setSaveError(
-          err.correlationId
-            ? `Something went wrong (ref: ${err.correlationId})`
-            : 'Something went wrong',
-        );
-      } else if (err instanceof ValidationError) {
-        setSaveError(err.message);
-      } else {
-        setSaveError(err instanceof Error ? err.message : 'Bulk update failed');
-      }
+      if (!isCurrentSelection(targetSelectionKey, targetGeneration)) return;
+      setSaveError(formatBulkError(err, 'Bulk update failed'));
     } finally {
-      setSaving(false);
+      if (isCurrentSelection(targetSelectionKey, targetGeneration)) {
+        inFlightRef.current = false;
+        setSaving(false);
+      }
     }
   }
 
   async function handleBulkDelete(action: BulkDeleteAction) {
+    if (inFlightRef.current || devices.length === 0) return;
+
+    const targetDevices = devices;
+    const targetSelectionKey = selectionKey;
+    const targetGeneration = operationGenerationRef.current + 1;
+    operationGenerationRef.current = targetGeneration;
+
+    inFlightRef.current = true;
     setDeleteLoading(true);
     setDeleteProgress(0);
+    setSaveError(null);
 
     let completed = 0;
-    const results = await Promise.allSettled(
-      devices.map((d) => {
-        const request =
-          action === 'remove-from-map' && mapContext
-            ? removeDeviceFromCanvasMap(mapContext.mapId, d.id)
-            : deleteDevice(d.id);
-        return request.then(() => {
-          completed++;
+    const results = await mapWithConcurrency(targetDevices, DEFAULT_BULK_CONCURRENCY, (device) => {
+      const request =
+        action === 'remove-from-map' && mapContext
+          ? removeDeviceFromCanvasMap(mapContext.mapId, device.id)
+          : deleteDevice(device.id);
+      return request.then(() => {
+        completed += 1;
+        if (isCurrentSelection(targetSelectionKey, targetGeneration)) {
           setDeleteProgress(completed);
-        });
-      }),
-    );
+        }
+        return device.id;
+      });
+    });
 
-    const failures = results.filter((r) => r.status === 'rejected');
-    if (failures.length > 0) {
+    if (!isCurrentSelection(targetSelectionKey, targetGeneration)) return;
+
+    inFlightRef.current = false;
+    const succeededIds: string[] = [];
+    let failureCount = 0;
+    for (const result of results) {
+      if (result.status === 'fulfilled') {
+        succeededIds.push(result.value);
+      } else {
+        failureCount += 1;
+      }
+    }
+
+    if (failureCount > 0) {
       setSaveError(
-        `${failures.length} of ${devices.length} ${
+        `${failureCount} of ${targetDevices.length} ${
           action === 'remove-from-map' ? 'map removals' : 'deletes'
         } failed`,
       );
       setDeleteLoading(false);
       setConfirmDelete(null);
-      if (failures.length < devices.length) {
-        onDevicesDeleted();
+      if (succeededIds.length > 0) {
+        const succeededSet = new Set(succeededIds);
+        pendingPartialDeleteSelectionKeyRef.current = targetDevices
+          .filter((device) => !succeededSet.has(device.id))
+          .map((device) => device.id)
+          .join('|');
+        onPartialDevicesDeleted?.(succeededIds);
       }
       return;
     }
 
+    setDeleteLoading(false);
+    setConfirmDelete(null);
     onDevicesDeleted();
   }
 
@@ -226,124 +410,44 @@ export function BulkEditPanel({
       </div>
 
       {/* Area assignment */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <p className="text-xs font-medium uppercase tracking-widest text-on-bg-secondary">
-            Areas
-          </p>
-          {model.areaIds.mixed && !model.areaIds.dirty && (
-            <span className="text-xs text-on-bg-muted italic">Mixed</span>
-          )}
-        </div>
-
-        {model.areaIds.value.length > 0 && (
-          <div className="flex flex-wrap gap-1.5">
-            {model.areaIds.value.map((id) => {
-              const area = areas.find((a) => a.id === id);
-              if (!area) return null;
-              return (
-                <span
-                  key={id}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium text-on-bg"
-                  style={{
-                    backgroundColor: `${area.color}25`,
-                    border: `1px solid ${area.color}60`,
-                  }}
-                >
-                  <span
-                    className="inline-block h-2 w-2 rounded-full"
-                    style={{ backgroundColor: area.color }}
-                  />
-                  {area.name}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModel((current) => ({
-                        ...current,
-                        areaIds: {
-                          value: current.areaIds.value.filter((areaId) => areaId !== id),
-                          mixed: false,
-                          dirty: true,
-                        },
-                      }));
-                    }}
-                    className="ml-0.5 text-on-bg-secondary hover:text-on-bg"
-                  >
-                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                        d="M6 18L18 6M6 6l12 12"
-                      />
-                    </svg>
-                  </button>
-                </span>
-              );
-            })}
-          </div>
-        )}
-        {areas.filter((a) => !model.areaIds.value.includes(a.id)).length > 0 && (
-          <select
-            value=""
-            onChange={(e) => {
-              if (e.target.value) {
-                setModel((current) => ({
-                  ...current,
-                  areaIds: {
-                    value: [...current.areaIds.value, e.target.value],
-                    mixed: false,
-                    dirty: true,
-                  },
-                }));
-              }
-            }}
-            className="w-full rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-sm text-on-bg focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none"
-          >
-            <option value="">
-              {model.areaIds.value.length === 0
-                ? 'Unassigned - select area...'
-                : 'Add another area...'}
-            </option>
-            {areas
-              .filter((a) => !model.areaIds.value.includes(a.id))
-              .map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-          </select>
-        )}
-      </div>
+      <AreaMultiSelect
+        areas={areas}
+        selectedAreaIds={model.areaIds.value}
+        mixed={model.areaIds.mixed && !model.areaIds.dirty}
+        hideSelectWhenAllAssigned
+        containerClassName="space-y-2"
+        selectClassName="w-full rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-sm text-on-bg focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none"
+        onChange={(nextAreaIds) => {
+          setModel((current) => ({
+            ...current,
+            areaIds: {
+              value: nextAreaIds,
+              mixed: false,
+              dirty: true,
+            },
+          }));
+        }}
+      />
 
       {/* Vendor */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <p className="text-xs font-medium uppercase tracking-widest text-on-bg-secondary">
-            Vendor
-          </p>
-          {model.vendor.mixed && !model.vendor.dirty && (
-            <span className="text-xs text-on-bg-muted italic">Mixed</span>
-          )}
-        </div>
-        <select
-          value={model.vendor.value}
-          onChange={(e) => {
-            setModel((current) => ({
-              ...current,
-              vendor: {
-                value: e.target.value,
-                mixed: false,
-                dirty: true,
-              },
-            }));
-          }}
-          className="w-full rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-sm text-on-bg focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none"
-        >
-          <option value="">-- Select vendor --</option>
-          <option value="mikrotik">MikroTik</option>
-        </select>
-      </div>
+      <VendorSelect
+        value={model.vendor.value}
+        mixed={model.vendor.mixed && !model.vendor.dirty}
+        emptyOptionLabel="-- Select vendor --"
+        showHelpText={false}
+        containerClassName="space-y-2"
+        selectClassName="w-full rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-sm text-on-bg focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none"
+        onChange={(vendorValue) => {
+          setModel((current) => ({
+            ...current,
+            vendor: {
+              value: vendorValue,
+              mixed: false,
+              dirty: true,
+            },
+          }));
+        }}
+      />
 
       {/* Metrics Source */}
       <div className="space-y-2">
@@ -355,21 +459,33 @@ export function BulkEditPanel({
             <span className="text-xs text-on-bg-muted italic">Mixed</span>
           )}
         </div>
+        {prometheusAvailable === false && (
+          <p className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+            Prometheus is not configured or unreachable. Only SNMP Direct is available.
+          </p>
+        )}
         <select
           value={model.metricsSource.value}
           onChange={(e) => {
-            if (e.target.value === '') {
+            const val = e.target.value;
+            if (val === '') {
               setModel((current) => ({
                 ...current,
                 metricsSource: baselineModel.metricsSource,
               }));
               return;
             }
+            if (
+              (val === 'prometheus' || val === 'prometheus_snmp_fallback') &&
+              prometheusAvailable !== true
+            ) {
+              return;
+            }
 
             setModel((current) => ({
               ...current,
               metricsSource: {
-                value: e.target.value as BulkEditModel['metricsSource']['value'],
+                value: val as BulkEditModel['metricsSource']['value'],
                 mixed: false,
                 dirty: true,
               },
@@ -379,21 +495,28 @@ export function BulkEditPanel({
         >
           <option value="">-- Keep current --</option>
           <option value="snmp">SNMP Direct</option>
-          <option value="prometheus">Prometheus</option>
-          <option value="prometheus_snmp_fallback">Prometheus + SNMP Fallback</option>
+          <option value="prometheus" disabled={prometheusDisabled}>
+            {formatPrometheusOptionLabel('Prometheus', prometheusAvailable)}
+          </option>
+          <option value="prometheus_snmp_fallback" disabled={prometheusDisabled}>
+            {formatPrometheusOptionLabel('Prometheus + SNMP Fallback', prometheusAvailable)}
+          </option>
         </select>
       </div>
 
       {/* Save */}
       {saveError && (
-        <p className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down whitespace-pre-line">
+        <p
+          role="alert"
+          className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down whitespace-pre-line"
+        >
           {saveError}
         </p>
       )}
 
       <button
         type="button"
-        disabled={saving || !hasChanges}
+        disabled={saving || deleteLoading || !hasChanges}
         onClick={() => {
           void handleSave();
         }}
@@ -412,7 +535,7 @@ export function BulkEditPanel({
             </p>
             <button
               type="button"
-              disabled={deleteLoading}
+              disabled={saving || deleteLoading}
               onClick={() => setConfirmDelete('remove-from-map')}
               className="w-full rounded-lg bg-surface-high px-4 py-2 text-sm font-medium text-on-bg transition-colors hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -429,8 +552,10 @@ export function BulkEditPanel({
             {deleteLoading && (
               <div className="h-1.5 w-full rounded-full bg-primary/20">
                 <div
-                  className="h-1.5 rounded-full bg-primary transition-all duration-300"
-                  style={{ width: `${(deleteProgress / devices.length) * 100}%` }}
+                  className="h-1.5 rounded-full bg-primary transition-[width] duration-300"
+                  style={{
+                    width: `${devices.length > 0 ? (deleteProgress / devices.length) * 100 : 0}%`,
+                  }}
                 />
               </div>
             )}
@@ -462,7 +587,7 @@ export function BulkEditPanel({
         {confirmDelete === null && (
           <button
             type="button"
-            disabled={deleteLoading}
+            disabled={saving || deleteLoading}
             onClick={() => setConfirmDelete('delete-everywhere')}
             className="w-full rounded-lg border border-status-down/30 bg-status-down/10 px-4 py-2 text-sm font-medium text-status-down transition-colors hover:bg-status-down/20 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -478,8 +603,10 @@ export function BulkEditPanel({
             {deleteLoading && (
               <div className="h-1.5 w-full rounded-full bg-status-down/20">
                 <div
-                  className="h-1.5 rounded-full bg-status-down transition-all duration-300"
-                  style={{ width: `${(deleteProgress / devices.length) * 100}%` }}
+                  className="h-1.5 rounded-full bg-status-down transition-[width] duration-300"
+                  style={{
+                    width: `${devices.length > 0 ? (deleteProgress / devices.length) * 100 : 0}%`,
+                  }}
                 />
               </div>
             )}

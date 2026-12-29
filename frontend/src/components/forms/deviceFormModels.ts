@@ -182,20 +182,63 @@ export function resetDeviceFormMode(
   };
 }
 
+/** Formats a Prometheus-backed Metrics Source option label for loading vs unavailable states. */
+export function formatPrometheusOptionLabel(
+  baseLabel: string,
+  prometheusAvailable: boolean | null,
+): string {
+  if (prometheusAvailable === null) {
+    return `${baseLabel} (checking…)`;
+  }
+  if (!prometheusAvailable) {
+    return `${baseLabel} (unavailable)`;
+  }
+  return baseLabel;
+}
+
 /** Applies SNMP profile for the UI component boundary. */
 export function applySNMPProfile(form: DeviceFormModel, profile: SNMPProfile): DeviceFormModel {
   const currentDefaults = createAddDeviceFormModel().snmp;
+  const version: '2c' | '3' = profile.snmp.version === '3' ? '3' : '2c';
+
+  if (version !== '3') {
+    return {
+      ...form,
+      snmp: {
+        version: '2c',
+        community:
+          profile.snmp.community ?? (profile.snmp.community_set ? form.snmp.community : ''),
+        username: '',
+        securityLevel: currentDefaults.securityLevel,
+        authProtocol: '',
+        authPassword: '',
+        privProtocol: '',
+        privPassword: '',
+      },
+    };
+  }
+
+  const securityLevel = profile.snmp.security_level ?? currentDefaults.securityLevel;
+  const needsAuth = securityLevel === 'authNoPriv' || securityLevel === 'authPriv';
+  const needsPriv = securityLevel === 'authPriv';
+
   return {
     ...form,
     snmp: {
-      version: profile.snmp.version === '3' ? '3' : '2c',
-      community: profile.snmp.community ?? form.snmp.community,
+      version: '3',
+      community: '',
       username: profile.snmp.username ?? '',
-      securityLevel: profile.snmp.security_level ?? currentDefaults.securityLevel,
-      authProtocol: profile.snmp.auth_protocol ?? currentDefaults.authProtocol,
-      authPassword: profile.snmp.auth_password ?? form.snmp.authPassword,
-      privProtocol: profile.snmp.priv_protocol ?? currentDefaults.privProtocol,
-      privPassword: profile.snmp.priv_password ?? form.snmp.privPassword,
+      securityLevel,
+      authProtocol: needsAuth ? (profile.snmp.auth_protocol ?? currentDefaults.authProtocol) : '',
+      authPassword: needsAuth
+        ? (profile.snmp.auth_password ??
+          (profile.snmp.auth_password_set ? form.snmp.authPassword : ''))
+        : '',
+      privProtocol: needsPriv ? (profile.snmp.priv_protocol ?? currentDefaults.privProtocol) : '',
+      privPassword: needsPriv
+        ? (profile.snmp.priv_password ??
+          (profile.snmp.priv_password_set ? form.snmp.privPassword : ''))
+        : '',
     },
   };
 }

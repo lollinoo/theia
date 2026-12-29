@@ -263,27 +263,30 @@ function sortDeviceInterfaces(
   interfaces: InterfaceInfo[],
   linkedInterfaceNames: Set<string>,
 ): InterfaceInfo[] {
-  return interfaces
-    .filter((iface) => {
-      const lower = iface.if_name.toLowerCase();
-      return !lower.startsWith('lo') && lower !== 'null' && !lower.startsWith('null');
-    })
-    .sort((left, right) => {
-      const leftLinked =
-        left.in_use || linkedInterfaceNames.has(normalizeInterfaceName(left.if_name));
-      const rightLinked =
-        right.in_use || linkedInterfaceNames.has(normalizeInterfaceName(right.if_name));
-      if (leftLinked !== rightLinked) {
-        return leftLinked ? -1 : 1;
-      }
-
-      const leftUp = left.oper_status === 'up';
-      const rightUp = right.oper_status === 'up';
-      if (leftUp !== rightUp) {
-        return leftUp ? -1 : 1;
-      }
-      return left.if_name.localeCompare(right.if_name);
+  const annotated: Array<{ iface: InterfaceInfo; linked: boolean; up: boolean }> = [];
+  for (const iface of interfaces) {
+    const lower = iface.if_name.toLowerCase();
+    if (lower.startsWith('lo') || lower.startsWith('null')) {
+      continue;
+    }
+    annotated.push({
+      iface,
+      linked: iface.in_use || linkedInterfaceNames.has(normalizeInterfaceName(iface.if_name)),
+      up: iface.oper_status === 'up',
     });
+  }
+
+  annotated.sort((left, right) => {
+    if (left.linked !== right.linked) {
+      return left.linked ? -1 : 1;
+    }
+    if (left.up !== right.up) {
+      return left.up ? -1 : 1;
+    }
+    return left.iface.if_name.localeCompare(right.iface.if_name);
+  });
+
+  return annotated.map((entry) => entry.iface);
 }
 
 function buildInterfaceSection({
@@ -854,7 +857,7 @@ function syntheticRuntimeAlert(runtimeDevice: RuntimeDeviceModel): AlertsPanelAl
 
 function runtimeBackedFiringAlerts(
   deviceMap: Map<string, Device>,
-  alerts: AlertDTO[],
+  firingAlertsByDeviceId: Map<string, AlertDTO[]>,
   runtimeDevice: RuntimeDeviceModel,
 ): AlertsPanelAlertModel[] {
   const normalizedCount = runtimeDevice.metrics?.firing_alert_count ?? 0;
@@ -863,15 +866,13 @@ function runtimeBackedFiringAlerts(
     return [];
   }
 
-  const rawAlerts = alerts
-    .filter((alert) => alert.device_id === runtimeDevice.device.id && alert.state === 'firing')
-    .map((alert) => adaptAlert(deviceMap, alert));
+  const deviceAlerts = firingAlertsByDeviceId.get(runtimeDevice.device.id) ?? [];
 
-  if (rawAlerts.length === 0) {
+  if (deviceAlerts.length === 0) {
     return [syntheticRuntimeAlert(runtimeDevice)];
   }
 
-  return rawAlerts.slice(0, normalizedCount);
+  return deviceAlerts.slice(0, normalizedCount).map((alert) => adaptAlert(deviceMap, alert));
 }
 
 /** Builds alerts panel model for the topology canvas. */
@@ -882,34 +883,56 @@ export function buildAlertsPanelModel({
   alerts: AlertDTO[];
   runtimeState: RuntimeState;
 }): AlertsPanelModel {
-  const devices = Array.from(runtimeState.devicesById.values()).map((entry) => entry.device);
-  const deviceMap = new Map(devices.map((device) => [device.id, device]));
-  const runtimeDevicesById = new Map(
-    Array.from(runtimeState.devicesById.values())
-      .filter((entry) => entry.runtimeStatus !== null)
-      .map((entry) => [entry.device.id, entry] as const),
-  );
+  const deviceMap = new Map<string, Device>();
+  const runtimeDevicesById = new Map<string, RuntimeDeviceModel>();
+  for (const entry of runtimeState.devicesById.values()) {
+    deviceMap.set(entry.device.id, entry.device);
+    if (entry.runtimeStatus !== null) {
+      runtimeDevicesById.set(entry.device.id, entry);
+    }
+  }
+
+  const firingAlertsByDeviceId = new Map<string, AlertDTO[]>();
+  const rawFiringAlerts: AlertDTO[] = [];
+  const resolvedAlerts: AlertsPanelAlertModel[] = [];
+  for (const alert of alerts) {
+    if (alert.state === 'firing') {
+      rawFiringAlerts.push(alert);
+      const existing = firingAlertsByDeviceId.get(alert.device_id);
+      if (existing) {
+        existing.push(alert);
+      } else {
+        firingAlertsByDeviceId.set(alert.device_id, [alert]);
+      }
+    } else {
+      resolvedAlerts.push(adaptAlert(deviceMap, alert));
+    }
+  }
+
   const runtimeAlertsAvailable = runtimeDevicesById.size > 0;
-  const runtimeDrivenFiringAlerts = Array.from(runtimeDevicesById.values())
-    .filter((entry) => entry.alertStatus !== 'normal')
-    .flatMap((entry) => runtimeBackedFiringAlerts(deviceMap, alerts, entry));
-  const fallbackRawFiringAlerts = alerts
-    .filter((alert) => alert.state === 'firing' && !runtimeDevicesById.has(alert.device_id))
-    .map((alert) => adaptAlert(deviceMap, alert));
-  const firingAlerts = runtimeAlertsAvailable
-    ? [...runtimeDrivenFiringAlerts, ...fallbackRawFiringAlerts]
-    : alerts
-        .filter((alert) => alert.state === 'firing')
-        .map((alert) => adaptAlert(deviceMap, alert));
+  let firingAlerts: AlertsPanelAlertModel[];
+  if (runtimeAlertsAvailable) {
+    firingAlerts = [];
+    for (const entry of runtimeDevicesById.values()) {
+      if (entry.alertStatus !== 'normal') {
+        firingAlerts.push(...runtimeBackedFiringAlerts(deviceMap, firingAlertsByDeviceId, entry));
+      }
+    }
+    for (const alert of rawFiringAlerts) {
+      if (!runtimeDevicesById.has(alert.device_id)) {
+        firingAlerts.push(adaptAlert(deviceMap, alert));
+      }
+    }
+  } else {
+    firingAlerts = rawFiringAlerts.map((alert) => adaptAlert(deviceMap, alert));
+  }
+
   const runtimeAlerts = runtimeDerivedAlerts(runtimeState, deviceMap, firingAlerts);
   const allFiringAlerts = [...firingAlerts, ...runtimeAlerts];
   const activeAlertCount = Math.max(
     countActiveAlertsFromRuntimeState(runtimeState, alerts),
     allFiringAlerts.length,
   );
-  const resolvedAlerts = alerts
-    .filter((alert) => alert.state !== 'firing')
-    .map((alert) => adaptAlert(deviceMap, alert));
 
   return {
     activeAlertCount,

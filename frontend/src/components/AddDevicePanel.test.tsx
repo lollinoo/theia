@@ -2,12 +2,17 @@
  * Exercises add device panel component behavior so refactors preserve the documented contract.
  */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addDeviceToCanvasMap,
   assignCredentialProfile,
+  checkPrometheusHealth,
   createDevice,
+  fetchCredentialProfiles,
   fetchDevices,
+  fetchSNMPProfiles,
+  revealSNMPProfile,
   setWinBoxProfile,
   updateCanvasMapDeviceAreas,
   updateCanvasMapDeviceVisualColor,
@@ -968,5 +973,303 @@ describe('AddDevicePanel — backend typed error display', () => {
     await waitFor(() => {
       expect(screen.getByText('network failure')).toBeInTheDocument();
     });
+  });
+});
+
+describe('AddDevicePanel — audit regression protections', () => {
+  it('toggles credential profile and clears WinBox selection purely under StrictMode', async () => {
+    (fetchCredentialProfiles as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        id: 'p1',
+        name: 'Admin SSH',
+        description: '',
+        username: 'admin',
+        port: 22,
+        auth_method: 'password',
+        role: 'Admin',
+        created_at: '',
+        updated_at: '',
+      },
+    ]);
+
+    try {
+      render(
+        <StrictMode>
+          <AddDevicePanel onDeviceAdded={vi.fn()} />
+        </StrictMode>,
+      );
+
+      const assignCheckbox = await screen.findByLabelText('Assign Admin SSH');
+      fireEvent.click(assignCheckbox);
+      const winboxRadio = screen.getByLabelText('Use Admin SSH for WinBox');
+      fireEvent.click(winboxRadio);
+      expect(winboxRadio).toBeChecked();
+
+      fireEvent.click(assignCheckbox);
+      expect(screen.queryByLabelText('Use Admin SSH for WinBox')).not.toBeInTheDocument();
+
+      fireEvent.click(assignCheckbox);
+      expect(screen.getByLabelText('Use Admin SSH for WinBox')).not.toBeChecked();
+    } finally {
+      (fetchCredentialProfiles as ReturnType<typeof vi.fn>).mockImplementation(
+        () => new Promise<never>(() => {}),
+      );
+    }
+  });
+
+  it('catches fetchDevices errors inside duplicate fallback and surfaces an error alert', async () => {
+    (createDevice as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new ValidationError('a device with IP/host "10.0.0.1" already exists'),
+    );
+    (fetchDevices as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('inventory unreachable'),
+    );
+
+    render(<AddDevicePanel mapContext={{ mapId: 'map-1' }} onDeviceAdded={vi.fn()} />);
+
+    fireEvent.change(screen.getByPlaceholderText('192.168.1.1'), { target: { value: '10.0.0.1' } });
+    fireEvent.click(screen.getByText('Add Device'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('inventory unreachable');
+  });
+
+  it('tracks createdDeviceIdRef across partial failure so retry finishes setup without re-creating the device', async () => {
+    (fetchCredentialProfiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      {
+        id: 'p1',
+        name: 'Admin SSH',
+        description: '',
+        username: 'admin',
+        port: 22,
+        auth_method: 'password',
+        role: 'Admin',
+        created_at: '',
+        updated_at: '',
+      },
+    ]);
+    (assignCredentialProfile as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new Error('temporary credential timeout'))
+      .mockResolvedValueOnce(undefined);
+    const onDeviceAdded = vi.fn();
+
+    render(<AddDevicePanel mapContext={{ mapId: 'map-1' }} onDeviceAdded={onDeviceAdded} />);
+
+    fireEvent.click(await screen.findByLabelText('Assign Admin SSH'));
+    fireEvent.change(screen.getByPlaceholderText('192.168.1.1'), { target: { value: '10.0.0.1' } });
+    fireEvent.click(screen.getByText('Add Device'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Device was created, but assigning credentials failed: temporary credential timeout/i,
+    );
+    expect(createDevice).toHaveBeenCalledTimes(1);
+    expect(onDeviceAdded).not.toHaveBeenCalled();
+
+    // Retry should NOT call createDevice again
+    fireEvent.click(screen.getByText('Add Device'));
+
+    await waitFor(() => {
+      expect(onDeviceAdded).toHaveBeenCalledWith('new-dev');
+    });
+    expect(createDevice).toHaveBeenCalledTimes(1);
+    expect(assignCredentialProfile).toHaveBeenCalledTimes(2);
+    expect(addDeviceToCanvasMap).toHaveBeenCalledWith('map-1', 'new-dev', {
+      include_connected_links: true,
+    });
+  });
+
+  it('assigns selected credentials during duplicate fallback when adding an existing device to a saved map', async () => {
+    (fetchCredentialProfiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      {
+        id: 'p1',
+        name: 'Admin SSH',
+        description: '',
+        username: 'admin',
+        port: 22,
+        auth_method: 'password',
+        role: 'Admin',
+        created_at: '',
+        updated_at: '',
+      },
+    ]);
+    (createDevice as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new ValidationError('a device with IP/host "10.0.0.1" already exists'),
+    );
+    (fetchDevices as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      mapDevice({ id: 'existing-dev', hostname: 'existing-router', ip: '10.0.0.1' }),
+    ]);
+    const onDeviceAdded = vi.fn();
+
+    render(<AddDevicePanel mapContext={{ mapId: 'map-1' }} onDeviceAdded={onDeviceAdded} />);
+
+    fireEvent.click(await screen.findByLabelText('Assign Admin SSH'));
+    fireEvent.change(screen.getByPlaceholderText('192.168.1.1'), { target: { value: '10.0.0.1' } });
+    fireEvent.click(screen.getByText('Add Device'));
+
+    await waitFor(() => {
+      expect(onDeviceAdded).toHaveBeenCalledWith('existing-dev');
+    });
+    expect(assignCredentialProfile).toHaveBeenCalledWith('existing-dev', 'p1');
+    expect(addDeviceToCanvasMap).toHaveBeenCalledWith('map-1', 'existing-dev', {
+      include_connected_links: true,
+    });
+  });
+
+  it('ignores out-of-order applyProfile responses and profile resolves after switching to virtual mode', async () => {
+    let resolveFirst: (profile: unknown) => void = () => {};
+    let resolveSecond: (profile: unknown) => void = () => {};
+    (fetchSNMPProfiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      {
+        id: 'snmp-1',
+        name: 'Profile One',
+        description: '',
+        snmp: { version: '2c', community_set: true },
+        created_at: '',
+        updated_at: '',
+      },
+      {
+        id: 'snmp-2',
+        name: 'Profile Two',
+        description: '',
+        snmp: { version: '2c', community_set: true },
+        created_at: '',
+        updated_at: '',
+      },
+    ]);
+    (revealSNMPProfile as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        }),
+      );
+
+    render(<AddDevicePanel onDeviceAdded={vi.fn()} />);
+
+    const profileSelect = await screen.findByDisplayValue('Select a credential profile...');
+    fireEvent.change(profileSelect, { target: { value: 'snmp-1' } });
+    fireEvent.change(profileSelect, { target: { value: 'snmp-2' } });
+
+    await act(async () => {
+      resolveSecond({
+        id: 'snmp-2',
+        name: 'Profile Two',
+        description: '',
+        snmp: { version: '2c', community: 'second-community' },
+        created_at: '',
+        updated_at: '',
+      });
+    });
+    expect(screen.getByPlaceholderText('public')).toHaveValue('second-community');
+
+    await act(async () => {
+      resolveFirst({
+        id: 'snmp-1',
+        name: 'Profile One',
+        description: '',
+        snmp: { version: '2c', community: 'first-community' },
+        created_at: '',
+        updated_at: '',
+      });
+    });
+    expect(screen.getByPlaceholderText('public')).toHaveValue('second-community');
+
+    // Switching to virtual mode while reveal is in flight should ignore late reveal
+    let resolveThird: (profile: unknown) => void = () => {};
+    (revealSNMPProfile as ReturnType<typeof vi.fn>).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveThird = resolve;
+      }),
+    );
+    fireEvent.change(profileSelect, { target: { value: 'snmp-1' } });
+    fireEvent.click(screen.getByText('Virtual Node'));
+    await act(async () => {
+      resolveThird({
+        id: 'snmp-1',
+        name: 'Profile One',
+        description: '',
+        snmp: { version: '2c', community: 'late-virtual-community' },
+        created_at: '',
+        updated_at: '',
+      });
+    });
+    fireEvent.click(screen.getByText('Physical Device'));
+    expect(screen.getByPlaceholderText('public')).toHaveValue('public');
+  });
+
+  it('clears row 0 address error without shifting it onto row 1 when row 0 is removed', async () => {
+    render(<AddDevicePanel onDeviceAdded={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add address' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add address' }));
+
+    const row1Input = screen.getByLabelText('Additional address 1');
+    const row2Input = screen.getByLabelText('Additional address 2');
+
+    fireEvent.change(row1Input, { target: { value: 'bad!!' } });
+    fireEvent.blur(row1Input);
+    fireEvent.change(row2Input, { target: { value: '192.0.2.20' } });
+
+    expect(await screen.findByText('Invalid IP address or hostname')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address 1' }));
+
+    expect(screen.queryByText('Invalid IP address or hostname')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Additional address 1')).toHaveValue('192.0.2.20');
+  });
+
+  it('prevents double-submit while createDevice is in flight and guards unmount', async () => {
+    let resolveCreate: (device: Device) => void = () => {};
+    (createDevice as ReturnType<typeof vi.fn>).mockReturnValueOnce(
+      new Promise<Device>((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+    const onDeviceAdded = vi.fn();
+
+    const { container, unmount } = render(<AddDevicePanel onDeviceAdded={onDeviceAdded} />);
+    fireEvent.change(screen.getByPlaceholderText('192.168.1.1'), { target: { value: '10.0.0.1' } });
+
+    const form = container.querySelector('form')!;
+    expect(form).toHaveAttribute('novalidate');
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+
+    expect(createDevice).toHaveBeenCalledTimes(1);
+
+    unmount();
+    await act(async () => {
+      resolveCreate(mapDevice({ id: 'late-dev' }));
+    });
+    expect(onDeviceAdded).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes Prometheus checking state from unavailable state', async () => {
+    let resolveHealth: (result: { enabled: boolean; available: boolean; url: string }) => void =
+      () => {};
+    (checkPrometheusHealth as ReturnType<typeof vi.fn>).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveHealth = resolve;
+      }),
+    );
+
+    render(<AddDevicePanel onDeviceAdded={vi.fn()} />);
+
+    expect(screen.getByRole('option', { name: 'Prometheus (checking…)' })).toBeDisabled();
+    expect(
+      screen.getByRole('option', { name: 'Prometheus + SNMP Fallback (checking…)' }),
+    ).toBeDisabled();
+
+    await act(async () => {
+      resolveHealth({ enabled: false, available: false, url: '' });
+    });
+
+    expect(screen.getByRole('option', { name: 'Prometheus (unavailable)' })).toBeDisabled();
+    expect(
+      screen.getByRole('option', { name: 'Prometheus + SNMP Fallback (unavailable)' }),
+    ).toBeDisabled();
   });
 });

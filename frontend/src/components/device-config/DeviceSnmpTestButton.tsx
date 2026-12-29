@@ -2,7 +2,7 @@
  * Renders device snmp test button controls within the device configuration workflow.
  * Keeps this section focused on one editable device responsibility.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { testSNMPConnection } from '../../api/client';
 
 interface DeviceSnmpTestButtonProps {
@@ -18,13 +18,29 @@ export function DeviceSnmpTestButton({ deviceId }: DeviceSnmpTestButtonProps) {
     deviceId: string;
     result: DeviceSnmpTestResult;
   } | null>(null);
+  const mountedRef = useRef(true);
   const requestGenerationRef = useRef(0);
   const activeDeviceIdRef = useRef(deviceId);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  if (activeDeviceIdRef.current !== deviceId) {
-    activeDeviceIdRef.current = deviceId;
-    requestGenerationRef.current += 1;
-  }
+  useLayoutEffect(() => {
+    if (activeDeviceIdRef.current !== deviceId) {
+      activeDeviceIdRef.current = deviceId;
+      requestGenerationRef.current += 1;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    }
+  }, [deviceId]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestGenerationRef.current += 1;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
 
   const testing = testingDeviceId === deviceId;
   const result = resultState?.deviceId === deviceId ? resultState.result : null;
@@ -35,14 +51,19 @@ export function DeviceSnmpTestButton({ deviceId }: DeviceSnmpTestButtonProps) {
   }, [deviceId]);
 
   async function handleTest() {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     const requestGeneration = requestGenerationRef.current + 1;
     requestGenerationRef.current = requestGeneration;
     const requestDeviceId = deviceId;
     setTestingDeviceId(deviceId);
     setResultState(null);
     try {
-      const r = await testSNMPConnection(deviceId);
+      const r = await testSNMPConnection(deviceId, controller.signal);
       if (
+        !mountedRef.current ||
         requestGenerationRef.current !== requestGeneration ||
         activeDeviceIdRef.current !== requestDeviceId
       ) {
@@ -51,6 +72,7 @@ export function DeviceSnmpTestButton({ deviceId }: DeviceSnmpTestButtonProps) {
       setResultState({ deviceId: requestDeviceId, result: r });
     } catch (err) {
       if (
+        !mountedRef.current ||
         requestGenerationRef.current !== requestGeneration ||
         activeDeviceIdRef.current !== requestDeviceId
       ) {
@@ -61,7 +83,11 @@ export function DeviceSnmpTestButton({ deviceId }: DeviceSnmpTestButtonProps) {
         result: { success: false, error: err instanceof Error ? err.message : 'Test failed' },
       });
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       if (
+        mountedRef.current &&
         requestGenerationRef.current === requestGeneration &&
         activeDeviceIdRef.current === requestDeviceId
       ) {
