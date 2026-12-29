@@ -364,4 +364,178 @@ describe('NavigationPill', () => {
     expect(screen.getByRole('menuitem', { name: 'Light mode' })).toBeInTheDocument();
     expect(container.firstElementChild?.className).toContain('topology-glass');
   });
+
+  it('closes the overflow popover without leaving a ghost empty dropdown when areas shrink or map changes', () => {
+    const fiveAreas = [
+      mockArea({ id: 'area-1', name: 'Backbone' }),
+      mockArea({ id: 'area-2', name: 'Distribution' }),
+      mockArea({ id: 'area-3', name: 'Access' }),
+      mockArea({ id: 'area-4', name: 'Datacenter' }),
+      mockArea({ id: 'area-5', name: 'Wireless' }),
+    ];
+    const { rerender } = render(
+      <NavigationPill {...defaultProps} selectedMapId="default" areas={fiveAreas} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'More 2 areas' }));
+    expect(screen.getByRole('listbox', { name: 'More map areas' })).toBeInTheDocument();
+
+    // Shrinking to <= 3 areas removes the trigger AND must unmount the popover.
+    rerender(
+      <NavigationPill {...defaultProps} selectedMapId="default" areas={fiveAreas.slice(0, 2)} />,
+    );
+    expect(screen.queryByRole('listbox', { name: 'More map areas' })).not.toBeInTheDocument();
+
+    // Re-open with 5 areas, then switch maps while open -> popover must close.
+    rerender(<NavigationPill {...defaultProps} selectedMapId="default" areas={fiveAreas} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More 2 areas' }));
+    expect(screen.getByRole('listbox', { name: 'More map areas' })).toBeInTheDocument();
+
+    rerender(<NavigationPill {...defaultProps} selectedMapId="map-1" areas={fiveAreas} />);
+    expect(screen.queryByRole('listbox', { name: 'More map areas' })).not.toBeInTheDocument();
+  });
+
+  it('re-evaluates horizontal scroll overflow when inline area names change with the same area count', async () => {
+    const scrollWidthDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollWidth',
+    );
+    const clientWidthDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'clientWidth',
+    );
+    let currentScrollWidth = 280;
+
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get() {
+        return (this as HTMLElement).dataset.testid === 'desktop-area-selector-scroll'
+          ? currentScrollWidth
+          : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get() {
+        return (this as HTMLElement).dataset.testid === 'desktop-area-selector-scroll' ? 320 : 0;
+      },
+    });
+
+    try {
+      const { rerender } = render(
+        <NavigationPill
+          {...defaultProps}
+          areas={[
+            mockArea({ id: 'area-1', name: 'Core' }),
+            mockArea({ id: 'area-2', name: 'Edge' }),
+          ]}
+        />,
+      );
+
+      expect(screen.queryByLabelText('Scroll areas right')).not.toBeInTheDocument();
+
+      currentScrollWidth = 640;
+      rerender(
+        <NavigationPill
+          {...defaultProps}
+          areas={[
+            mockArea({ id: 'area-1', name: 'Global Core Backbone Datacenter' }),
+            mockArea({ id: 'area-2', name: 'Regional Distribution Edge' }),
+          ]}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByLabelText('Scroll areas right')).toBeInTheDocument();
+      });
+    } finally {
+      if (scrollWidthDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollWidth', scrollWidthDescriptor);
+      }
+      if (clientWidthDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', clientWidthDescriptor);
+      }
+    }
+  });
+
+  it('supports keyboard navigation, initial focus, and Escape focus restoration on area overflow listbox', () => {
+    const fiveAreas = [
+      mockArea({ id: 'area-1', name: 'Backbone' }),
+      mockArea({ id: 'area-2', name: 'Distribution' }),
+      mockArea({ id: 'area-3', name: 'Access' }),
+      mockArea({ id: 'area-4', name: 'Datacenter' }),
+      mockArea({ id: 'area-5', name: 'Wireless' }),
+      mockArea({ id: 'area-6', name: 'Branch' }),
+    ];
+    render(<NavigationPill {...defaultProps} activeView="canvas" areas={fiveAreas} />);
+
+    const trigger = screen.getByRole('button', { name: 'More 3 areas' });
+    fireEvent.click(trigger);
+
+    const listbox = screen.getByRole('listbox', { name: 'More map areas' });
+    const datacenterOption = within(listbox).getByRole('option', { name: 'Datacenter' });
+    const wirelessOption = within(listbox).getByRole('option', { name: 'Wireless' });
+    const branchOption = within(listbox).getByRole('option', { name: 'Branch' });
+
+    expect(datacenterOption).toHaveFocus();
+
+    fireEvent.keyDown(datacenterOption, { key: 'ArrowDown' });
+    expect(wirelessOption).toHaveFocus();
+
+    fireEvent.keyDown(wirelessOption, { key: 'End' });
+    expect(branchOption).toHaveFocus();
+
+    fireEvent.keyDown(branchOption, { key: 'ArrowUp' });
+    expect(wirelessOption).toHaveFocus();
+
+    fireEvent.keyDown(wirelessOption, { key: 'Home' });
+    expect(datacenterOption).toHaveFocus();
+
+    fireEvent.keyDown(datacenterOption, { key: 'Escape' });
+    expect(screen.queryByRole('listbox', { name: 'More map areas' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('supports keyboard navigation, initial focus, and Escape focus restoration on user menu', () => {
+    render(
+      <NavigationPill
+        {...defaultProps}
+        canViewAdmin={true}
+        canViewSettings={true}
+        userLabel="Alice"
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'User menu for Alice' });
+    fireEvent.click(trigger);
+
+    const adminItem = screen.getByRole('menuitem', { name: 'Admin Area' });
+    const settingsItem = screen.getByRole('menuitem', { name: 'Settings' });
+    const themeItem = screen.getByRole('menuitem', { name: 'Light mode' });
+    const logoutItem = screen.getByRole('menuitem', { name: 'Logout' });
+
+    expect(adminItem).toHaveFocus();
+
+    fireEvent.keyDown(adminItem, { key: 'ArrowDown' });
+    expect(settingsItem).toHaveFocus();
+
+    fireEvent.keyDown(settingsItem, { key: 'End' });
+    expect(logoutItem).toHaveFocus();
+
+    fireEvent.keyDown(logoutItem, { key: 'ArrowUp' });
+    expect(themeItem).toHaveFocus();
+
+    fireEvent.keyDown(themeItem, { key: 'Home' });
+    expect(adminItem).toHaveFocus();
+
+    fireEvent.keyDown(adminItem, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: 'User actions' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('is wrapped in React.memo to skip redundant renders when props are unchanged', () => {
+    expect((NavigationPill as unknown as { $$typeof?: symbol }).$$typeof).toBe(
+      Symbol.for('react.memo'),
+    );
+  });
 });

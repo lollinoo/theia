@@ -10,7 +10,7 @@ import type { Area, CanvasMap, Device, Link } from './types/api';
 import type { DeviceRuntimeDTO, SnapshotPayload } from './types/metrics';
 
 const fetchAreasMock = vi.fn<() => Promise<Area[]>>();
-const fetchCanvasMapsMock = vi.fn<() => Promise<CanvasMap[]>>();
+const fetchCanvasMapsMock = vi.fn<(signal?: AbortSignal) => Promise<CanvasMap[]>>();
 const createCanvasMapMock =
   vi.fn<
     (payload: {
@@ -30,6 +30,8 @@ const useWebSocketMock = vi.fn();
 const watermarkPropsMock = vi.hoisted(() => vi.fn());
 const adminDashboardPropsMock = vi.hoisted(() => vi.fn());
 const hasPermissionMock = vi.hoisted(() => vi.fn());
+const logoutMock = vi.hoisted(() => vi.fn<() => Promise<void>>());
+const dashboardShouldThrowRef = vi.hoisted(() => ({ current: false }));
 const reactActWarningPattern = /not wrapped in act/;
 const originalConsoleError = console.error;
 let appActWarnings: unknown[][] = [];
@@ -37,7 +39,7 @@ let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
 vi.mock('./api/client', () => ({
   fetchAreas: () => fetchAreasMock(),
-  fetchCanvasMaps: () => fetchCanvasMapsMock(),
+  fetchCanvasMaps: (signal?: AbortSignal) => fetchCanvasMapsMock(signal),
   createCanvasMap: (...args: Parameters<typeof createCanvasMapMock>) =>
     createCanvasMapMock(...args),
   duplicateCanvasMap: (...args: Parameters<typeof duplicateCanvasMapMock>) =>
@@ -54,10 +56,6 @@ vi.mock('./hooks/useWebSocket', () => ({
   useWebSocket: (...args: unknown[]) => useWebSocketMock(...args),
 }));
 
-vi.mock('./contexts/ThemeContext', () => ({
-  ThemeProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
 vi.mock('./contexts/AuthContext', () => ({
   useAuth: () => ({
     status: 'authenticated',
@@ -65,7 +63,7 @@ vi.mock('./contexts/AuthContext', () => ({
     error: null,
     refresh: vi.fn(),
     login: vi.fn(),
-    logout: vi.fn(),
+    logout: logoutMock,
     changePassword: vi.fn(),
     hasPermission: hasPermissionMock,
   }),
@@ -99,6 +97,7 @@ vi.mock('./components/NavigationPill', () => ({
     onAreaSelect,
     onMapSelect,
     onManageMaps,
+    onLogout,
     canViewAdmin,
     userLabel,
   }: {
@@ -112,11 +111,15 @@ vi.mock('./components/NavigationPill', () => ({
     onAreaSelect: (areaId: string | null) => void;
     onMapSelect: (map: CanvasMap) => void;
     onManageMaps: () => void;
+    onLogout: () => void;
   }) => (
     <div data-testid="navigation-pill">
       <span>{`pill-map:${selectedMapId ?? 'default'}:${selectedMapName}:${maps.length}`}</span>
       <span>{`pill-areas:${areas.map((area) => area.name).join('|')}`}</span>
       <span>{`pill-user:${userLabel}`}</span>
+      <button type="button" onClick={() => onViewChange('canvas')}>
+        Canvas
+      </button>
       <button type="button" onClick={() => onViewChange('hub')}>
         Hub
       </button>
@@ -159,6 +162,9 @@ vi.mock('./components/NavigationPill', () => ({
       </button>
       <button type="button" onClick={onManageMaps}>
         Pill Manage maps
+      </button>
+      <button type="button" onClick={onLogout}>
+        Pill Log out
       </button>
     </div>
   ),
@@ -484,17 +490,22 @@ vi.mock('./components/Dashboard', () => {
     selectedAreaId?: string | null;
     snapshot: SnapshotPayload | null;
     onOpenMap?: () => void;
-  }) => (
-    <div data-testid="dashboard">
-      <span>{`devices:${devices.length}`}</span>
-      <span>{`dashboard-areas:${areas.map((area) => area.name).join('|')}`}</span>
-      <span>{`selected-area:${selectedAreaId ?? 'all'}`}</span>
-      <span>{`status:${snapshot?.devices['dev-1']?.operational_status ?? 'none'}`}</span>
-      <button type="button" onClick={onOpenMap}>
-        Open map
-      </button>
-    </div>
-  );
+  }) => {
+    if (dashboardShouldThrowRef.current) {
+      throw new Error('Dashboard crashed');
+    }
+    return (
+      <div data-testid="dashboard">
+        <span>{`devices:${devices.length}`}</span>
+        <span>{`dashboard-areas:${areas.map((area) => area.name).join('|')}`}</span>
+        <span>{`selected-area:${selectedAreaId ?? 'all'}`}</span>
+        <span>{`status:${snapshot?.devices['dev-1']?.operational_status ?? 'none'}`}</span>
+        <button type="button" onClick={onOpenMap}>
+          Open map
+        </button>
+      </div>
+    );
+  };
   return {
     default: MockDashboard,
     Dashboard: MockDashboard,
@@ -615,6 +626,9 @@ describe('App', () => {
     adminDashboardPropsMock.mockClear();
     hasPermissionMock.mockReset();
     hasPermissionMock.mockReturnValue(false);
+    logoutMock.mockReset();
+    logoutMock.mockResolvedValue(undefined);
+    dashboardShouldThrowRef.current = false;
     fetchAreasMock.mockResolvedValue([mockArea()]);
     fetchCanvasMapsMock.mockResolvedValue([]);
     createCanvasMapMock.mockResolvedValue(mockMap());
@@ -1423,5 +1437,181 @@ describe('App', () => {
     expect(screen.queryByTestId('dashboard')).not.toBeInTheDocument();
     expect(screen.queryByTestId('admin-dashboard')).not.toBeInTheDocument();
     expect(screen.queryByTestId('user-settings-page')).not.toBeInTheDocument();
+  });
+
+  it('does not loop map fetches on hub after a fetch failure and lets canvas retry cleanly', async () => {
+    fetchCanvasMapsMock
+      .mockRejectedValueOnce(new Error('Maps API unavailable'))
+      .mockResolvedValueOnce([
+        mockMap({
+          id: 'recovered-map',
+          name: 'Recovered Ops',
+          source_area_id: null,
+          filter: {},
+          is_default: true,
+        }),
+      ]);
+
+    await renderApp();
+
+    expect(await screen.findByText('Maps API unavailable')).toBeInTheDocument();
+    expect(screen.queryByTestId('canvas')).not.toBeInTheDocument();
+    expect(fetchCanvasMapsMock).toHaveBeenCalledTimes(1);
+
+    // Switching to Hub while in an error state must not start a retry storm.
+    await clickButton('Hub');
+    expect(await screen.findByTestId('topology-hub')).toHaveTextContent(
+      'error:Maps API unavailable',
+    );
+    expect(fetchCanvasMapsMock).toHaveBeenCalledTimes(1);
+
+    // Switching back to Canvas and retrying from the fallback recovers and mounts Canvas.
+    await clickButton('Canvas');
+    await clickButton('Retry');
+    expect(await screen.findByTestId('canvas')).toHaveTextContent(
+      'map:recovered-map:Recovered Ops',
+    );
+    expect(fetchCanvasMapsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates lazy view crashes in an ErrorBoundary without tearing down navigation or canvas', async () => {
+    consoleErrorSpy.mockImplementation((...args: unknown[]) => {
+      if (args.some((arg) => typeof arg === 'string' && reactActWarningPattern.test(arg))) {
+        appActWarnings.push(args);
+      }
+    });
+    dashboardShouldThrowRef.current = true;
+
+    await renderApp();
+    await clickButton('Dashboard');
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Unable to display Devices');
+    expect(alert).toHaveTextContent('Dashboard crashed');
+    expect(screen.getByTestId('navigation-pill')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas')).toBeInTheDocument();
+
+    dashboardShouldThrowRef.current = false;
+    await clickButton('Retry');
+    expect(await screen.findByTestId('dashboard')).toBeInTheDocument();
+  });
+
+  it('shows a dismissible error banner when logout fails instead of leaking an unhandled rejection', async () => {
+    logoutMock.mockRejectedValueOnce(new Error('Unable to log out right now'));
+
+    await renderApp();
+    await clickButton('Pill Log out');
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Unable to log out right now');
+
+    await clickButton('Dismiss logout error');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('pauses websocket runtime updates on admin and settings views and disables unread ws flags', async () => {
+    hasPermissionMock.mockImplementation(
+      (permission: string) =>
+        permission === 'admin:dashboard:read' || permission === 'account:manage',
+    );
+
+    await renderApp();
+    expect(useWebSocketMock).toHaveBeenLastCalledWith('/api/v1/ws', null, {
+      requireRuntimeBootstrap: true,
+      runtimeUpdatesPaused: false,
+      trackConnected: false,
+      trackPollingHealth: false,
+    });
+
+    await clickButton('Admin');
+    expect(useWebSocketMock).toHaveBeenLastCalledWith('/api/v1/ws', null, {
+      requireRuntimeBootstrap: true,
+      runtimeUpdatesPaused: true,
+      trackConnected: false,
+      trackPollingHealth: false,
+    });
+
+    await clickButton('Settings');
+    expect(useWebSocketMock).toHaveBeenLastCalledWith('/api/v1/ws', null, {
+      requireRuntimeBootstrap: true,
+      runtimeUpdatesPaused: true,
+      trackConnected: false,
+      trackPollingHealth: false,
+    });
+
+    await clickButton('Dashboard');
+    expect(useWebSocketMock).toHaveBeenLastCalledWith('/api/v1/ws', null, {
+      requireRuntimeBootstrap: true,
+      runtimeUpdatesPaused: false,
+      trackConnected: false,
+      trackPollingHealth: false,
+    });
+  });
+
+  it('prevents stale map fetches from overwriting newly created maps and blocks double submit', async () => {
+    let resolveInitialFetch!: (maps: CanvasMap[]) => void;
+    let initialSignal: AbortSignal | undefined;
+    fetchCanvasMapsMock.mockImplementationOnce((signal) => {
+      initialSignal = signal;
+      return new Promise<CanvasMap[]>((resolve) => {
+        resolveInitialFetch = resolve;
+      });
+    });
+
+    let resolveCreate!: (map: CanvasMap) => void;
+    createCanvasMapMock.mockImplementation(
+      () =>
+        new Promise<CanvasMap>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+
+    await renderApp();
+    await clickButton('Hub');
+    await clickButton('Create empty map');
+    const nameInput = await screen.findByLabelText('Map name');
+    fireEvent.change(nameInput, { target: { value: 'Fresh Map' } });
+
+    const form = nameInput.closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(createCanvasMapMock).toHaveBeenCalledTimes(1);
+
+    const createdMap = mockMap({ id: 'map-fresh', name: 'Fresh Map', is_default: false });
+    await act(async () => {
+      resolveCreate(createdMap);
+    });
+
+    expect(await screen.findByTestId('canvas')).toHaveTextContent('map:map-fresh:Fresh Map');
+    expect(initialSignal?.aborted).toBe(true);
+
+    // Late resolution of the stale initial fetch must not yank selection or wipe Fresh Map.
+    await act(async () => {
+      resolveInitialFetch([
+        mockMap({ id: 'default-stale', name: 'Stale Default', is_default: true }),
+      ]);
+    });
+
+    expect(screen.getByTestId('canvas')).toHaveTextContent('map:map-fresh:Fresh Map');
+    expect(screen.getByTestId('navigation-pill')).toHaveTextContent('pill-map:map-fresh:Fresh Map');
+  });
+
+  it('renders and toggles chrome safely when localStorage throws SecurityError', async () => {
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+
+    try {
+      await renderApp();
+      expect(await screen.findByTestId('canvas')).toHaveTextContent('chrome:visible');
+      await clickButton('Toggle canvas chrome');
+      expect(screen.getByTestId('canvas')).toHaveTextContent('chrome:hidden');
+    } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
   });
 });

@@ -2,7 +2,7 @@
  * Renders search overlay UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useDeferredValue, useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Device } from '../types/api';
 import { VendorIcon } from './icons/VendorIcon';
 import { MaterialIcon } from './MaterialIcon';
@@ -15,43 +15,53 @@ interface SearchOverlayProps {
 export default function SearchOverlay({ devices, onSelectDevice }: SearchOverlayProps) {
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
-  const deferredQuery = useDeferredValue(debouncedQuery);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
+  const trimmedQuery = query.trim();
+
   useEffect(() => {
+    if (trimmedQuery.length === 0) {
+      setDebouncedQuery('');
+      return;
+    }
+
     const timeout = window.setTimeout(() => {
-      setDebouncedQuery(query.trim());
+      setDebouncedQuery(trimmedQuery);
     }, 150);
 
     return () => {
       window.clearTimeout(timeout);
     };
-  }, [query]);
+  }, [trimmedQuery]);
 
-  const normalizedQuery = deferredQuery.toLowerCase();
-  const results =
-    normalizedQuery.length === 0
-      ? []
-      : devices
-          .filter((device) => {
-            const hostname = device.hostname.toLowerCase();
-            const ip = device.ip.toLowerCase();
-            const sysName = (device.sys_name || '').toLowerCase();
-            const displayName = (device.tags?.display_name || '').toLowerCase();
-            return (
-              hostname.includes(normalizedQuery) ||
-              ip.includes(normalizedQuery) ||
-              sysName.includes(normalizedQuery) ||
-              displayName.includes(normalizedQuery)
-            );
-          })
-          .slice(0, 8);
+  const isSearching = trimmedQuery.length > 0 && trimmedQuery !== debouncedQuery;
 
-  const showDropdown = query.trim().length > 0;
+  const results = useMemo(() => {
+    const normalizedQuery = debouncedQuery.toLowerCase();
+    if (normalizedQuery.length === 0) {
+      return [];
+    }
+    return devices
+      .filter((device) => {
+        const hostname = device.hostname.toLowerCase();
+        const ip = device.ip.toLowerCase();
+        const sysName = (device.sys_name || '').toLowerCase();
+        const displayName = (device.tags?.display_name || '').toLowerCase();
+        return (
+          hostname.includes(normalizedQuery) ||
+          ip.includes(normalizedQuery) ||
+          sysName.includes(normalizedQuery) ||
+          displayName.includes(normalizedQuery)
+        );
+      })
+      .slice(0, 8);
+  }, [devices, debouncedQuery]);
+
+  const showDropdown = trimmedQuery.length > 0;
 
   function handleSelect(deviceId: string) {
     onSelectDevice(deviceId);
@@ -78,7 +88,7 @@ export default function SearchOverlay({ devices, onSelectDevice }: SearchOverlay
                 return;
               }
 
-              if (event.key === 'Enter' && results[0]) {
+              if (event.key === 'Enter' && !isSearching && results[0]) {
                 handleSelect(results[0].id);
               }
             }}
@@ -88,7 +98,11 @@ export default function SearchOverlay({ devices, onSelectDevice }: SearchOverlay
         </label>
         {showDropdown ? (
           <div className="mt-3 overflow-hidden rounded-xl bg-surface-high">
-            {results.length > 0 ? (
+            {isSearching ? (
+              <p role="status" className="px-4 py-3 text-sm text-on-bg-secondary">
+                Searching...
+              </p>
+            ) : results.length > 0 ? (
               results.map((device) => (
                 <button
                   key={device.id}

@@ -2,6 +2,7 @@
  * Renders watermark UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
+import { memo } from 'react';
 import type { ActiveView } from '../App';
 import type { Area } from '../types/api';
 
@@ -15,7 +16,7 @@ interface WatermarkProps {
 }
 
 /** Canvas-relative atmospheric watermark with contextual text. Only visible on canvas view. */
-export function Watermark({
+export const Watermark = memo(function Watermark({
   activeView,
   selectedAreaId,
   areas,
@@ -57,4 +58,4 @@ export function Watermark({
       </div>
     </div>
   );
-}
+});

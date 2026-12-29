@@ -272,6 +272,45 @@ describe('ThemeProvider', () => {
 
   // --- Error boundary ---
 
+  it('does not write to localStorage unconditionally on cold mount', () => {
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+
+    render(
+      <ThemeProvider>
+        <TestConsumer />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByTestId('theme').textContent).toBe('system');
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(localStorage.getItem('theia-theme')).toBeNull();
+  });
+
+  it('renders and toggles safely when localStorage throws SecurityError', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Storage access denied', 'SecurityError');
+    });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Storage access denied', 'SecurityError');
+    });
+
+    render(
+      <ThemeProvider>
+        <TestConsumer />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByTestId('theme').textContent).toBe('system');
+    expect(screen.getByTestId('resolved').textContent).toBe('dark');
+
+    act(() => {
+      screen.getByTestId('toggle-light').click();
+    });
+
+    expect(screen.getByTestId('theme').textContent).toBe('light');
+    expect(screen.getByTestId('resolved').textContent).toBe('light');
+  });
+
   it('throws when useTheme is called outside ThemeProvider', () => {
     expect(() => requireThemeContext(null)).toThrow('useTheme must be used within ThemeProvider');
   });

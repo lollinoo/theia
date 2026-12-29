@@ -34,16 +34,21 @@ describe('StatusDot (COMP-11)', () => {
     expect(dot?.className).not.toContain('animate-pulse');
   });
 
-  it('has motion-reduce:animate-none class for accessibility', () => {
-    const { container } = render(<StatusDot status="down" />);
-    const dot = container.querySelector('span');
-    expect(dot?.className).toContain('motion-reduce:animate-none');
+  it('has motion-reduce:animate-none class for every pulsing status', () => {
+    for (const status of ['down', 'degraded', 'probing'] as const) {
+      const { container, unmount } = render(<StatusDot status={status} />);
+      const dot = container.querySelector('span');
+      expect(dot?.className).toContain('animate-pulse');
+      expect(dot?.className).toContain('motion-reduce:animate-none');
+      unmount();
+    }
   });
 
-  it('has transition-[box-shadow] class for smooth theme switching', () => {
+  it('combines box-shadow and transform transitions without conflicting utilities', () => {
     const { container } = render(<StatusDot status="up" />);
     const dot = container.querySelector('span');
-    expect(dot?.className).toContain('transition-[box-shadow]');
+    expect(dot?.className).toContain('transition-[box-shadow,transform] duration-200');
+    expect(dot?.className).not.toContain('transition-transform');
   });
 
   it('status unmonitored renders with a neutral outlined token', () => {

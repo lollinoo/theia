@@ -1,6 +1,6 @@
 /**
- * Provides auth context context state for the React application.
- * Centralizes shared lifecycle and persistence behavior behind a stable provider contract.
+ * Provides auth context state for the React application.
+ * Centralizes shared lifecycle, request cancellation, and session-cache teardown behind a stable provider contract.
  */
 import {
   createContext,
@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { invalidateCanvasBootstrapCache } from '../api/canvas';
 import {
   type AuthSession,
   type AuthUser,
@@ -23,6 +24,8 @@ import {
   logoutUser,
 } from '../api/client';
 import { BACKEND_SESSION_CHECK_REQUIRED_EVENT } from '../events/backend';
+import { clearCanvasRuntimeBootstrap } from '../hooks/canvasRuntimeBootstrap';
+import { runBeforeLogoutHandlers, runSessionResetHandlers } from '../utils/sessionReset';
 
 type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated';
 
@@ -48,44 +51,120 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('checking');
   const [user, setUser] = useState<AuthUser | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const disconnectSessionCheckRef = useRef(0);
+  const sessionGenerationRef = useRef(0);
+  const probeAbortControllerRef = useRef<AbortController | null>(null);
+  const lastAuthenticatedUserIdRef = useRef<string | null>(null);
+  const isMountedRef = useRef(true);
+  const authMutationInFlightRef = useRef(0);
 
-  const applySession = useCallback((session: AuthSession): AuthSession => {
-    if (session.authenticated && session.user) {
-      setUser(session.user);
-      setStatus('authenticated');
-      setError(null);
-      return session;
+  const abortInFlightProbe = useCallback(() => {
+    if (probeAbortControllerRef.current) {
+      probeAbortControllerRef.current.abort();
+      probeAbortControllerRef.current = null;
     }
-
-    setUser(null);
-    setStatus('unauthenticated');
-    return session;
   }, []);
 
-  const refresh = useCallback(async () => {
-    setStatus((current) => (current === 'authenticated' ? current : 'checking'));
-    try {
-      const session = await fetchCurrentUser();
-      return applySession(session);
-    } catch (refreshError) {
+  const startAuthTransition = useCallback((): number => {
+    abortInFlightProbe();
+    sessionGenerationRef.current += 1;
+    return sessionGenerationRef.current;
+  }, [abortInFlightProbe]);
+
+  const startProbeTransition = useCallback((): {
+    generation: number;
+    controller: AbortController;
+  } => {
+    const generation = startAuthTransition();
+    const controller = new AbortController();
+    probeAbortControllerRef.current = controller;
+    return { generation, controller };
+  }, [startAuthTransition]);
+
+  const clearSessionCaches = useCallback(() => {
+    clearCanvasRuntimeBootstrap();
+    invalidateCanvasBootstrapCache();
+    runSessionResetHandlers();
+  }, []);
+
+  const applySession = useCallback(
+    (session: AuthSession): AuthSession => {
+      if (session.authenticated && session.user) {
+        const previousUserId = lastAuthenticatedUserIdRef.current;
+        if (previousUserId !== null && previousUserId !== session.user.id) {
+          clearSessionCaches();
+        }
+        lastAuthenticatedUserIdRef.current = session.user.id;
+        setUser(session.user);
+        setStatus('authenticated');
+        setError(null);
+        return session;
+      }
+
+      clearSessionCaches();
+      lastAuthenticatedUserIdRef.current = null;
       setUser(null);
       setStatus('unauthenticated');
-      setError(authErrorMessage(refreshError, 'Unable to check session'));
+      setError(null);
+      return session;
+    },
+    [clearSessionCaches],
+  );
+
+  const refresh = useCallback(async () => {
+    const { generation, controller } = startProbeTransition();
+    setStatus((current) => (current === 'authenticated' ? current : 'checking'));
+    try {
+      const session = await fetchCurrentUser(controller.signal);
+      if (probeAbortControllerRef.current === controller) {
+        probeAbortControllerRef.current = null;
+      }
+      if (!isMountedRef.current || generation !== sessionGenerationRef.current) {
+        return session;
+      }
+      return applySession(session);
+    } catch (refreshError) {
+      if (probeAbortControllerRef.current === controller) {
+        probeAbortControllerRef.current = null;
+      }
+      if (
+        isMountedRef.current &&
+        generation === sessionGenerationRef.current &&
+        !controller.signal.aborted
+      ) {
+        clearSessionCaches();
+        lastAuthenticatedUserIdRef.current = null;
+        setUser(null);
+        setStatus('unauthenticated');
+        setError(authErrorMessage(refreshError, 'Unable to check session'));
+      }
       throw refreshError;
     }
-  }, [applySession]);
+  }, [applySession, clearSessionCaches, startProbeTransition]);
 
   useEffect(() => {
-    let cancelled = false;
-    fetchCurrentUser()
+    isMountedRef.current = true;
+    const { generation, controller } = startProbeTransition();
+
+    fetchCurrentUser(controller.signal)
       .then((session) => {
-        if (!cancelled) {
+        if (probeAbortControllerRef.current === controller) {
+          probeAbortControllerRef.current = null;
+        }
+        if (isMountedRef.current && generation === sessionGenerationRef.current) {
           applySession(session);
         }
       })
       .catch((sessionError) => {
-        if (!cancelled) {
+        if (probeAbortControllerRef.current === controller) {
+          probeAbortControllerRef.current = null;
+        }
+        if (
+          isMountedRef.current &&
+          generation === sessionGenerationRef.current &&
+          !controller.signal.aborted
+        ) {
+          clearSessionCaches();
+          lastAuthenticatedUserIdRef.current = null;
           setUser(null);
           setStatus('unauthenticated');
           setError(authErrorMessage(sessionError, 'Unable to check session'));
@@ -93,58 +172,98 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
 
     return () => {
-      cancelled = true;
+      isMountedRef.current = false;
+      sessionGenerationRef.current += 1;
+      abortInFlightProbe();
     };
-  }, [applySession]);
+  }, [abortInFlightProbe, applySession, clearSessionCaches, startProbeTransition]);
 
   useEffect(() => {
-    let cancelled = false;
     const checkSessionAfterDisconnect = () => {
-      const requestToken = ++disconnectSessionCheckRef.current;
-      void fetchCurrentUser()
+      if (authMutationInFlightRef.current > 0) {
+        return;
+      }
+      const { generation, controller } = startProbeTransition();
+      void fetchCurrentUser(controller.signal)
         .then((session) => {
-          if (!cancelled && requestToken === disconnectSessionCheckRef.current) {
+          if (probeAbortControllerRef.current === controller) {
+            probeAbortControllerRef.current = null;
+          }
+          if (isMountedRef.current && generation === sessionGenerationRef.current) {
             applySession(session);
           }
         })
         .catch(() => {
+          if (probeAbortControllerRef.current === controller) {
+            probeAbortControllerRef.current = null;
+          }
           // A restart or transient outage must not log out a still-valid session.
         });
     };
 
     window.addEventListener(BACKEND_SESSION_CHECK_REQUIRED_EVENT, checkSessionAfterDisconnect);
     return () => {
-      cancelled = true;
-      disconnectSessionCheckRef.current += 1;
       window.removeEventListener(BACKEND_SESSION_CHECK_REQUIRED_EVENT, checkSessionAfterDisconnect);
     };
-  }, [applySession]);
+  }, [applySession, startProbeTransition]);
 
   const login = useCallback(
     async (payload: LoginPayload) => {
-      const session = await loginUser(payload);
-      return applySession(session);
+      const generation = startAuthTransition();
+      authMutationInFlightRef.current += 1;
+      try {
+        const session = await loginUser(payload);
+        if (!isMountedRef.current || generation !== sessionGenerationRef.current) {
+          return session;
+        }
+        return applySession(session);
+      } finally {
+        authMutationInFlightRef.current = Math.max(0, authMutationInFlightRef.current - 1);
+      }
     },
-    [applySession],
+    [applySession, startAuthTransition],
   );
 
   const logout = useCallback(async () => {
+    const generation = startAuthTransition();
+    authMutationInFlightRef.current += 1;
     setError(null);
     try {
+      try {
+        await runBeforeLogoutHandlers();
+      } catch {
+        // Best-effort pre-logout flushes must never block logout.
+      }
       const session = await logoutUser();
+      if (!isMountedRef.current || generation !== sessionGenerationRef.current) {
+        return;
+      }
       applySession(session);
     } catch (logoutError) {
-      setError('Unable to log out. Check your connection and try again.');
+      if (isMountedRef.current && generation === sessionGenerationRef.current) {
+        setError('Unable to log out. Check your connection and try again.');
+      }
       throw logoutError;
+    } finally {
+      authMutationInFlightRef.current = Math.max(0, authMutationInFlightRef.current - 1);
     }
-  }, [applySession]);
+  }, [applySession, startAuthTransition]);
 
   const changePassword = useCallback(
     async (payload: ChangePasswordPayload) => {
-      const session = await changePasswordRequest(payload);
-      return applySession(session);
+      const generation = startAuthTransition();
+      authMutationInFlightRef.current += 1;
+      try {
+        const session = await changePasswordRequest(payload);
+        if (!isMountedRef.current || generation !== sessionGenerationRef.current) {
+          return session;
+        }
+        return applySession(session);
+      } finally {
+        authMutationInFlightRef.current = Math.max(0, authMutationInFlightRef.current - 1);
+      }
     },
-    [applySession],
+    [applySession, startAuthTransition],
   );
 
   const hasPermission = useCallback(

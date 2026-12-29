@@ -29,7 +29,7 @@ export function RenameMapDialog({
   onRename,
   onClose,
 }: RenameMapDialogProps) {
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => (open && map ? map.name : ''));
   const trimmedName = name.trim();
 
   useEffect(() => {

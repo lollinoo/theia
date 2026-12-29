@@ -3,7 +3,7 @@
  * Keeps global layout decisions separate from feature-specific components.
  */
 import { ReactFlowProvider } from '@xyflow/react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   createCanvasMap,
   deleteCanvasMap,
@@ -15,33 +15,24 @@ import {
 import Canvas from './components/Canvas';
 import type { ImportedNodePlacementRequest } from './components/canvas/importedNodePlacementRequest';
 import { EncryptionKeyOnboardingModal } from './components/EncryptionKeyOnboardingModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import NavigationPill from './components/NavigationPill';
-import {
-  CreateMapDialog,
-  type CreateMapDialogSubmit,
-} from './components/topology-hub/CreateMapDialog';
+import type { CreateMapDialogSubmit } from './components/topology-hub/CreateMapDialog';
+import type { DuplicateMapDialogSubmit } from './components/topology-hub/DuplicateMapDialog';
+import type { RenameMapDialogSubmit } from './components/topology-hub/RenameMapDialog';
+import { Watermark } from './components/Watermark';
+import { useAuth } from './contexts/AuthContext';
+import { useRuntimeUpdatePause } from './hooks/useRuntimeUpdatePause';
+import { useWebSocket } from './hooks/useWebSocket';
+import type { Area, CanvasMap, CanvasMapFilter, Device, Link } from './types/api';
 import {
   canvasMapErrorMessage,
   fallbackCanvasMap,
   mapFilterForArea,
   setPrimaryCanvasMap,
   upsertCanvasMap,
-} from './components/topology-hub/canvasMapState';
-import DeleteMapDialog from './components/topology-hub/DeleteMapDialog';
-import {
-  DuplicateMapDialog,
-  type DuplicateMapDialogSubmit,
-} from './components/topology-hub/DuplicateMapDialog';
-import {
-  RenameMapDialog,
-  type RenameMapDialogSubmit,
-} from './components/topology-hub/RenameMapDialog';
-import { Watermark } from './components/Watermark';
-import { useAuth } from './contexts/AuthContext';
-import { ThemeProvider } from './contexts/ThemeContext';
-import { useRuntimeUpdatePause } from './hooks/useRuntimeUpdatePause';
-import { useWebSocket } from './hooks/useWebSocket';
-import type { Area, CanvasMap, CanvasMapFilter, Device, Link } from './types/api';
+} from './utils/canvasMapState';
+import { safeGetStorageItem, safeSetStorageItem } from './utils/storage';
 
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({
@@ -63,17 +54,36 @@ const UserSettingsPage = lazy(() =>
     default: m.UserSettingsPage,
   })),
 );
+const CreateMapDialog = lazy(() =>
+  import('./components/topology-hub/CreateMapDialog').then((m) => ({
+    default: m.CreateMapDialog,
+  })),
+);
+const DuplicateMapDialog = lazy(() =>
+  import('./components/topology-hub/DuplicateMapDialog').then((m) => ({
+    default: m.DuplicateMapDialog,
+  })),
+);
+const RenameMapDialog = lazy(() =>
+  import('./components/topology-hub/RenameMapDialog').then((m) => ({
+    default: m.RenameMapDialog,
+  })),
+);
+const DeleteMapDialog = lazy(() =>
+  import('./components/topology-hub/DeleteMapDialog').then((m) => ({
+    default: m.DeleteMapDialog,
+  })),
+);
 
 /** Top-level route-like application views rendered without unmounting the canvas runtime. */
 export type ActiveView = 'hub' | 'canvas' | 'dashboard' | 'admin' | 'settings';
 
-const enableSavedMaps = true;
 const viewLayerBaseClass = 'absolute inset-0 h-full w-full';
 const canvasChromeHiddenStorageKey = 'theia.canvas.chromeHidden';
 
 /** Reads the persisted canvas chrome preference before first render to avoid visible layout churn. */
 function initialCanvasChromeHidden(): boolean {
-  return window.localStorage.getItem(canvasChromeHiddenStorageKey) === 'true';
+  return safeGetStorageItem(canvasChromeHiddenStorageKey) === 'true';
 }
 
 /** Builds the absolute layer class used to keep inactive views mounted but non-interactive. */
@@ -92,6 +102,18 @@ function viewLayerStateProps(active: boolean): {
   return active ? { 'aria-hidden': false } : { 'aria-hidden': true, inert: true };
 }
 
+function ViewLoadingFallback({ label }: { label: string }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex h-full w-full items-center justify-center bg-bg text-sm text-on-bg-secondary"
+    >
+      {`Loading ${label}...`}
+    </div>
+  );
+}
+
 /**
  * Coordinates application-level view state, saved topology map ownership, and runtime update pause state.
  * The canvas remains mounted across view changes so WebSocket/runtime state and React Flow state are preserved.
@@ -100,15 +122,14 @@ function App() {
   const [activeView, setActiveView] = useState<ActiveView>('canvas');
   const [selectedAreaId, setSelectedAreaId] = useState<string | null>(null);
   const [selectedMapId, setSelectedMapId] = useState<string | null>(null);
-  const [selectedMapName, setSelectedMapName] = useState('Default');
   const selectedMapIdRef = useRef<string | null>(null);
-  selectedMapIdRef.current = selectedMapId;
   const [detailDeviceId, setDetailDeviceId] = useState<string | null>(null);
   const [canvasDevices, setCanvasDevices] = useState<Device[]>([]);
   const [canvasLinks, setCanvasLinks] = useState<Link[]>([]);
   const [canvasTopologyAreas, setCanvasTopologyAreas] = useState<Area[]>([]);
   const [canvasTopologyLoading, setCanvasTopologyLoading] = useState(true);
   const [canvasMaps, setCanvasMaps] = useState<CanvasMap[]>([]);
+  const canvasMapsRef = useRef<CanvasMap[]>([]);
   const [canvasMapsLoading, setCanvasMapsLoading] = useState(false);
   const [canvasMapsLoaded, setCanvasMapsLoaded] = useState(false);
   const [canvasMapsError, setCanvasMapsError] = useState<string | null>(null);
@@ -125,7 +146,24 @@ function App() {
     useState<ImportedNodePlacementRequest | null>(null);
   const [canvasInteractionActive, setCanvasInteractionActive] = useState(false);
   const [canvasChromeHidden, setCanvasChromeHidden] = useState(initialCanvasChromeHidden);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+
+  const loadMapsSeqRef = useRef(0);
+  const loadMapsAbortControllerRef = useRef<AbortController | null>(null);
+  const createMapInFlightRef = useRef(false);
+  const duplicateMapInFlightRef = useRef(false);
+  const renameMapInFlightRef = useRef(false);
+  const setPrimaryMapInFlightRef = useRef(false);
+  const deleteMapInFlightRef = useRef(false);
+
+  useLayoutEffect(() => {
+    selectedMapIdRef.current = selectedMapId;
+    canvasMapsRef.current = canvasMaps;
+  }, [canvasMaps, selectedMapId]);
+
   const runtimeUpdatesPaused = useRuntimeUpdatePause(canvasInteractionActive);
+  const effectiveRuntimeUpdatesPaused =
+    runtimeUpdatesPaused || activeView === 'admin' || activeView === 'settings';
   const { hasPermission, logout, user } = useAuth();
   const canViewAdmin = hasPermission('admin:dashboard:read');
   const canReadSettings = hasPermission('settings:read');
@@ -143,19 +181,35 @@ function App() {
   const { snapshot, alerts, reconnecting, prometheusStatus } = useWebSocket(
     '/api/v1/ws',
     detailDeviceId,
-    { requireRuntimeBootstrap: true, runtimeUpdatesPaused },
+    {
+      requireRuntimeBootstrap: true,
+      runtimeUpdatesPaused: effectiveRuntimeUpdatesPaused,
+      trackConnected: false,
+      trackPollingHealth: false,
+    },
   );
 
+  const invalidateInFlightMapLoads = useCallback(() => {
+    loadMapsSeqRef.current += 1;
+    loadMapsAbortControllerRef.current?.abort();
+    loadMapsAbortControllerRef.current = null;
+    setCanvasMapsLoading(false);
+  }, []);
+
   const loadCanvasMaps = useCallback(async (): Promise<CanvasMap[] | null> => {
-    if (!enableSavedMaps) {
-      return null;
-    }
+    loadMapsAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadMapsAbortControllerRef.current = controller;
+    const seq = ++loadMapsSeqRef.current;
 
     setCanvasMapsLoading(true);
     setCanvasMapsError(null);
 
     try {
-      const nextMaps = await fetchCanvasMaps();
+      const nextMaps = await fetchCanvasMaps(controller.signal);
+      if (seq !== loadMapsSeqRef.current || controller.signal.aborted) {
+        return null;
+      }
       setCanvasMaps(nextMaps);
       setCanvasMapsLoaded(true);
       const currentSelectedId = selectedMapIdRef.current;
@@ -167,9 +221,6 @@ function App() {
         const fallbackTarget = defaultMap ?? nextMaps[0] ?? null;
         const nextId = fallbackTarget?.id ?? null;
         setSelectedMapId(nextId);
-        if (fallbackTarget) {
-          setSelectedMapName(fallbackTarget.name);
-        }
         if (currentSelectedId !== null && currentSelectedId !== nextId) {
           setSelectedAreaId(null);
           setCanvasTopologyAreas([]);
@@ -177,23 +228,41 @@ function App() {
       }
       return nextMaps;
     } catch (error) {
+      if (seq !== loadMapsSeqRef.current || controller.signal.aborted) {
+        return null;
+      }
       setCanvasMapsError(canvasMapErrorMessage(error, 'Failed to load maps'));
       return null;
     } finally {
-      setCanvasMapsLoading(false);
+      if (seq === loadMapsSeqRef.current) {
+        if (loadMapsAbortControllerRef.current === controller) {
+          loadMapsAbortControllerRef.current = null;
+        }
+        setCanvasMapsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadCanvasMaps();
+    return () => {
+      loadMapsSeqRef.current += 1;
+      loadMapsAbortControllerRef.current?.abort();
+      loadMapsAbortControllerRef.current = null;
+    };
   }, [loadCanvasMaps]);
 
-  // Re-fetch maps when switching to hub view if not yet loaded
+  // Re-fetch maps when switching to hub view if not yet loaded and not already in an error state.
   useEffect(() => {
-    if (activeView === 'hub' && !canvasMapsLoaded && !canvasMapsLoading) {
+    if (
+      activeView === 'hub' &&
+      !canvasMapsLoaded &&
+      !canvasMapsLoading &&
+      canvasMapsError === null
+    ) {
       void loadCanvasMaps();
     }
-  }, [activeView, canvasMapsLoaded, canvasMapsLoading, loadCanvasMaps]);
+  }, [activeView, canvasMapsError, canvasMapsLoaded, canvasMapsLoading, loadCanvasMaps]);
 
   const handleCanvasDevicesChange = useCallback((devices: Device[]) => {
     setCanvasDevices(devices);
@@ -209,7 +278,7 @@ function App() {
 
   const handleCanvasChromeHiddenChange = useCallback((hidden: boolean) => {
     setCanvasChromeHidden(hidden);
-    window.localStorage.setItem(canvasChromeHiddenStorageKey, String(hidden));
+    safeSetStorageItem(canvasChromeHiddenStorageKey, String(hidden));
   }, []);
 
   const openCanvasView = useCallback(() => {
@@ -233,6 +302,29 @@ function App() {
     [canOpenUserSettings, canViewAdmin, requestCanvasFitView],
   );
 
+  const handleManageMaps = useCallback(() => {
+    setActiveView('hub');
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    setLogoutError(null);
+    void logout().catch((error: unknown) => {
+      setLogoutError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to log out. Check your connection and try again.',
+      );
+    });
+  }, [logout]);
+
+  const handleDismissLogoutError = useCallback(() => {
+    setLogoutError(null);
+  }, []);
+
+  const handleRetryLoadMaps = useCallback(() => {
+    void loadCanvasMaps();
+  }, [loadCanvasMaps]);
+
   const handleOpenSettings = useCallback(() => {
     if (!canOpenSettings) {
       return;
@@ -249,18 +341,17 @@ function App() {
     }
   }, [activeView, canOpenUserSettings, canViewAdmin]);
 
-  const handleSelectMapContext = useCallback(
-    (map: CanvasMap) => {
-      const isSameMap = selectedMapId === map.id;
-      setSelectedMapId(map.id);
-      setSelectedMapName(map.name);
-      if (!isSameMap) {
-        setSelectedAreaId(null);
-        setCanvasTopologyAreas([]);
-      }
-    },
-    [selectedMapId],
-  );
+  const handleSelectMapContext = useCallback((map: CanvasMap) => {
+    const isSameMap = selectedMapIdRef.current === map.id;
+    setCanvasMaps((maps) =>
+      maps.some((candidate) => candidate.id === map.id) ? maps : [...maps, map],
+    );
+    setSelectedMapId(map.id);
+    if (!isSameMap) {
+      setSelectedAreaId(null);
+      setCanvasTopologyAreas([]);
+    }
+  }, []);
 
   const handleOpenMap = useCallback(
     (map: CanvasMap, placementRequest?: ImportedNodePlacementRequest) => {
@@ -292,7 +383,7 @@ function App() {
   );
 
   useEffect(() => {
-    if (!enableSavedMaps || selectedMapId !== null || canvasMaps.length === 0) {
+    if (selectedMapId !== null || canvasMaps.length === 0) {
       return;
     }
 
@@ -323,62 +414,67 @@ function App() {
   );
 
   const handleAreasChange = useCallback(() => {
-    if (enableSavedMaps && selectedMapId) {
+    if (selectedMapIdRef.current) {
       setTopologyRefreshRevision((revision) => revision + 1);
     }
-  }, [selectedMapId]);
+  }, []);
 
   const handleCreateMapFromArea = useCallback((area: Area) => {
-    if (!enableSavedMaps) {
-      return;
-    }
-
     setCanvasMapsError(null);
     setCreateMapSourceArea(area);
     setCreateMapDialogOpen(true);
   }, []);
 
   const handleCreateEmptyMap = useCallback(() => {
-    if (!enableSavedMaps) {
-      return;
-    }
-
     setCanvasMapsError(null);
     setCreateMapSourceArea(null);
     setCreateMapDialogOpen(true);
   }, []);
 
   const handleDuplicateMap = useCallback((map: CanvasMap) => {
-    if (!enableSavedMaps) {
-      return;
-    }
-
     setCanvasMapsError(null);
     setDuplicateMapSource(map);
   }, []);
 
   const handleRenameMap = useCallback((map: CanvasMap) => {
-    if (!enableSavedMaps) {
-      return;
-    }
-
     setCanvasMapsError(null);
     setRenameMapSource(map);
   }, []);
 
+  const handleCloseCreateMapDialog = useCallback(() => {
+    setCreateMapDialogOpen(false);
+    setCreateMapSourceArea(null);
+  }, []);
+
+  const handleCloseDuplicateMapDialog = useCallback(() => {
+    setDuplicateMapSource(null);
+  }, []);
+
+  const handleCloseRenameMapDialog = useCallback(() => {
+    if (!renameMapLoading) {
+      setRenameMapSource(null);
+    }
+  }, [renameMapLoading]);
+
+  const handleCloseDeleteMapDialog = useCallback(() => {
+    if (!deleteMapLoading) {
+      setDeleteMapSource(null);
+    }
+  }, [deleteMapLoading]);
+
   const handleCreateMap = useCallback(
     async ({ name, sourceArea }: CreateMapDialogSubmit) => {
-      if (!enableSavedMaps) {
+      if (createMapInFlightRef.current) {
         return;
       }
 
+      createMapInFlightRef.current = true;
       setCanvasMapsError(null);
 
       try {
-        const sourceMapId =
-          sourceArea && enableSavedMaps
-            ? (selectedMapId ?? fallbackCanvasMap(canvasMaps)?.id ?? null)
-            : null;
+        const sourceMapId = sourceArea
+          ? (selectedMapIdRef.current ?? fallbackCanvasMap(canvasMapsRef.current)?.id ?? null)
+          : null;
         const payload: {
           name: string;
           source_area_id: string | null;
@@ -394,85 +490,99 @@ function App() {
         }
 
         const createdMap = await createCanvasMap(payload);
+        invalidateInFlightMapLoads();
         setCreateMapDialogOpen(false);
         setCreateMapSourceArea(null);
         setCanvasMaps((maps) => upsertCanvasMap(maps, createdMap));
         handleOpenMap(createdMap);
-        void loadCanvasMaps();
       } catch (error) {
         setCanvasMapsError(canvasMapErrorMessage(error, 'Failed to create map'));
+      } finally {
+        createMapInFlightRef.current = false;
       }
     },
-    [canvasMaps, handleOpenMap, loadCanvasMaps, selectedMapId],
+    [handleOpenMap, invalidateInFlightMapLoads],
   );
 
   const handleDuplicateMapSubmit = useCallback(
     async ({ name, sourceMap }: DuplicateMapDialogSubmit) => {
-      if (!enableSavedMaps) {
+      if (duplicateMapInFlightRef.current) {
         return;
       }
 
+      duplicateMapInFlightRef.current = true;
       setCanvasMapsError(null);
 
       try {
         const duplicatedMap = await duplicateCanvasMap(sourceMap.id, { name });
+        invalidateInFlightMapLoads();
         setDuplicateMapSource(null);
         setCanvasMaps((maps) => upsertCanvasMap(maps, duplicatedMap));
         handleOpenMap(duplicatedMap);
-        void loadCanvasMaps();
       } catch (error) {
         setCanvasMapsError(canvasMapErrorMessage(error, 'Failed to duplicate map'));
+      } finally {
+        duplicateMapInFlightRef.current = false;
       }
     },
-    [handleOpenMap, loadCanvasMaps],
+    [handleOpenMap, invalidateInFlightMapLoads],
   );
 
   const handleRenameMapSubmit = useCallback(
     async ({ name, map }: RenameMapDialogSubmit) => {
-      if (!enableSavedMaps) {
+      if (renameMapInFlightRef.current) {
         return;
       }
 
+      renameMapInFlightRef.current = true;
       setCanvasMapsError(null);
       setRenameMapLoading(true);
 
       try {
         const renamedMap = await updateCanvasMap(map.id, { name });
+        invalidateInFlightMapLoads();
         setRenameMapSource(null);
         setCanvasMaps((maps) => upsertCanvasMap(maps, renamedMap));
-        if (selectedMapId === map.id || (selectedMapId === null && map.is_default)) {
-          handleSelectMapContext(renamedMap);
+        if (
+          selectedMapIdRef.current === map.id ||
+          (selectedMapIdRef.current === null && map.is_default)
+        ) {
+          setSelectedMapId(renamedMap.id);
         }
       } catch (error) {
         setCanvasMapsError(canvasMapErrorMessage(error, 'Failed to rename map'));
       } finally {
+        renameMapInFlightRef.current = false;
         setRenameMapLoading(false);
       }
     },
-    [handleSelectMapContext, selectedMapId],
+    [invalidateInFlightMapLoads],
   );
 
   const handleSetPrimaryMap = useCallback(
     async (map: CanvasMap) => {
-      if (!enableSavedMaps) {
+      if (setPrimaryMapInFlightRef.current) {
         return;
       }
-
+      setPrimaryMapInFlightRef.current = true;
       setCanvasMapsError(null);
 
       try {
         const primaryMap = await setCanvasMapPrimary(map.id);
+        invalidateInFlightMapLoads();
         setCanvasMaps((maps) => setPrimaryCanvasMap(maps, primaryMap));
         handleSelectMapContext(primaryMap);
       } catch (error) {
         setCanvasMapsError(canvasMapErrorMessage(error, 'Failed to set primary map'));
+      } finally {
+        setPrimaryMapInFlightRef.current = false;
       }
     },
-    [handleSelectMapContext],
+    [handleSelectMapContext, invalidateInFlightMapLoads],
   );
 
   const handleDeleteMap = useCallback((map: CanvasMap) => {
-    if (!enableSavedMaps || map.is_default) {
+    if (map.is_default) {
       return;
     }
 
@@ -482,89 +592,83 @@ function App() {
 
   const handleDeleteMapConfirm = useCallback(
     async (map: CanvasMap) => {
-      if (!enableSavedMaps || map.is_default) {
+      if (map.is_default || deleteMapInFlightRef.current) {
         return;
       }
 
+      deleteMapInFlightRef.current = true;
       setCanvasMapsError(null);
       setDeleteMapLoading(true);
 
       try {
         await deleteCanvasMap(map.id);
+        invalidateInFlightMapLoads();
         setDeleteMapSource(null);
-        const remainingMaps = canvasMaps.filter((candidate) => candidate.id !== map.id);
-        setCanvasMaps(remainingMaps);
-        if (selectedMapId === map.id) {
-          const fallbackMap = fallbackCanvasMap(remainingMaps);
-          if (fallbackMap) {
-            handleSelectMapContext(fallbackMap);
-          } else {
-            setSelectedMapId(null);
-            setSelectedMapName('Default');
-            setSelectedAreaId(null);
-            setCanvasTopologyAreas([]);
-          }
+        const remainingForFallback = canvasMapsRef.current.filter(
+          (candidate) => candidate.id !== map.id,
+        );
+        setCanvasMaps((maps) => maps.filter((candidate) => candidate.id !== map.id));
+        if (selectedMapIdRef.current === map.id) {
+          const fallbackMap = fallbackCanvasMap(remainingForFallback);
+          setSelectedMapId(fallbackMap?.id ?? null);
+          setSelectedAreaId(null);
+          setCanvasTopologyAreas([]);
         }
       } catch (error) {
         setCanvasMapsError(canvasMapErrorMessage(error, 'Failed to delete map'));
       } finally {
+        deleteMapInFlightRef.current = false;
         setDeleteMapLoading(false);
       }
     },
-    [canvasMaps, handleSelectMapContext, selectedMapId],
+    [invalidateInFlightMapLoads],
   );
 
-  const mapsForHub = enableSavedMaps ? canvasMaps : [];
-  const mapsLoadingForHub = enableSavedMaps ? canvasMapsLoading : false;
-  const mapsErrorForHub = enableSavedMaps ? canvasMapsError : null;
+  const selectedMapName = canvasMaps.find((map) => map.id === selectedMapId)?.name ?? 'Default';
   const navigationAreas = canvasTopologyAreas;
   const savedMapContextResolved =
-    !enableSavedMaps || selectedMapId !== null || (canvasMapsLoaded && canvasMaps.length === 0);
+    selectedMapId !== null || (canvasMapsLoaded && canvasMaps.length === 0);
 
   return (
-    <ThemeProvider>
-      <div className="relative h-screen w-screen overflow-hidden bg-bg text-on-bg">
-        {!(activeView === 'canvas' && canvasChromeHidden) && (
-          <NavigationPill
-            activeView={activeView}
-            selectedAreaId={selectedAreaId}
-            selectedMapId={selectedMapId}
-            selectedMapName={selectedMapName}
-            maps={canvasMaps}
-            areas={navigationAreas}
-            canViewAdmin={canViewAdmin}
-            canViewSettings={canOpenUserSettings}
-            userLabel={user?.display_name || user?.username || 'User'}
-            onViewChange={handleViewChange}
-            onAreaSelect={handleNavigationAreaSelect}
-            onMapSelect={handleNavigationMapSelect}
-            onManageMaps={() => {
-              setActiveView('hub');
-            }}
-            onLogout={() => {
-              void logout();
-            }}
-          />
-        )}
-        {/* Inactive top-level views are mounted on demand; Canvas stays mounted to preserve React Flow dimensions and runtime state. */}
-        {activeView === 'hub' && (
-          <div
-            {...viewLayerStateProps(activeView === 'hub')}
-            className={viewLayerClass(activeView === 'hub', 'overflow-y-auto')}
-          >
-            <Suspense fallback={null}>
+    <div className="relative h-screen w-screen overflow-hidden bg-bg text-on-bg">
+      {!(activeView === 'canvas' && canvasChromeHidden) && (
+        <NavigationPill
+          activeView={activeView}
+          selectedAreaId={selectedAreaId}
+          selectedMapId={selectedMapId}
+          selectedMapName={selectedMapName}
+          maps={canvasMaps}
+          areas={navigationAreas}
+          canViewAdmin={canViewAdmin}
+          canViewSettings={canOpenUserSettings}
+          userLabel={user?.display_name || user?.username || 'User'}
+          onViewChange={handleViewChange}
+          onAreaSelect={handleNavigationAreaSelect}
+          onMapSelect={handleNavigationMapSelect}
+          onManageMaps={handleManageMaps}
+          onLogout={handleLogout}
+        />
+      )}
+      {/* Inactive top-level views are mounted on demand; Canvas stays mounted to preserve React Flow dimensions and runtime state. */}
+      {activeView === 'hub' && (
+        <div
+          {...viewLayerStateProps(activeView === 'hub')}
+          className={viewLayerClass(activeView === 'hub', 'overflow-y-auto')}
+        >
+          <ErrorBoundary label="Topology Hub" resetKey={activeView}>
+            <Suspense fallback={<ViewLoadingFallback label="Topology Hub" />}>
               <TopologyHub
                 devices={canvasDevices}
                 areas={navigationAreas}
                 links={canvasLinks}
                 snapshot={snapshot}
-                maps={mapsForHub}
-                mapsLoading={mapsLoadingForHub}
-                mapsError={mapsErrorForHub}
+                maps={canvasMaps}
+                mapsLoading={canvasMapsLoading}
+                mapsError={canvasMapsError}
                 selectedMapId={selectedMapId}
                 selectedMapName={selectedMapName}
-                savedMapsEnabled={enableSavedMaps}
-                onOpenArea={(areaId) => handleOpenArea(areaId)}
+                savedMapsEnabled
+                onOpenArea={handleOpenArea}
                 onSelectMap={handleSelectMapContext}
                 onOpenMap={handleOpenMap}
                 onCreateEmptyMap={handleCreateEmptyMap}
@@ -578,20 +682,22 @@ function App() {
                 onOpenSettings={handleOpenSettings}
               />
             </Suspense>
-          </div>
-        )}
-        <div
-          {...viewLayerStateProps(activeView === 'canvas')}
-          className={viewLayerClass(activeView === 'canvas', 'overflow-hidden')}
-        >
-          <Watermark
-            activeView={activeView}
-            selectedAreaId={selectedAreaId}
-            areas={navigationAreas}
-            mapName={selectedMapName}
-            compact={canvasChromeHidden}
-          />
-          {savedMapContextResolved ? (
+          </ErrorBoundary>
+        </div>
+      )}
+      <div
+        {...viewLayerStateProps(activeView === 'canvas')}
+        className={viewLayerClass(activeView === 'canvas', 'overflow-hidden')}
+      >
+        <Watermark
+          activeView={activeView}
+          selectedAreaId={selectedAreaId}
+          areas={navigationAreas}
+          mapName={selectedMapName}
+          compact={canvasChromeHidden}
+        />
+        {savedMapContextResolved ? (
+          <ErrorBoundary label="topology canvas" resetKey={selectedMapId ?? 'default'}>
             <ReactFlowProvider>
               <Canvas
                 snapshot={snapshot}
@@ -618,18 +724,30 @@ function App() {
                 onChromeHiddenChange={handleCanvasChromeHiddenChange}
               />
             </ReactFlowProvider>
-          ) : (
-            <div className="flex h-full w-full items-center justify-center text-sm text-on-bg-secondary">
-              {canvasMapsError ?? 'Loading maps'}
-            </div>
-          )}
-        </div>
-        {activeView === 'dashboard' && (
-          <div
-            {...viewLayerStateProps(activeView === 'dashboard')}
-            className={viewLayerClass(activeView === 'dashboard', 'overflow-hidden')}
-          >
-            <Suspense fallback={null}>
+          </ErrorBoundary>
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-on-bg-secondary">
+            <span>{canvasMapsError ?? 'Loading maps'}</span>
+            {canvasMapsError !== null && (
+              <button
+                type="button"
+                onClick={handleRetryLoadMaps}
+                disabled={canvasMapsLoading}
+                className="rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-on-primary transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {activeView === 'dashboard' && (
+        <div
+          {...viewLayerStateProps(activeView === 'dashboard')}
+          className={viewLayerClass(activeView === 'dashboard', 'overflow-hidden')}
+        >
+          <ErrorBoundary label="Devices" resetKey={activeView}>
+            <Suspense fallback={<ViewLoadingFallback label="Devices" />}>
               <Dashboard
                 devices={canvasDevices}
                 areas={navigationAreas}
@@ -640,74 +758,103 @@ function App() {
                 loading={canvasTopologyLoading}
               />
             </Suspense>
-          </div>
-        )}
-        {canViewAdmin && activeView === 'admin' && (
-          <div
-            {...viewLayerStateProps(activeView === 'admin')}
-            className={viewLayerClass(activeView === 'admin', 'overflow-y-auto')}
-          >
-            <Suspense fallback={null}>
+          </ErrorBoundary>
+        </div>
+      )}
+      {canViewAdmin && activeView === 'admin' && (
+        <div
+          {...viewLayerStateProps(activeView === 'admin')}
+          className={viewLayerClass(activeView === 'admin', 'overflow-y-auto')}
+        >
+          <ErrorBoundary label="Admin" resetKey={activeView}>
+            <Suspense fallback={<ViewLoadingFallback label="Admin" />}>
               <AdminDashboard visible={activeView === 'admin'} onOpenMap={handleOpenMap} />
             </Suspense>
-          </div>
-        )}
-        {canOpenUserSettings && activeView === 'settings' && (
-          <div
-            {...viewLayerStateProps(activeView === 'settings')}
-            className={viewLayerClass(activeView === 'settings', 'overflow-y-auto')}
-          >
-            <Suspense fallback={null}>
+          </ErrorBoundary>
+        </div>
+      )}
+      {canOpenUserSettings && activeView === 'settings' && (
+        <div
+          {...viewLayerStateProps(activeView === 'settings')}
+          className={viewLayerClass(activeView === 'settings', 'overflow-y-auto')}
+        >
+          <ErrorBoundary label="Settings" resetKey={activeView}>
+            <Suspense fallback={<ViewLoadingFallback label="Settings" />}>
               <UserSettingsPage />
             </Suspense>
-          </div>
-        )}
-        {enableSavedMaps && (
-          <>
+          </ErrorBoundary>
+        </div>
+      )}
+      {createMapDialogOpen && (
+        <ErrorBoundary label="Create map dialog" onReset={handleCloseCreateMapDialog}>
+          <Suspense fallback={null}>
             <CreateMapDialog
               open={createMapDialogOpen}
               sourceArea={createMapSourceArea}
               onCreate={handleCreateMap}
-              onClose={() => {
-                setCreateMapDialogOpen(false);
-                setCreateMapSourceArea(null);
-              }}
+              onClose={handleCloseCreateMapDialog}
             />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      {duplicateMapSource !== null && (
+        <ErrorBoundary label="Duplicate map dialog" onReset={handleCloseDuplicateMapDialog}>
+          <Suspense fallback={null}>
             <DuplicateMapDialog
-              open={duplicateMapSource !== null}
+              open
               sourceMap={duplicateMapSource}
               onDuplicate={handleDuplicateMapSubmit}
-              onClose={() => setDuplicateMapSource(null)}
+              onClose={handleCloseDuplicateMapDialog}
             />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      {renameMapSource !== null && (
+        <ErrorBoundary label="Rename map dialog" onReset={handleCloseRenameMapDialog}>
+          <Suspense fallback={null}>
             <RenameMapDialog
-              open={renameMapSource !== null}
+              open
               map={renameMapSource}
               renaming={renameMapLoading}
               onRename={handleRenameMapSubmit}
-              onClose={() => {
-                if (!renameMapLoading) {
-                  setRenameMapSource(null);
-                }
-              }}
+              onClose={handleCloseRenameMapDialog}
             />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      {deleteMapSource !== null && (
+        <ErrorBoundary label="Delete map dialog" onReset={handleCloseDeleteMapDialog}>
+          <Suspense fallback={null}>
             <DeleteMapDialog
-              open={deleteMapSource !== null}
+              open
               map={deleteMapSource}
               deleting={deleteMapLoading}
               onDelete={handleDeleteMapConfirm}
-              onClose={() => {
-                if (!deleteMapLoading) {
-                  setDeleteMapSource(null);
-                }
-              }}
+              onClose={handleCloseDeleteMapDialog}
             />
-          </>
-        )}
-        <EncryptionKeyOnboardingModal
-          enabled={canViewAdmin && hasPermission('backups:read') && hasPermission('backups:update')}
-        />
-      </div>
-    </ThemeProvider>
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      <EncryptionKeyOnboardingModal
+        enabled={canViewAdmin && hasPermission('backups:read') && hasPermission('backups:update')}
+      />
+      {logoutError && (
+        <div
+          role="alert"
+          className="fixed bottom-4 right-4 z-50 flex max-w-md items-center gap-3 rounded-lg border border-status-down/40 bg-surface px-4 py-3 text-sm text-on-bg shadow-panel"
+        >
+          <span className="flex-1 text-status-down">{logoutError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss logout error"
+            onClick={handleDismissLogoutError}
+            className="rounded-md px-2 py-1 text-xs font-medium text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

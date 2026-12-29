@@ -2,7 +2,14 @@
  * Renders map selector UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { CanvasMap } from '../types/api';
 import { MaterialIcon } from './MaterialIcon';
 
@@ -46,6 +53,8 @@ export function MapSelector({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const manageMapsRef = useRef<HTMLButtonElement | null>(null);
+  const wasOpenRef = useRef(false);
   const menuMaps = useMemo(() => {
     const defaultMap = maps.find((map) => map.is_default) ?? fallbackDefaultMap;
     return [defaultMap, ...maps.filter((map) => !map.is_default)];
@@ -55,18 +64,65 @@ export function MapSelector({
     return index >= 0 ? index : 0;
   }, [menuMaps, selectedMapId]);
 
-  const closeMenu = () => {
+  const closeMenu = useCallback((restoreFocus = false) => {
     setOpen(false);
-    triggerRef.current?.focus();
-  };
+    if (restoreFocus) {
+      triggerRef.current?.focus();
+    }
+  }, []);
 
   const selectMap = (map: CanvasMap) => {
-    closeMenu();
+    closeMenu(true);
     onSelectMap(map);
   };
 
-  const focusOption = (index: number) => {
-    optionRefs.current[index]?.focus();
+  const focusMenuItem = useCallback(
+    (index: number) => {
+      if (index === menuMaps.length) {
+        manageMapsRef.current?.focus();
+        return;
+      }
+      optionRefs.current[index]?.focus();
+    },
+    [menuMaps.length],
+  );
+
+  const handleItemKeyDown = (
+    index: number,
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    onActivate?: () => void,
+  ) => {
+    const lastIndex = menuMaps.length;
+    switch (event.key) {
+      case 'ArrowDown':
+        event.preventDefault();
+        focusMenuItem(Math.min(index + 1, lastIndex));
+        break;
+      case 'ArrowUp':
+        event.preventDefault();
+        focusMenuItem(Math.max(index - 1, 0));
+        break;
+      case 'Home':
+        event.preventDefault();
+        focusMenuItem(0);
+        break;
+      case 'End':
+        event.preventDefault();
+        focusMenuItem(lastIndex);
+        break;
+      case 'Enter':
+      case ' ':
+        if (onActivate) {
+          event.preventDefault();
+          onActivate();
+        }
+        break;
+      case 'Escape':
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenu(true);
+        break;
+    }
   };
 
   useEffect(() => {
@@ -74,31 +130,43 @@ export function MapSelector({
       return;
     }
 
+    const root = rootRef.current;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        closeMenu();
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenu(true);
       }
     };
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
-      if (!(target instanceof Node) || !rootRef.current?.contains(target)) {
-        closeMenu();
+      if (!(target instanceof Node) || !root?.contains(target)) {
+        closeMenu(false);
+      }
+    };
+    const handleFocusOut = (event: FocusEvent) => {
+      const nextTarget = event.relatedTarget;
+      if (nextTarget instanceof Node && !root?.contains(nextTarget)) {
+        closeMenu(false);
       }
     };
 
     document.addEventListener('keydown', handleKeyDown);
     document.addEventListener('pointerdown', handlePointerDown);
+    root?.addEventListener('focusout', handleFocusOut);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('pointerdown', handlePointerDown);
+      root?.removeEventListener('focusout', handleFocusOut);
     };
-  }, [open]);
+  }, [open, closeMenu]);
 
   useEffect(() => {
-    if (open) {
-      focusOption(selectedOptionIndex);
+    if (open && !wasOpenRef.current) {
+      focusMenuItem(selectedOptionIndex);
     }
-  }, [open, selectedOptionIndex]);
+    wasOpenRef.current = open;
+  }, [open, selectedOptionIndex, focusMenuItem]);
 
   const rootClassName =
     placement === 'floating'
@@ -146,35 +214,7 @@ export function MapSelector({
                   aria-selected={selected}
                   tabIndex={-1}
                   onClick={() => selectMap(map)}
-                  onKeyDown={(event) => {
-                    switch (event.key) {
-                      case 'ArrowDown':
-                        event.preventDefault();
-                        focusOption(Math.min(index + 1, menuMaps.length - 1));
-                        break;
-                      case 'ArrowUp':
-                        event.preventDefault();
-                        focusOption(Math.max(index - 1, 0));
-                        break;
-                      case 'Home':
-                        event.preventDefault();
-                        focusOption(0);
-                        break;
-                      case 'End':
-                        event.preventDefault();
-                        focusOption(menuMaps.length - 1);
-                        break;
-                      case 'Enter':
-                      case ' ':
-                        event.preventDefault();
-                        selectMap(map);
-                        break;
-                      case 'Escape':
-                        event.preventDefault();
-                        closeMenu();
-                        break;
-                    }
-                  }}
+                  onKeyDown={(event) => handleItemKeyDown(index, event, () => selectMap(map))}
                   className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm transition-colors duration-150 hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                     selected ? 'text-primary' : 'text-on-bg'
                   }`}
@@ -189,11 +229,14 @@ export function MapSelector({
           </div>
           <div className="my-1 h-px bg-outline-subtle" />
           <button
+            ref={manageMapsRef}
             type="button"
+            tabIndex={-1}
             onClick={() => {
-              closeMenu();
+              closeMenu(false);
               onManageMaps();
             }}
+            onKeyDown={(event) => handleItemKeyDown(menuMaps.length, event)}
             className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-on-bg-secondary transition-colors duration-150 hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
             <MaterialIcon name="settings" className="text-[18px]" />
