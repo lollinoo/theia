@@ -27,7 +27,7 @@ export function DuplicateMapDialog({
   onDuplicate,
   onClose,
 }: DuplicateMapDialogProps) {
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => (open && sourceMap ? `${sourceMap.name} Copy` : ''));
   const trimmedName = name.trim();
 
   useEffect(() => {

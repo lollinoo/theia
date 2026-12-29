@@ -2,7 +2,15 @@
  * Renders navigation pill UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { ActiveView } from '../App';
 import { adaptAreaColor, useTheme } from '../contexts/ThemeContext';
 import type { Area, CanvasMap } from '../types/api';
@@ -26,7 +34,7 @@ interface NavigationPillProps {
   onLogout: () => void;
 }
 
-function NavigationPill({
+export const NavigationPill = memo(function NavigationPill({
   activeView,
   selectedAreaId,
   selectedMapId,
@@ -51,8 +59,15 @@ function NavigationPill({
   });
   const [areaOverflowOpen, setAreaOverflowOpen] = useState(false);
   const areaOverflowRef = useRef<HTMLDivElement | null>(null);
+  const areaOverflowTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const areaOverflowOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const wasAreaOverflowVisibleRef = useRef(false);
+  const prevSelectedMapIdRef = useRef(selectedMapId);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const userMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const userMenuListRef = useRef<HTMLDivElement | null>(null);
+  const wasUserMenuOpenRef = useRef(false);
   const { resolvedTheme, setTheme } = useTheme();
 
   const toggleTheme = () => {
@@ -74,6 +89,33 @@ function NavigationPill({
       overflowAreas: areas.slice(maxInlineAreas),
     }),
     [areas],
+  );
+  const isAreaOverflowVisible = areaOverflowOpen && overflowAreas.length > 0;
+
+  const closeAreaOverflow = useCallback((restoreFocus = false) => {
+    setAreaOverflowOpen(false);
+    if (restoreFocus) {
+      areaOverflowTriggerRef.current?.focus();
+    }
+  }, []);
+
+  const focusAreaOverflowOption = useCallback((index: number) => {
+    areaOverflowOptionRefs.current[index]?.focus();
+  }, []);
+
+  const closeUserMenu = useCallback((restoreFocus = false) => {
+    setUserMenuOpen(false);
+    if (restoreFocus) {
+      userMenuTriggerRef.current?.focus();
+    }
+  }, []);
+
+  const getUserMenuItems = useCallback(
+    () =>
+      Array.from(
+        userMenuListRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+      ),
+    [],
   );
 
   const updateAreaScrollState = useCallback(() => {
@@ -106,7 +148,6 @@ function NavigationPill({
   }, []);
 
   useEffect(() => {
-    updateAreaScrollState();
     const scroller = areaScrollerRef.current;
     if (!scroller) return;
 
@@ -127,7 +168,26 @@ function NavigationPill({
         areaScrollUpdateTimerRef.current = null;
       }
     };
-  }, [areas.length, updateAreaScrollState]);
+  }, [updateAreaScrollState]);
+
+  useEffect(() => {
+    void inlineAreas;
+    void overflowAreas.length;
+    updateAreaScrollState();
+  }, [inlineAreas, overflowAreas.length, updateAreaScrollState]);
+
+  useEffect(() => {
+    if (overflowAreas.length === 0) {
+      setAreaOverflowOpen(false);
+    }
+  }, [overflowAreas.length]);
+
+  useEffect(() => {
+    if (prevSelectedMapIdRef.current !== selectedMapId) {
+      prevSelectedMapIdRef.current = selectedMapId;
+      setAreaOverflowOpen(false);
+    }
+  }, [selectedMapId]);
 
   const scrollAreaSelector = useCallback(
     (direction: -1 | 1) => {
@@ -149,70 +209,147 @@ function NavigationPill({
   );
 
   useEffect(() => {
-    if (!areaOverflowOpen) return;
+    if (!isAreaOverflowVisible) return;
 
+    const container = areaOverflowRef.current;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
-      if (!(target instanceof Node) || !areaOverflowRef.current?.contains(target)) {
-        setAreaOverflowOpen(false);
+      if (!(target instanceof Node) || !container?.contains(target)) {
+        closeAreaOverflow(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setAreaOverflowOpen(false);
+        event.preventDefault();
+        event.stopPropagation();
+        closeAreaOverflow(true);
+      }
+    };
+    const handleFocusOut = (event: FocusEvent) => {
+      const nextTarget = event.relatedTarget;
+      if (nextTarget instanceof Node && !container?.contains(nextTarget)) {
+        closeAreaOverflow(false);
       }
     };
 
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
+    container?.addEventListener('focusout', handleFocusOut);
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
+      container?.removeEventListener('focusout', handleFocusOut);
     };
-  }, [areaOverflowOpen]);
+  }, [isAreaOverflowVisible, closeAreaOverflow]);
+
+  useEffect(() => {
+    if (isAreaOverflowVisible && !wasAreaOverflowVisibleRef.current) {
+      const activeIndex = overflowAreas.findIndex(
+        (area) => isTopologyContextView && selectedAreaId === area.id,
+      );
+      focusAreaOverflowOption(activeIndex >= 0 ? activeIndex : 0);
+    }
+    wasAreaOverflowVisibleRef.current = isAreaOverflowVisible;
+  }, [
+    isAreaOverflowVisible,
+    isTopologyContextView,
+    overflowAreas,
+    selectedAreaId,
+    focusAreaOverflowOption,
+  ]);
 
   useEffect(() => {
     if (!userMenuOpen) return;
 
+    const container = userMenuRef.current;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
-      if (!(target instanceof Node) || !userMenuRef.current?.contains(target)) {
-        setUserMenuOpen(false);
+      if (!(target instanceof Node) || !container?.contains(target)) {
+        closeUserMenu(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setUserMenuOpen(false);
+        event.preventDefault();
+        event.stopPropagation();
+        closeUserMenu(true);
+      }
+    };
+    const handleFocusOut = (event: FocusEvent) => {
+      const nextTarget = event.relatedTarget;
+      if (nextTarget instanceof Node && !container?.contains(nextTarget)) {
+        closeUserMenu(false);
       }
     };
 
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
+    container?.addEventListener('focusout', handleFocusOut);
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
+      container?.removeEventListener('focusout', handleFocusOut);
     };
-  }, [userMenuOpen]);
+  }, [userMenuOpen, closeUserMenu]);
+
+  useEffect(() => {
+    if (userMenuOpen && !wasUserMenuOpenRef.current) {
+      getUserMenuItems()[0]?.focus();
+    }
+    wasUserMenuOpenRef.current = userMenuOpen;
+  }, [userMenuOpen, getUserMenuItems]);
+
+  const handleUserMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = getUserMenuItems();
+    if (items.length === 0) return;
+
+    const activeElement = document.activeElement;
+    const currentIndex =
+      activeElement instanceof HTMLButtonElement ? items.indexOf(activeElement) : -1;
+    switch (event.key) {
+      case 'ArrowDown':
+        event.preventDefault();
+        items[currentIndex < 0 ? 0 : Math.min(currentIndex + 1, items.length - 1)]?.focus();
+        break;
+      case 'ArrowUp':
+        event.preventDefault();
+        items[currentIndex < 0 ? items.length - 1 : Math.max(currentIndex - 1, 0)]?.focus();
+        break;
+      case 'Home':
+        event.preventDefault();
+        items[0]?.focus();
+        break;
+      case 'End':
+        event.preventDefault();
+        items[items.length - 1]?.focus();
+        break;
+      case 'Escape':
+        event.preventDefault();
+        event.stopPropagation();
+        closeUserMenu(true);
+        break;
+    }
+  };
 
   const handleThemeMenuClick = () => {
     toggleTheme();
-    setUserMenuOpen(false);
+    closeUserMenu(false);
   };
 
   const handleAdminAreaMenuClick = () => {
     if (!canViewAdmin) return;
-    setUserMenuOpen(false);
+    closeUserMenu(false);
     onViewChange('admin');
   };
 
   const handleSettingsMenuClick = () => {
     if (!canViewSettings) return;
-    setUserMenuOpen(false);
+    closeUserMenu(false);
     onViewChange('settings');
   };
 
   const handleLogoutMenuClick = () => {
-    setUserMenuOpen(false);
+    closeUserMenu(false);
     onLogout();
   };
 
@@ -330,18 +467,28 @@ function NavigationPill({
             })}
             {overflowAreas.length > 0 && (
               <button
+                ref={areaOverflowTriggerRef}
                 type="button"
                 aria-label={`More ${overflowAreas.length} ${
                   overflowAreas.length === 1 ? 'area' : 'areas'
                 }`}
                 aria-haspopup="listbox"
-                aria-expanded={areaOverflowOpen}
+                aria-expanded={isAreaOverflowVisible}
                 onClick={() => setAreaOverflowOpen((current) => !current)}
+                onKeyDown={(event) => {
+                  if (
+                    !isAreaOverflowVisible &&
+                    (event.key === 'ArrowDown' || event.key === 'ArrowUp')
+                  ) {
+                    event.preventDefault();
+                    setAreaOverflowOpen(true);
+                  }
+                }}
                 className="flex items-center gap-1 rounded-full border border-outline-subtle bg-surface-container-high px-3 py-2 text-sm font-medium whitespace-nowrap text-on-bg-secondary shadow-pill transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
               >
                 More {overflowAreas.length}
                 <MaterialIcon
-                  name={areaOverflowOpen ? 'expand_less' : 'expand_more'}
+                  name={isAreaOverflowVisible ? 'expand_less' : 'expand_more'}
                   className="text-[18px]"
                 />
               </button>
@@ -361,20 +508,55 @@ function NavigationPill({
               />
             </button>
           )}
-          {areaOverflowOpen && (
+          {isAreaOverflowVisible && (
             <div className="topology-glass topology-floating-shadow absolute right-0 top-full mt-2 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-[16px] p-1.5">
               <div role="listbox" aria-label="More map areas" tabIndex={-1}>
-                {overflowAreas.map((area) => {
+                {overflowAreas.map((area, index) => {
                   const isActive = isTopologyContextView && selectedAreaId === area.id;
                   return (
                     <button
                       key={area.id}
+                      ref={(element) => {
+                        areaOverflowOptionRefs.current[index] = element;
+                      }}
                       type="button"
                       role="option"
                       aria-selected={isActive}
+                      tabIndex={-1}
                       onClick={() => {
-                        setAreaOverflowOpen(false);
+                        closeAreaOverflow(true);
                         onAreaSelect(area.id);
+                      }}
+                      onKeyDown={(event) => {
+                        switch (event.key) {
+                          case 'ArrowDown':
+                            event.preventDefault();
+                            focusAreaOverflowOption(Math.min(index + 1, overflowAreas.length - 1));
+                            break;
+                          case 'ArrowUp':
+                            event.preventDefault();
+                            focusAreaOverflowOption(Math.max(index - 1, 0));
+                            break;
+                          case 'Home':
+                            event.preventDefault();
+                            focusAreaOverflowOption(0);
+                            break;
+                          case 'End':
+                            event.preventDefault();
+                            focusAreaOverflowOption(overflowAreas.length - 1);
+                            break;
+                          case 'Enter':
+                          case ' ':
+                            event.preventDefault();
+                            closeAreaOverflow(true);
+                            onAreaSelect(area.id);
+                            break;
+                          case 'Escape':
+                            event.preventDefault();
+                            event.stopPropagation();
+                            closeAreaOverflow(true);
+                            break;
+                        }
                       }}
                       className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                         isActive ? 'font-semibold text-primary' : 'text-on-bg'
@@ -418,12 +600,19 @@ function NavigationPill({
 
       <div ref={userMenuRef} className="relative">
         <button
+          ref={userMenuTriggerRef}
           type="button"
           aria-haspopup="menu"
           aria-expanded={userMenuOpen}
           aria-label={`User menu for ${normalizedUserLabel}`}
           title="User menu"
           onClick={() => setUserMenuOpen((current) => !current)}
+          onKeyDown={(event) => {
+            if (!userMenuOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+              event.preventDefault();
+              setUserMenuOpen(true);
+            }
+          }}
           className={`flex h-10 max-w-[11rem] items-center gap-2 rounded-full border px-2 transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:px-3 ${
             isAdmin || isSettings
               ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg shadow-pill'
@@ -446,11 +635,18 @@ function NavigationPill({
         </button>
         {userMenuOpen && (
           <div className="topology-glass topology-floating-shadow absolute right-0 top-full mt-2 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-[16px] p-1.5">
-            <div role="menu" aria-label="User actions">
+            <div
+              ref={userMenuListRef}
+              role="menu"
+              aria-label="User actions"
+              tabIndex={-1}
+              onKeyDown={handleUserMenuKeyDown}
+            >
               {canViewAdmin && (
                 <button
                   type="button"
                   role="menuitem"
+                  tabIndex={-1}
                   onClick={handleAdminAreaMenuClick}
                   className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-on-bg transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                 >
@@ -462,6 +658,7 @@ function NavigationPill({
                 <button
                   type="button"
                   role="menuitem"
+                  tabIndex={-1}
                   onClick={handleSettingsMenuClick}
                   className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-on-bg transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                 >
@@ -472,6 +669,7 @@ function NavigationPill({
               <button
                 type="button"
                 role="menuitem"
+                tabIndex={-1}
                 onClick={handleThemeMenuClick}
                 className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-on-bg transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
               >
@@ -486,6 +684,7 @@ function NavigationPill({
               <button
                 type="button"
                 role="menuitem"
+                tabIndex={-1}
                 onClick={handleLogoutMenuClick}
                 className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-critical transition-colors hover:bg-critical/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
               >
@@ -498,6 +697,6 @@ function NavigationPill({
       </div>
     </div>
   );
-}
+});
 
 export default NavigationPill;

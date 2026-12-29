@@ -1,7 +1,7 @@
 /**
  * Exercises context menu component behavior so refactors preserve the documented contract.
  */
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ContextMenuItem } from './ContextMenu';
 import { ContextMenu } from './ContextMenu';
@@ -67,5 +67,75 @@ describe('ContextMenu', () => {
     const button = container.querySelector('button');
     expect(button?.className).toContain('cursor-not-allowed');
     expect(button?.className).toContain('opacity-40');
+  });
+
+  it('measures synchronously via useLayoutEffect without re-measuring when fresh equal position objects are passed', () => {
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 120,
+      top: 0,
+      left: 0,
+      right: 200,
+      bottom: 120,
+      toJSON: () => ({}),
+    });
+
+    try {
+      const items: ContextMenuItem[] = [{ label: 'Edit', onClick: vi.fn() }];
+      const { container, rerender } = render(
+        <ContextMenu items={items} position={{ x: 100, y: 100 }} onClose={vi.fn()} />,
+      );
+
+      const menuDiv = container.firstChild as HTMLElement;
+      expect(menuDiv.className).toContain('opacity-100');
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+
+      // Re-rendering with a new { x, y } object holding the same coordinates must NOT reflow.
+      rerender(<ContextMenu items={items} position={{ x: 100, y: 100 }} onClose={vi.fn()} />);
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+
+      // Changing x/y triggers a fresh measurement.
+      rerender(<ContextMenu items={items} position={{ x: 140, y: 100 }} onClose={vi.fn()} />);
+      expect(rectSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it('keeps window listeners stable across onClose re-renders while invoking the latest callback', () => {
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    const onClose1 = vi.fn();
+    const onClose2 = vi.fn();
+    const items: ContextMenuItem[] = [{ label: 'Edit', onClick: vi.fn() }];
+
+    try {
+      const { rerender } = render(
+        <ContextMenu items={items} position={defaultPosition} onClose={onClose1} />,
+      );
+
+      const keydownAddsBefore = addSpy.mock.calls.filter(([type]) => type === 'keydown').length;
+      const mousedownAddsBefore = addSpy.mock.calls.filter(([type]) => type === 'mousedown').length;
+
+      rerender(<ContextMenu items={items} position={defaultPosition} onClose={onClose2} />);
+
+      expect(addSpy.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(
+        keydownAddsBefore,
+      );
+      expect(addSpy.mock.calls.filter(([type]) => type === 'mousedown')).toHaveLength(
+        mousedownAddsBefore,
+      );
+      expect(removeSpy.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(0);
+      expect(removeSpy.mock.calls.filter(([type]) => type === 'mousedown')).toHaveLength(0);
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(onClose1).not.toHaveBeenCalled();
+      expect(onClose2).toHaveBeenCalledTimes(1);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
   });
 });

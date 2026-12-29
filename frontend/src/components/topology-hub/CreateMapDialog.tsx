@@ -22,7 +22,7 @@ export interface CreateMapDialogProps {
 
 /** Renders the CreateMapDialog component within the topology hub. */
 export function CreateMapDialog({ open, sourceArea, onCreate, onClose }: CreateMapDialogProps) {
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => (open && sourceArea ? `${sourceArea.name} Map` : ''));
   const trimmedName = name.trim();
 
   useEffect(() => {

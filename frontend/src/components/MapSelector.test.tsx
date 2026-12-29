@@ -1,7 +1,7 @@
 /**
  * Exercises map selector component behavior so refactors preserve the documented contract.
  */
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { CanvasMap } from '../types/api';
 import { MapSelector } from './MapSelector';
@@ -118,7 +118,7 @@ describe('MapSelector', () => {
     expect(selectedOption).toHaveFocus();
   });
 
-  it('moves focus across map options with ArrowDown, ArrowUp, Home, and End', () => {
+  it('moves focus across map options and Manage maps with ArrowDown, ArrowUp, Home, and End', () => {
     render(
       <MapSelector
         maps={maps}
@@ -134,10 +134,17 @@ describe('MapSelector', () => {
     const defaultOption = screen.getByRole('option', { name: /Default/ });
     const backboneOption = screen.getByRole('option', { name: /Backbone/ });
     const edgeOption = screen.getByRole('option', { name: /Edge/ });
+    const manageMapsButton = screen.getByRole('button', { name: /Manage maps/ });
 
     expect(backboneOption).toHaveFocus();
 
     fireEvent.keyDown(backboneOption, { key: 'ArrowDown' });
+    expect(edgeOption).toHaveFocus();
+
+    fireEvent.keyDown(edgeOption, { key: 'ArrowDown' });
+    expect(manageMapsButton).toHaveFocus();
+
+    fireEvent.keyDown(manageMapsButton, { key: 'ArrowUp' });
     expect(edgeOption).toHaveFocus();
 
     fireEvent.keyDown(edgeOption, { key: 'ArrowUp' });
@@ -147,7 +154,10 @@ describe('MapSelector', () => {
     expect(defaultOption).toHaveFocus();
 
     fireEvent.keyDown(defaultOption, { key: 'End' });
-    expect(edgeOption).toHaveFocus();
+    expect(manageMapsButton).toHaveFocus();
+
+    fireEvent.keyDown(manageMapsButton, { key: 'Home' });
+    expect(defaultOption).toHaveFocus();
   });
 
   it.each([
@@ -178,7 +188,7 @@ describe('MapSelector', () => {
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
   });
 
-  it('closes the map menu with Escape', () => {
+  it('closes the map menu with Escape and restores focus to trigger', () => {
     render(
       <MapSelector
         maps={maps}
@@ -189,12 +199,95 @@ describe('MapSelector', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /select topology map/i }));
+    const trigger = screen.getByRole('button', { name: /select topology map/i });
+    fireEvent.click(trigger);
     expect(screen.getByRole('listbox')).toBeInTheDocument();
 
     fireEvent.keyDown(document, { key: 'Escape' });
 
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('closes without hijacking focus on outside pointerdown, focusout, or Manage maps click', () => {
+    const onManageMaps = vi.fn();
+    render(
+      <div>
+        <MapSelector
+          maps={maps}
+          selectedMapId="map-backbone"
+          selectedMapName="Backbone"
+          onSelectMap={vi.fn()}
+          onManageMaps={onManageMaps}
+        />
+        <input aria-label="External input" />
+      </div>,
+    );
+
+    const trigger = screen.getByRole('button', { name: /select topology map/i });
+    const externalInput = screen.getByLabelText('External input');
+
+    // Outside pointerdown must close without hijacking focus back to trigger.
+    fireEvent.click(trigger);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    fireEvent.pointerDown(externalInput);
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(trigger).not.toHaveFocus();
+    act(() => {
+      externalInput.focus();
+    });
+    expect(externalInput).toHaveFocus();
+
+    // Focusout leaving rootRef (e.g. Tab away) closes without stealing focus.
+    fireEvent.click(trigger);
+    const backboneOption = screen.getByRole('option', { name: /Backbone/ });
+    expect(backboneOption).toHaveFocus();
+    fireEvent.focusOut(backboneOption, { relatedTarget: externalInput });
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(trigger).not.toHaveFocus();
+
+    // Clicking Manage maps closes without restoring focus to the trigger.
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: /Manage maps/ }));
+    expect(onManageMaps).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(trigger).not.toHaveFocus();
+  });
+
+  it('does not reset focus when maps update while the menu is already open', () => {
+    const { rerender } = render(
+      <MapSelector
+        maps={maps}
+        selectedMapId="map-backbone"
+        selectedMapName="Backbone"
+        onSelectMap={vi.fn()}
+        onManageMaps={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /select topology map/i }));
+    const backboneOption = screen.getByRole('option', { name: /Backbone/ });
+    const edgeOption = screen.getByRole('option', { name: /Edge/ });
+    fireEvent.keyDown(backboneOption, { key: 'ArrowDown' });
+    expect(edgeOption).toHaveFocus();
+
+    // Reorder/update maps while open: focus must stay on Edge instead of jumping back to Backbone.
+    rerender(
+      <MapSelector
+        maps={[
+          maps[0],
+          mockMap({ id: 'map-new', name: 'New Map', is_default: false }),
+          maps[1],
+          maps[2],
+        ]}
+        selectedMapId="map-backbone"
+        selectedMapName="Backbone"
+        onSelectMap={vi.fn()}
+        onManageMaps={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('option', { name: /Edge/ })).toHaveFocus();
   });
 
   it('uses a fallback default map and closes before managing maps', () => {

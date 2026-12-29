@@ -2,7 +2,7 @@
  * Renders context menu UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 
 /** Describes the context menu item contract used by the UI component boundary. */
@@ -25,15 +25,21 @@ interface ContextMenuProps {
 /** Renders the ContextMenu component within the UI component boundary. */
 export function ContextMenu({ items, position, onClose }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
   const [adjustedPosition, setAdjustedPosition] = useState<{ x: number; y: number } | null>(null);
+  const { x: posX, y: posY } = position;
+
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     const handleClickOutside = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
+        onCloseRef.current();
       }
     };
 
@@ -44,26 +50,32 @@ export function ContextMenu({ items, position, onClose }: ContextMenuProps) {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [onClose]);
+  }, []);
 
-  useEffect(() => {
-    if (menuRef.current) {
-      const rect = menuRef.current.getBoundingClientRect();
-      let x = position.x;
-      let y = position.y;
+  useLayoutEffect(() => {
+    if (!menuRef.current) return;
+    const rect = menuRef.current.getBoundingClientRect();
+    let x = posX;
+    let y = posY;
 
-      const padding = 8;
+    const padding = 8;
 
-      if (x + rect.width > window.innerWidth) {
-        x = window.innerWidth - rect.width - padding;
-      }
-      if (y + rect.height > window.innerHeight) {
-        y = window.innerHeight - rect.height - padding;
-      }
-
-      setAdjustedPosition({ x: Math.max(padding, x), y: Math.max(padding, y) });
+    if (x + rect.width > window.innerWidth) {
+      x = window.innerWidth - rect.width - padding;
     }
-  }, [position]);
+    if (y + rect.height > window.innerHeight) {
+      y = window.innerHeight - rect.height - padding;
+    }
+
+    const clampedX = Math.max(padding, x);
+    const clampedY = Math.max(padding, y);
+    setAdjustedPosition((current) => {
+      if (current && current.x === clampedX && current.y === clampedY) {
+        return current;
+      }
+      return { x: clampedX, y: clampedY };
+    });
+  }, [posX, posY]);
 
   const isMeasuring = adjustedPosition === null;
   const renderPos = adjustedPosition || position;

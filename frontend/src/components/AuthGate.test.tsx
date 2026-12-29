@@ -11,7 +11,7 @@ import {
   logoutUser,
   resetPasswordWithToken,
 } from '../api/client';
-import { AuthProvider } from '../contexts/AuthContext';
+import { AuthProvider, useAuth } from '../contexts/AuthContext';
 import { AuthGate } from './AuthGate';
 
 vi.mock('../api/client', () => ({
@@ -343,5 +343,123 @@ describe('AuthGate', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Reset password' })).not.toBeDisabled();
+  });
+
+  it('clears login identifier and alerts after logging in and later logging out', async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ authenticated: false });
+    vi.mocked(resetPasswordWithToken).mockResolvedValue(undefined);
+    vi.mocked(loginUser).mockResolvedValue({
+      authenticated: true,
+      user: authUser({ username: 'alice' }),
+    });
+    vi.mocked(logoutUser).mockResolvedValue({ authenticated: false });
+
+    function SecuredContent() {
+      const { logout } = useAuth();
+      return (
+        <div>
+          <span>secured app</span>
+          <button
+            type="button"
+            onClick={() => {
+              void logout();
+            }}
+          >
+            Sign out
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <AuthProvider>
+        <AuthGate>
+          <SecuredContent />
+        </AuthGate>
+      </AuthProvider>,
+    );
+
+    // Trigger a success banner via password reset first, then log in as Alice.
+    fireEvent.click(await screen.findByRole('button', { name: 'Use reset token' }));
+    fireEvent.change(screen.getByLabelText('One-time reset token'), {
+      target: { value: 'reset-token-1' },
+    });
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'NewPass123!' },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: 'NewPass123!' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Reset password' }));
+    expect(
+      await screen.findByText('Password reset complete. Sign in with your new password.'),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Username or email'), {
+      target: { value: 'alice@example.test' },
+    });
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'NewPass123!' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('secured app')).toBeInTheDocument();
+
+    // Logging out remounts a clean AuthForms instance with empty fields and no stale alerts.
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    expect(await screen.findByLabelText('Username or email')).toHaveValue('');
+    expect(screen.getByLabelText('Password')).toHaveValue('');
+    expect(
+      screen.queryByText('Password reset complete. Sign in with your new password.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('validates the exact submitted password string and rejects space-padded overlong passwords', async () => {
+    await renderForcedPasswordChange();
+
+    const padded25CharPassword = 'Aa1!56789012345678901234 ';
+    expect(padded25CharPassword.length).toBe(25);
+
+    fireEvent.change(screen.getByLabelText('Current password'), {
+      target: { value: 'old-password' },
+    });
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: padded25CharPassword },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm new password'), {
+      target: { value: padded25CharPassword },
+    });
+
+    expect(screen.getByRole('button', { name: 'Change password' })).toBeDisabled();
+    expect(screen.getByText('10 to 24 characters').closest('li')).toHaveTextContent('Not met');
+    expect(screen.getByText('No leading or trailing spaces').closest('li')).toHaveTextContent(
+      'Not met',
+    );
+  });
+
+  it('prevents duplicate login requests while a sign-in request is already in flight', async () => {
+    let resolveLogin!: (value: Awaited<ReturnType<typeof loginUser>>) => void;
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ authenticated: false });
+    vi.mocked(loginUser).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLogin = resolve;
+        }),
+    );
+
+    renderGate();
+
+    const identifierInput = await screen.findByLabelText('Username or email');
+    const form = identifierInput.closest('form')!;
+    fireEvent.change(identifierInput, { target: { value: 'administrator' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'theia' } });
+
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+
+    expect(loginUser).toHaveBeenCalledTimes(1);
+
+    resolveLogin({ authenticated: true, user: authUser() });
+    expect(await screen.findByText('secured app')).toBeInTheDocument();
   });
 });

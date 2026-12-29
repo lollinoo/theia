@@ -106,4 +106,8 @@ describe('Watermark', () => {
     expect(wrapper.className).not.toContain('sm:bottom-[184px]');
     expect(wrapper.className).toContain('right-4');
   });
+
+  it('is wrapped in React.memo to skip redundant parent re-renders', () => {
+    expect((Watermark as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for('react.memo'));
+  });
 });

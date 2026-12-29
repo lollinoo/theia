@@ -11,6 +11,7 @@ import {
   useMemo,
   useState,
 } from 'react';
+import { safeGetStorageItem, safeSetStorageItem } from '../utils/storage';
 
 type ThemePreference = 'dark' | 'light' | 'system';
 /** Describes the resolved theme contract used by the shared React context. */
@@ -33,13 +34,16 @@ export function requireThemeContext<T>(ctx: T | null): T {
 }
 
 function getSystemTheme(): ResolvedTheme {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return 'dark';
+  }
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
 /** Renders the ThemeProvider component within the shared React context. */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemePreference>(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const stored = safeGetStorageItem(STORAGE_KEY);
     if (stored === 'dark' || stored === 'light' || stored === 'system') return stored;
     return 'system';
   });
@@ -56,11 +60,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [resolvedTheme]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, theme);
-  }, [theme]);
-
-  useEffect(() => {
     if (theme !== 'system') return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mql = window.matchMedia('(prefers-color-scheme: dark)');
     setSystemTheme(getSystemTheme());
     const handler = (event: MediaQueryListEvent) => {
@@ -72,6 +73,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setTheme = useCallback((newTheme: ThemePreference) => {
     setThemeState(newTheme);
+    safeSetStorageItem(STORAGE_KEY, newTheme);
   }, []);
 
   const contextValue = useMemo(

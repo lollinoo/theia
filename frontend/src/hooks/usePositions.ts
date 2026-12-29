@@ -9,6 +9,7 @@ import {
   updateCanvasDiagnosticsState,
 } from '../components/canvas/canvasDiagnostics';
 import { type DevicePosition, parsePositionsResponse } from '../types/api';
+import { registerBeforeLogoutHandler } from '../utils/sessionReset';
 
 const KEEPALIVE_MAX_BODY_BYTES = 60 * 1024;
 
@@ -677,6 +678,7 @@ export function usePositions(mapId: string | null, options?: UsePositionsOptions
   useEffect(() => {
     const flusher = () => flushPendingPositions();
     activePositionFlushers.add(flusher);
+    const unregisterBeforeLogout = registerBeforeLogoutHandler(flusher);
 
     const handlePageHide = () => {
       void flushPendingPositions({ keepalive: true });
@@ -696,6 +698,7 @@ export function usePositions(mapId: string | null, options?: UsePositionsOptions
     }
 
     return () => {
+      unregisterBeforeLogout();
       activePositionFlushers.delete(flusher);
       if (typeof window !== 'undefined') {
         window.removeEventListener('pagehide', handlePageHide);

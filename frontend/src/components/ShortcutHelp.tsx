@@ -2,7 +2,7 @@
  * Renders shortcut help UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 
 interface ShortcutHelpProps {
@@ -13,6 +13,11 @@ interface ShortcutHelpProps {
 /** Renders the ShortcutHelp component within the UI component boundary. */
 export function ShortcutHelp({ open, onClose }: ShortcutHelpProps) {
   const [isMac, setIsMac] = useState(false);
+  const onCloseRef = useRef(onClose);
+
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     setIsMac(navigator.platform.toUpperCase().indexOf('MAC') >= 0);
@@ -22,11 +27,11 @@ export function ShortcutHelp({ open, onClose }: ShortcutHelpProps) {
     if (!open) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

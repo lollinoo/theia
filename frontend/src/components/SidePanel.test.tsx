@@ -72,4 +72,38 @@ describe('SidePanel', () => {
 
     addEventListenerSpy.mockRestore();
   });
+
+  it('does not churn window keydown listeners when onClose identity changes while open', () => {
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    const onClose1 = vi.fn();
+    const onClose2 = vi.fn();
+
+    try {
+      const { rerender } = render(
+        <SidePanel open={true} onClose={onClose1} title="Open Panel" testId="side-panel">
+          Panel content
+        </SidePanel>,
+      );
+
+      const keydownAdds = addSpy.mock.calls.filter(([type]) => type === 'keydown').length;
+      expect(keydownAdds).toBe(1);
+
+      rerender(
+        <SidePanel open={true} onClose={onClose2} title="Open Panel" testId="side-panel">
+          Panel content
+        </SidePanel>,
+      );
+
+      expect(addSpy.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(1);
+      expect(removeSpy.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(0);
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(onClose1).not.toHaveBeenCalled();
+      expect(onClose2).toHaveBeenCalledTimes(1);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
 });
