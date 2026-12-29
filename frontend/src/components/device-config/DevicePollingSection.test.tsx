@@ -475,4 +475,96 @@ describe('DevicePollingSection', () => {
       vi.useRealTimers();
     }
   });
+
+  it('locks rapid continuous polling toggle clicks while a save is in flight', async () => {
+    const { updateDevice } = await import('../../api/client');
+    let resolveToggle: (updated: Device) => void = () => {};
+    (updateDevice as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () =>
+        new Promise<Device>((resolve) => {
+          resolveToggle = resolve;
+        }),
+    );
+
+    render(<DevicePollingSection device={mockDevice()} onDeviceUpdated={vi.fn()} />);
+
+    const toggle = screen.getByRole('switch', { name: 'Continuous Polling' });
+    fireEvent.click(toggle);
+    expect(toggle).toBeDisabled();
+    fireEvent.click(toggle);
+
+    expect(updateDevice).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveToggle(mockDevice({ polling_enabled: false }));
+    });
+
+    expect(toggle).not.toBeDisabled();
+  });
+
+  it('clears saved indicator timer on unmount after a successful polling save', async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+    try {
+      const { updateDevice } = await import('../../api/client');
+      (updateDevice as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+        mockDevice({ poll_interval_override: 30 }),
+      );
+
+      const { unmount } = render(
+        <DevicePollingSection device={mockDevice()} onDeviceUpdated={vi.fn()} />,
+      );
+
+      fireEvent.change(screen.getByDisplayValue('Use device default'), { target: { value: '30' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores in-flight polling save resolution after unmount without scheduling timers', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    try {
+      const { updateDevice } = await import('../../api/client');
+      const onDeviceUpdated = vi.fn();
+      let resolveSave: (updated: Device) => void = () => {};
+      (updateDevice as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        () =>
+          new Promise<Device>((resolve) => {
+            resolveSave = resolve;
+          }),
+      );
+
+      const { unmount } = render(
+        <DevicePollingSection device={mockDevice()} onDeviceUpdated={onDeviceUpdated} />,
+      );
+
+      fireEvent.change(screen.getByDisplayValue('Use device default'), { target: { value: '30' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+
+      unmount();
+      setTimeoutSpy.mockClear();
+
+      await act(async () => {
+        resolveSave(mockDevice({ poll_interval_override: 30 }));
+      });
+
+      expect(onDeviceUpdated).not.toHaveBeenCalled();
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+    } finally {
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

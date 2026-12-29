@@ -32,7 +32,7 @@ describe('DeviceSnmpTestButton', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Test SNMP Connectivity' }));
 
     await waitFor(() => {
-      expect(mockTestSNMPConnection).toHaveBeenCalledWith('dev-1');
+      expect(mockTestSNMPConnection).toHaveBeenCalledWith('dev-1', expect.any(AbortSignal));
     });
     expect(await screen.findByText('SNMP OK')).toBeInTheDocument();
     expect(screen.getByText('sysName: core-router')).toBeInTheDocument();
@@ -176,5 +176,28 @@ describe('DeviceSnmpTestButton', () => {
       });
       container.remove();
     }
+  });
+
+  it('aborts the in-flight AbortSignal on device switch and on unmount', () => {
+    let capturedSignal: AbortSignal | undefined;
+    mockTestSNMPConnection.mockImplementation((_deviceId, signal) => {
+      capturedSignal = signal;
+      return new Promise(() => {});
+    });
+
+    const view = render(<DeviceSnmpTestButton deviceId="dev-1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Test SNMP Connectivity' }));
+    const firstSignal = capturedSignal;
+    expect(firstSignal?.aborted).toBe(false);
+
+    view.rerender(<DeviceSnmpTestButton deviceId="dev-2" />);
+    expect(firstSignal?.aborted).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test SNMP Connectivity' }));
+    const secondSignal = capturedSignal;
+    expect(secondSignal?.aborted).toBe(false);
+
+    view.unmount();
+    expect(secondSignal?.aborted).toBe(true);
   });
 });

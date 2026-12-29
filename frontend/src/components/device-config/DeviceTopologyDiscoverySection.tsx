@@ -2,7 +2,7 @@
  * Renders device topology discovery section controls within the device configuration workflow.
  * Keeps this section focused on one editable device responsibility.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { fetchSettings, runTopologyDiscovery } from '../../api/client';
 import { ServerError, ValidationError } from '../../api/errors';
 import type { Device, MetricsSource, TopologyDiscoveryMode } from '../../types/api';
@@ -43,20 +43,33 @@ export function DeviceTopologyDiscoverySection({
   const [topologyDiscoveryMessage, setTopologyDiscoveryMessage] = useState<string | null>(null);
   const [topologyDiscoveryError, setTopologyDiscoveryError] = useState<string | null>(null);
   const [topologyDiscoveryRunning, setTopologyDiscoveryRunning] = useState(false);
+
+  const mountedRef = useRef(true);
   const discoveryGenerationRef = useRef(0);
-  const discoveryContextKeyRef = useRef('');
   const discoveryContextKey = `${device.id}\u0000${resetKey ?? ''}\u0000${isVirtual ? '1' : '0'}\u0000${
     readOnly ? '1' : '0'
   }`;
+  const discoveryContextKeyRef = useRef(discoveryContextKey);
 
-  if (discoveryContextKeyRef.current !== discoveryContextKey) {
-    discoveryContextKeyRef.current = discoveryContextKey;
-    discoveryGenerationRef.current += 1;
-  }
+  useLayoutEffect(() => {
+    if (discoveryContextKeyRef.current !== discoveryContextKey) {
+      discoveryContextKeyRef.current = discoveryContextKey;
+      discoveryGenerationRef.current += 1;
+    }
+  }, [discoveryContextKey]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      discoveryGenerationRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     const staleGuard = createAsyncStaleGuard();
-    fetchSettings()
+    const controller = new AbortController();
+    fetchSettings(controller.signal)
       .then((rawSettings) => {
         staleGuard.run(() =>
           setTopologyDiscoveryDefaultMode(
@@ -70,6 +83,7 @@ export function DeviceTopologyDiscoverySection({
       });
     return () => {
       staleGuard.cancel();
+      controller.abort();
     };
   }, [device.id]);
 
@@ -79,30 +93,25 @@ export function DeviceTopologyDiscoverySection({
     setTopologyDiscoveryRunning(false);
   }, [resetKey, device.id, isVirtual, readOnly]);
 
-  useEffect(() => {
-    return () => {
-      discoveryGenerationRef.current += 1;
-    };
-  }, []);
-
   if (isVirtual) {
     return null;
   }
 
   async function handleRunTopologyDiscovery() {
-    if (readOnly) return;
-    const discoveryGeneration = discoveryGenerationRef.current;
+    if (readOnly || topologyDiscoveryRunning) return;
+    const discoveryGeneration = discoveryGenerationRef.current + 1;
+    discoveryGenerationRef.current = discoveryGeneration;
     setTopologyDiscoveryRunning(true);
     setTopologyDiscoveryError(null);
     setTopologyDiscoveryMessage(null);
     try {
       await runTopologyDiscovery(device.id);
-      if (discoveryGenerationRef.current !== discoveryGeneration) return;
+      if (!mountedRef.current || discoveryGenerationRef.current !== discoveryGeneration) return;
       setTopologyDiscoveryMessage(
         'Topology discovery started. Links and ports will refresh when the SNMP pass completes.',
       );
     } catch (err) {
-      if (discoveryGenerationRef.current !== discoveryGeneration) return;
+      if (!mountedRef.current || discoveryGenerationRef.current !== discoveryGeneration) return;
       if (err instanceof ServerError || err instanceof ValidationError) {
         setTopologyDiscoveryError(err.message);
       } else {
@@ -111,7 +120,7 @@ export function DeviceTopologyDiscoverySection({
         );
       }
     } finally {
-      if (discoveryGenerationRef.current === discoveryGeneration) {
+      if (mountedRef.current && discoveryGenerationRef.current === discoveryGeneration) {
         setTopologyDiscoveryRunning(false);
       }
     }

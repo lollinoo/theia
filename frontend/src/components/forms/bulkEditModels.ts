@@ -33,6 +33,14 @@ function commonValue<T>(
 
 /** Creates bulk edit model for the UI component boundary. */
 export function createBulkEditModel(devices: Device[]): BulkEditModel {
+  if (devices.length === 0) {
+    return {
+      areaIds: { value: [], mixed: false, dirty: false },
+      metricsSource: { value: '', mixed: false, dirty: false },
+      vendor: { value: '', mixed: false, dirty: false },
+    };
+  }
+
   const areaIds = commonValue(devices, (device) => [...(device.area_ids ?? [])].sort());
   const metricsSource = commonValue(devices, (device) => device.metrics_source || 'snmp');
   const vendor = commonValue(devices, (device) => device.vendor || '');

@@ -1,9 +1,10 @@
 /**
  * Exercises bulk edit panel component behavior so refactors preserve the documented contract.
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  checkPrometheusHealth,
   deleteDevice,
   fetchAreas,
   removeDeviceFromCanvasMap,
@@ -16,6 +17,7 @@ import { BulkEditPanel } from './BulkEditPanel';
 
 // Mock API calls
 vi.mock('../api/client', () => ({
+  checkPrometheusHealth: vi.fn().mockImplementation(() => new Promise<never>(() => {})),
   fetchAreas: vi.fn().mockImplementation(() => new Promise<never>(() => {})),
   fetchCredentialProfiles: vi.fn().mockImplementation(() => new Promise<never>(() => {})),
   updateDevice: vi.fn().mockResolvedValue({}),
@@ -48,6 +50,7 @@ function mockDevice(overrides: Partial<Device> = {}): Device {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(checkPrometheusHealth).mockImplementation(() => new Promise<never>(() => {}));
   vi.mocked(fetchAreas).mockImplementation(() => new Promise<never>(() => {}));
   vi.mocked(updateCanvasMapDeviceAreas).mockResolvedValue({});
   vi.mocked(deleteDevice).mockResolvedValue(undefined);
@@ -168,6 +171,11 @@ describe('BulkEditPanel — bulk save behavior', () => {
   });
 
   it('preserves the current update payload shape for each selected device', async () => {
+    vi.mocked(checkPrometheusHealth).mockResolvedValueOnce({
+      enabled: true,
+      available: true,
+      url: 'http://prometheus:9090',
+    });
     const updateDeviceMock = vi.mocked(updateDevice);
     updateDeviceMock.mockImplementation(async (id, payload) => mockDevice({ id, ...payload }));
 
@@ -183,6 +191,10 @@ describe('BulkEditPanel — bulk save behavior', () => {
     );
 
     const [vendorSelect, metricsSourceSelect] = screen.getAllByRole('combobox');
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 'Prometheus' })).not.toBeDisabled();
+    });
 
     fireEvent.change(vendorSelect, { target: { value: '' } });
     fireEvent.change(metricsSourceSelect, { target: { value: 'prometheus' } });
@@ -401,20 +413,21 @@ describe('BulkEditPanel — bulk save behavior', () => {
     expect(onDevicesDeleted).toHaveBeenCalled();
   });
 
-  it('calls onDevicesDeleted and reports error count when bulk delete partially fails', async () => {
+  it('keeps panel open, calls onPartialDevicesDeleted, and preserves the error banner after shrinking devices', async () => {
     const deleteDeviceMock = vi.mocked(deleteDevice);
     deleteDeviceMock.mockResolvedValueOnce(undefined);
     deleteDeviceMock.mockRejectedValueOnce(new Error('Device locked'));
     const onDevicesDeleted = vi.fn();
+    const device1 = mockDevice({ id: 'dev-1', hostname: 'router-01', ip: '10.0.0.1' });
+    const device2 = mockDevice({ id: 'dev-2', hostname: 'router-02', ip: '10.0.0.2' });
+    const onPartialDevicesDeleted = vi.fn();
 
-    render(
+    const { rerender } = render(
       <BulkEditPanel
-        devices={[
-          mockDevice({ id: 'dev-1', hostname: 'router-01', ip: '10.0.0.1' }),
-          mockDevice({ id: 'dev-2', hostname: 'router-02', ip: '10.0.0.2' }),
-        ]}
+        devices={[device1, device2]}
         onDevicesUpdated={vi.fn()}
         onDevicesDeleted={onDevicesDeleted}
+        onPartialDevicesDeleted={onPartialDevicesDeleted}
       />,
     );
 
@@ -423,8 +436,235 @@ describe('BulkEditPanel — bulk save behavior', () => {
 
     await waitFor(() => {
       expect(deleteDeviceMock).toHaveBeenCalledTimes(2);
-      expect(onDevicesDeleted).toHaveBeenCalledTimes(1);
-      expect(screen.getByText('1 of 2 deletes failed')).toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent('1 of 2 deletes failed');
     });
+    expect(onDevicesDeleted).not.toHaveBeenCalled();
+    expect(onPartialDevicesDeleted).toHaveBeenCalledWith(['dev-1']);
+
+    // Simulate CanvasPanels shrinking the selection to the remaining failed device.
+    rerender(
+      <BulkEditPanel
+        devices={[device2]}
+        onDevicesUpdated={vi.fn()}
+        onDevicesDeleted={onDevicesDeleted}
+        onPartialDevicesDeleted={onPartialDevicesDeleted}
+      />,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('1 of 2 deletes failed');
+  });
+
+  it('caps bulk update concurrency at 6 in-flight requests', async () => {
+    const devices = Array.from({ length: 12 }, (_, idx) =>
+      mockDevice({ id: `dev-${idx + 1}`, hostname: `router-${idx + 1}`, ip: `10.0.0.${idx + 1}` }),
+    );
+    let active = 0;
+    let maxActive = 0;
+    vi.mocked(updateDevice).mockImplementation(async (id, payload) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active -= 1;
+      return mockDevice({ id, ...payload });
+    });
+
+    render(
+      <BulkEditPanel devices={devices} onDevicesUpdated={vi.fn()} onDevicesDeleted={vi.fn()} />,
+    );
+
+    const [vendorSelect] = screen.getAllByRole('combobox');
+    fireEvent.change(vendorSelect, { target: { value: '' } });
+    fireEvent.click(screen.getByText('Apply to 12 Devices'));
+
+    await waitFor(() => {
+      expect(vi.mocked(updateDevice)).toHaveBeenCalledTimes(12);
+    });
+    expect(maxActive).toBeLessThanOrEqual(6);
+  });
+
+  it('only updates map areas for devices whose global update succeeded and keeps dirty fields on partial failure', async () => {
+    const updateDeviceMock = vi.mocked(updateDevice);
+    const updateMapAreasMock = vi.mocked(updateCanvasMapDeviceAreas);
+    const onDevicesUpdated = vi.fn();
+    updateDeviceMock
+      .mockResolvedValueOnce(mockDevice({ id: 'dev-1', vendor: '' }))
+      .mockRejectedValueOnce(new Error('router-02 offline'));
+
+    render(
+      <BulkEditPanel
+        devices={[
+          mockDevice({ id: 'dev-1', hostname: 'router-01', area_ids: [] }),
+          mockDevice({ id: 'dev-2', hostname: 'router-02', ip: '10.0.0.2', area_ids: [] }),
+        ]}
+        areas={[{ id: 'area-1', name: 'Core', color: '#111111' }]}
+        mapContext={{ mapId: 'map-1', mapName: 'Backbone' }}
+        onDevicesUpdated={onDevicesUpdated}
+        onDevicesDeleted={vi.fn()}
+      />,
+    );
+
+    const [areaSelect, vendorSelect] = screen.getAllByRole('combobox');
+    fireEvent.change(areaSelect, { target: { value: 'area-1' } });
+    fireEvent.change(vendorSelect, { target: { value: '' } });
+    fireEvent.click(screen.getByText('Apply to 2 Devices'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('1 of 2 updates failed');
+    });
+
+    expect(updateMapAreasMock).toHaveBeenCalledWith('map-1', {
+      device_ids: ['dev-1'],
+      area_ids: ['area-1'],
+    });
+    expect(onDevicesUpdated).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'dev-1', area_ids: ['area-1'] }),
+    ]);
+    expect(screen.queryByText('Saved')).not.toBeInTheDocument();
+    expect(screen.getByText('Apply to 2 Devices')).not.toBeDisabled();
+  });
+
+  it('calls onDevicesUpdated with succeeded global devices even when map area step throws', async () => {
+    const updateDeviceMock = vi.mocked(updateDevice);
+    const updateMapAreasMock = vi.mocked(updateCanvasMapDeviceAreas);
+    const onDevicesUpdated = vi.fn();
+    updateDeviceMock.mockImplementation(async (id, payload) => mockDevice({ id, ...payload }));
+    updateMapAreasMock.mockRejectedValueOnce(new Error('area permission denied'));
+
+    render(
+      <BulkEditPanel
+        devices={[
+          mockDevice({ id: 'dev-1', hostname: 'router-01', area_ids: [] }),
+          mockDevice({ id: 'dev-2', hostname: 'router-02', ip: '10.0.0.2', area_ids: [] }),
+        ]}
+        areas={[{ id: 'area-1', name: 'Core', color: '#111111' }]}
+        mapContext={{ mapId: 'map-1', mapName: 'Backbone' }}
+        onDevicesUpdated={onDevicesUpdated}
+        onDevicesDeleted={vi.fn()}
+      />,
+    );
+
+    const [areaSelect, vendorSelect] = screen.getAllByRole('combobox');
+    fireEvent.change(areaSelect, { target: { value: 'area-1' } });
+    fireEvent.change(vendorSelect, { target: { value: '' } });
+    fireEvent.click(screen.getByText('Apply to 2 Devices'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Device settings updated, but map area update failed: area permission denied',
+      );
+    });
+    expect(onDevicesUpdated).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'dev-1', vendor: '' }),
+      expect.objectContaining({ id: 'dev-2', vendor: '' }),
+    ]);
+    expect(screen.queryByText('Saved')).not.toBeInTheDocument();
+    expect(screen.getByText('Apply to 2 Devices')).not.toBeDisabled();
+  });
+
+  it('reflects Prometheus checking and unavailable states in Metrics Source options', async () => {
+    let resolveHealth: (result: { enabled: boolean; available: boolean; url: string }) => void =
+      () => {};
+    vi.mocked(checkPrometheusHealth).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveHealth = resolve;
+      }),
+    );
+
+    render(
+      <BulkEditPanel
+        devices={[
+          mockDevice({ id: 'dev-1' }),
+          mockDevice({ id: 'dev-2', hostname: 'router-02', ip: '10.0.0.2' }),
+        ]}
+        onDevicesUpdated={vi.fn()}
+        onDevicesDeleted={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('option', { name: 'Prometheus (checking…)' })).toBeDisabled();
+
+    await act(async () => {
+      resolveHealth({ enabled: false, available: false, url: '' });
+    });
+
+    expect(screen.getByRole('option', { name: 'Prometheus (unavailable)' })).toBeDisabled();
+    expect(
+      screen.getByText(
+        'Prometheus is not configured or unreachable. Only SNMP Direct is available.',
+      ),
+    ).toBeInTheDocument();
+
+    const [, metricsSourceSelect] = screen.getAllByRole('combobox');
+    fireEvent.change(metricsSourceSelect, { target: { value: 'prometheus' } });
+    expect(screen.getByText('Apply to 2 Devices')).toBeDisabled();
+  });
+
+  it('clears saved indicator timer on unmount and ignores stale save after selection change', async () => {
+    let resolveUpdate: (device: Device) => void = () => {};
+    vi.mocked(updateDevice).mockReturnValueOnce(
+      new Promise<Device>((resolve) => {
+        resolveUpdate = resolve;
+      }),
+    );
+    const onDevicesUpdated = vi.fn();
+
+    const { rerender, unmount } = render(
+      <BulkEditPanel
+        devices={[mockDevice({ id: 'dev-1' })]}
+        onDevicesUpdated={onDevicesUpdated}
+        onDevicesDeleted={vi.fn()}
+      />,
+    );
+
+    const [vendorSelect] = screen.getAllByRole('combobox');
+    fireEvent.change(vendorSelect, { target: { value: '' } });
+    fireEvent.click(screen.getByText('Apply to 1 Devices'));
+
+    rerender(
+      <BulkEditPanel
+        devices={[mockDevice({ id: 'dev-2', hostname: 'router-02', vendor: 'mikrotik' })]}
+        onDevicesUpdated={onDevicesUpdated}
+        onDevicesDeleted={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      resolveUpdate(mockDevice({ id: 'dev-1', vendor: '' }));
+    });
+
+    expect(onDevicesUpdated).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('combobox')[0]).toHaveValue('mikrotik');
+    unmount();
+  });
+
+  it('clears the saved indicator timeout on unmount after a successful save', async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+    try {
+      vi.mocked(updateDevice).mockResolvedValueOnce(mockDevice({ id: 'dev-1', vendor: '' }));
+      const { unmount } = render(
+        <BulkEditPanel
+          devices={[mockDevice({ id: 'dev-1' })]}
+          onDevicesUpdated={vi.fn()}
+          onDevicesDeleted={vi.fn()}
+        />,
+      );
+
+      const [vendorSelect] = screen.getAllByRole('combobox');
+      fireEvent.change(vendorSelect, { target: { value: '' } });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Apply to 1 Devices'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText('Saved')).toBeInTheDocument();
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

@@ -4,6 +4,7 @@
 import {
   type ChangeEvent,
   type FormEvent,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -38,6 +39,11 @@ interface DeviceImportPanelProps {
 }
 
 type PendingAction = 'preview' | 'commit' | null;
+type PreviewStatusFilter = 'all' | 'ready' | 'invalid' | 'skipped';
+type ResultStatusFilter = 'all' | 'created' | 'failed' | 'skipped' | 'not_processed';
+
+const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024;
+const TABLE_PAGE_SIZE = 100;
 
 const metricsModes: Array<{
   value: DeviceImportMetricsMode;
@@ -152,98 +158,350 @@ function Diagnostics({ diagnostics }: { diagnostics: DeviceImportDiagnostic[] })
   );
 }
 
-function TargetTable({ targets }: { targets: DeviceImportPreviewTarget[] }) {
+function matchesPreviewFilter(
+  status: DeviceImportPreviewTarget['status'],
+  filter: PreviewStatusFilter,
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'ready':
+      return status === 'ready';
+    case 'invalid':
+      return status === 'invalid';
+    case 'skipped':
+      return status === 'skipped_existing' || status === 'skipped_duplicate_in_file';
+  }
+}
+
+function matchesResultFilter(
+  status: DeviceImportResult['status'],
+  filter: ResultStatusFilter,
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'created':
+      return status === 'created';
+    case 'failed':
+      return status === 'failed';
+    case 'skipped':
+      return (
+        status === 'skipped_existing' ||
+        status === 'skipped_duplicate_in_file' ||
+        status === 'invalid'
+      );
+    case 'not_processed':
+      return status === 'not_processed';
+  }
+}
+
+function TablePaginationBar({
+  totalCount,
+  page,
+  totalPages,
+  startIndex,
+  endIndex,
+  onPageChange,
+}: {
+  totalCount: number;
+  page: number;
+  totalPages: number;
+  startIndex: number;
+  endIndex: number;
+  onPageChange: (nextPage: number) => void;
+}) {
+  if (totalPages <= 1) {
+    return null;
+  }
+
   return (
-    <div className="overflow-x-auto rounded-lg border border-outline-subtle bg-surface">
-      <table className="w-full min-w-[48rem] text-sm">
-        <thead className="bg-surface-container text-left text-xs uppercase text-on-bg-secondary">
-          <tr>
-            <th className="px-3 py-2 font-semibold">Location</th>
-            <th className="px-3 py-2 font-semibold">Target</th>
-            <th className="px-3 py-2 font-semibold">Address</th>
-            <th className="px-3 py-2 font-semibold">Status</th>
-            <th className="px-3 py-2 font-semibold">Detail</th>
-          </tr>
-        </thead>
-        <tbody>
-          {targets.map((target) => (
-            <tr
-              key={`${target.group_index}:${target.item_index}`}
-              data-testid="device-import-preview-row"
-              className="border-t border-outline-subtle"
-            >
-              <td className="px-3 py-3 text-xs tabular-nums text-on-bg-secondary">
-                {target.group_index + 1}:{target.item_index + 1}
-              </td>
-              <td data-testid="target-value" className="px-3 py-3 font-mono text-xs text-on-bg">
-                {target.target}
-              </td>
-              <td className="px-3 py-3 font-mono text-xs text-on-bg-secondary">
-                {target.address || '—'}
-              </td>
-              <td className="px-3 py-3">
-                <span
-                  className={`inline-flex rounded-full border px-2 py-1 text-xs font-medium ${statusClass(
-                    target.status,
-                  )}`}
-                >
-                  {statusLabel(target.status)}
-                </span>
-              </td>
-              <td className="px-3 py-3 text-on-bg-secondary">{target.message || '—'}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle bg-surface-container px-3 py-2 text-xs text-on-bg-secondary">
+      <span className="tabular-nums">
+        Showing {startIndex + 1}–{endIndex} of {totalCount}
+      </span>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+          className="rounded-md border border-outline-subtle bg-surface px-2.5 py-1 text-xs font-medium text-on-bg hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Previous
+        </button>
+        <span className="tabular-nums">
+          Page {page} of {totalPages}
+        </span>
+        <button
+          type="button"
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(page + 1)}
+          className="rounded-md border border-outline-subtle bg-surface px-2.5 py-1 text-xs font-medium text-on-bg hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Next
+        </button>
+      </div>
     </div>
   );
 }
 
-function ResultTable({ results }: { results: DeviceImportResult[] }) {
+const TargetTable = memo(function TargetTable({
+  targets,
+}: {
+  targets: DeviceImportPreviewTarget[];
+}) {
+  const [statusFilter, setStatusFilter] = useState<PreviewStatusFilter>('all');
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setStatusFilter('all');
+    setPage(1);
+  }, [targets]);
+
+  const counts = useMemo(() => {
+    let ready = 0;
+    let invalid = 0;
+    let skipped = 0;
+    for (const target of targets) {
+      if (target.status === 'ready') ready += 1;
+      else if (target.status === 'invalid') invalid += 1;
+      else skipped += 1;
+    }
+    return { all: targets.length, ready, invalid, skipped };
+  }, [targets]);
+
+  const filteredTargets = useMemo(
+    () =>
+      statusFilter === 'all'
+        ? targets
+        : targets.filter((target) => matchesPreviewFilter(target.status, statusFilter)),
+    [targets, statusFilter],
+  );
+
+  const totalPages = Math.max(1, Math.ceil(filteredTargets.length / TABLE_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const startIndex = (safePage - 1) * TABLE_PAGE_SIZE;
+  const pageTargets = filteredTargets.slice(startIndex, startIndex + TABLE_PAGE_SIZE);
+  const endIndex = startIndex + pageTargets.length;
+
+  const filterOptions: Array<{ value: PreviewStatusFilter; label: string; count: number }> = [
+    { value: 'all', label: 'All', count: counts.all },
+    { value: 'ready', label: 'Ready', count: counts.ready },
+    { value: 'invalid', label: 'Invalid', count: counts.invalid },
+    { value: 'skipped', label: 'Skipped', count: counts.skipped },
+  ];
+
   return (
-    <div className="overflow-x-auto rounded-lg border border-outline-subtle bg-surface">
-      <table className="w-full min-w-[48rem] text-sm">
-        <thead className="bg-surface-container text-left text-xs uppercase text-on-bg-secondary">
-          <tr>
-            <th className="px-3 py-2 font-semibold">Location</th>
-            <th className="px-3 py-2 font-semibold">Target</th>
-            <th className="px-3 py-2 font-semibold">Address</th>
-            <th className="px-3 py-2 font-semibold">Status</th>
-            <th className="px-3 py-2 font-semibold">Detail</th>
-          </tr>
-        </thead>
-        <tbody>
-          {results.map((result) => (
-            <tr
-              key={`${result.group_index}:${result.item_index}`}
-              data-testid="device-import-result-row"
-              className="border-t border-outline-subtle"
-            >
-              <td className="px-3 py-3 text-xs tabular-nums text-on-bg-secondary">
-                {result.group_index + 1}:{result.item_index + 1}
-              </td>
-              <td className="px-3 py-3 font-mono text-xs text-on-bg">{result.target}</td>
-              <td className="px-3 py-3 font-mono text-xs text-on-bg-secondary">
-                {result.address || '—'}
-              </td>
-              <td className="px-3 py-3">
-                <span
-                  data-testid="result-status"
-                  className={`inline-flex rounded-full border px-2 py-1 text-xs font-medium ${statusClass(
-                    result.status,
-                  )}`}
-                >
-                  {statusLabel(result.status)}
-                </span>
-              </td>
-              <td className="px-3 py-3 text-on-bg-secondary">{result.message || '—'}</td>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter targets">
+        {filterOptions.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={statusFilter === option.value}
+            onClick={() => {
+              setStatusFilter(option.value);
+              setPage(1);
+            }}
+            className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+              statusFilter === option.value
+                ? 'border-primary bg-primary/10 text-primary'
+                : 'border-outline-subtle bg-surface-container text-on-bg-secondary hover:bg-surface-container-high'
+            }`}
+          >
+            {option.label} ({option.count})
+          </button>
+        ))}
+      </div>
+      <div className="overflow-x-auto rounded-lg border border-outline-subtle bg-surface">
+        <table className="w-full min-w-[48rem] text-sm">
+          <thead className="bg-surface-container text-left text-xs uppercase text-on-bg-secondary">
+            <tr>
+              <th className="px-3 py-2 font-semibold">Location</th>
+              <th className="px-3 py-2 font-semibold">Target</th>
+              <th className="px-3 py-2 font-semibold">Address</th>
+              <th className="px-3 py-2 font-semibold">Status</th>
+              <th className="px-3 py-2 font-semibold">Detail</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {pageTargets.length === 0 ? (
+              <tr className="border-t border-outline-subtle">
+                <td colSpan={5} className="px-3 py-4 text-center text-xs text-on-bg-secondary">
+                  No targets match the selected filter.
+                </td>
+              </tr>
+            ) : (
+              pageTargets.map((target) => (
+                <tr
+                  key={`${target.group_index}:${target.item_index}`}
+                  data-testid="device-import-preview-row"
+                  className="border-t border-outline-subtle"
+                >
+                  <td className="px-3 py-3 text-xs tabular-nums text-on-bg-secondary">
+                    {target.group_index + 1}:{target.item_index + 1}
+                  </td>
+                  <td data-testid="target-value" className="px-3 py-3 font-mono text-xs text-on-bg">
+                    {target.target}
+                  </td>
+                  <td className="px-3 py-3 font-mono text-xs text-on-bg-secondary">
+                    {target.address || '—'}
+                  </td>
+                  <td className="px-3 py-3">
+                    <span
+                      className={`inline-flex rounded-full border px-2 py-1 text-xs font-medium ${statusClass(
+                        target.status,
+                      )}`}
+                    >
+                      {statusLabel(target.status)}
+                    </span>
+                  </td>
+                  <td className="px-3 py-3 text-on-bg-secondary">{target.message || '—'}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+        <TablePaginationBar
+          totalCount={filteredTargets.length}
+          page={safePage}
+          totalPages={totalPages}
+          startIndex={startIndex}
+          endIndex={endIndex}
+          onPageChange={setPage}
+        />
+      </div>
     </div>
   );
-}
+});
+
+const ResultTable = memo(function ResultTable({ results }: { results: DeviceImportResult[] }) {
+  const [statusFilter, setStatusFilter] = useState<ResultStatusFilter>('all');
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setStatusFilter('all');
+    setPage(1);
+  }, [results]);
+
+  const counts = useMemo(() => {
+    let created = 0;
+    let failed = 0;
+    let skipped = 0;
+    let notProcessed = 0;
+    for (const row of results) {
+      if (row.status === 'created') created += 1;
+      else if (row.status === 'failed') failed += 1;
+      else if (row.status === 'not_processed') notProcessed += 1;
+      else skipped += 1;
+    }
+    return { all: results.length, created, failed, skipped, not_processed: notProcessed };
+  }, [results]);
+
+  const filteredResults = useMemo(
+    () =>
+      statusFilter === 'all'
+        ? results
+        : results.filter((row) => matchesResultFilter(row.status, statusFilter)),
+    [results, statusFilter],
+  );
+
+  const totalPages = Math.max(1, Math.ceil(filteredResults.length / TABLE_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const startIndex = (safePage - 1) * TABLE_PAGE_SIZE;
+  const pageResults = filteredResults.slice(startIndex, startIndex + TABLE_PAGE_SIZE);
+  const endIndex = startIndex + pageResults.length;
+
+  const filterOptions: Array<{ value: ResultStatusFilter; label: string; count: number }> = [
+    { value: 'all', label: 'All', count: counts.all },
+    { value: 'created', label: 'Created', count: counts.created },
+    { value: 'failed', label: 'Failed', count: counts.failed },
+    { value: 'skipped', label: 'Skipped', count: counts.skipped },
+    { value: 'not_processed', label: 'Not processed', count: counts.not_processed },
+  ];
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter results">
+        {filterOptions.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={statusFilter === option.value}
+            onClick={() => {
+              setStatusFilter(option.value);
+              setPage(1);
+            }}
+            className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+              statusFilter === option.value
+                ? 'border-primary bg-primary/10 text-primary'
+                : 'border-outline-subtle bg-surface-container text-on-bg-secondary hover:bg-surface-container-high'
+            }`}
+          >
+            {option.label} ({option.count})
+          </button>
+        ))}
+      </div>
+      <div className="overflow-x-auto rounded-lg border border-outline-subtle bg-surface">
+        <table className="w-full min-w-[48rem] text-sm">
+          <thead className="bg-surface-container text-left text-xs uppercase text-on-bg-secondary">
+            <tr>
+              <th className="px-3 py-2 font-semibold">Location</th>
+              <th className="px-3 py-2 font-semibold">Target</th>
+              <th className="px-3 py-2 font-semibold">Address</th>
+              <th className="px-3 py-2 font-semibold">Status</th>
+              <th className="px-3 py-2 font-semibold">Detail</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pageResults.length === 0 ? (
+              <tr className="border-t border-outline-subtle">
+                <td colSpan={5} className="px-3 py-4 text-center text-xs text-on-bg-secondary">
+                  No results match the selected filter.
+                </td>
+              </tr>
+            ) : (
+              pageResults.map((result) => (
+                <tr
+                  key={`${result.group_index}:${result.item_index}`}
+                  data-testid="device-import-result-row"
+                  className="border-t border-outline-subtle"
+                >
+                  <td className="px-3 py-3 text-xs tabular-nums text-on-bg-secondary">
+                    {result.group_index + 1}:{result.item_index + 1}
+                  </td>
+                  <td className="px-3 py-3 font-mono text-xs text-on-bg">{result.target}</td>
+                  <td className="px-3 py-3 font-mono text-xs text-on-bg-secondary">
+                    {result.address || '—'}
+                  </td>
+                  <td className="px-3 py-3">
+                    <span
+                      data-testid="result-status"
+                      className={`inline-flex rounded-full border px-2 py-1 text-xs font-medium ${statusClass(
+                        result.status,
+                      )}`}
+                    >
+                      {statusLabel(result.status)}
+                    </span>
+                  </td>
+                  <td className="px-3 py-3 text-on-bg-secondary">{result.message || '—'}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+        <TablePaginationBar
+          totalCount={filteredResults.length}
+          page={safePage}
+          totalPages={totalPages}
+          startIndex={startIndex}
+          endIndex={endIndex}
+          onPageChange={setPage}
+        />
+      </div>
+    </div>
+  );
+});
 
 /** Renders the permission-aware node import configuration, preview, and result stages. */
 export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImportPanelProps) {
@@ -262,47 +520,70 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
   const [mapsLoading, setMapsLoading] = useState(true);
   const [areasLoading, setAreasLoading] = useState(false);
   const [profilesLoading, setProfilesLoading] = useState(canReadCredentials);
-  const [resourceError, setResourceError] = useState<string | null>(null);
+  const [mapsError, setMapsError] = useState<string | null>(null);
+  const [profilesError, setProfilesError] = useState<string | null>(null);
+  const [areasError, setAreasError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<DeviceImportPreview | null>(null);
   const [result, setResult] = useState<DeviceImportCommitResult | null>(null);
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
   const requestInFlight = useRef(false);
   const configurationRevision = useRef(0);
+  const mountedRef = useRef(true);
+  const activeRequestControllerRef = useRef<AbortController | null>(null);
 
+  const resourceError = mapsError ?? profilesError ?? areasError;
   const requiresSNMPProfile = metricsMode !== 'prometheus';
   const supportsTopologyBootstrap = metricsMode !== 'prometheus';
   const primaryMapId = maps.find((map) => map.is_default)?.id ?? '';
   const selectedMap = maps.find((map) => map.id === mapId) ?? null;
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      configurationRevision.current += 1;
+      activeRequestControllerRef.current?.abort();
+      activeRequestControllerRef.current = null;
+      requestInFlight.current = false;
+    };
+  }, []);
+
   const invalidateOutcome = useCallback(() => {
     configurationRevision.current += 1;
+    activeRequestControllerRef.current?.abort();
+    activeRequestControllerRef.current = null;
+    requestInFlight.current = false;
+    setPendingAction(null);
     setPreview(null);
     setResult(null);
     setError(null);
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
     let ignore = false;
     setMapsLoading(true);
-    setResourceError(null);
-    void fetchCanvasMaps()
+    setMapsError(null);
+    void fetchCanvasMaps(controller.signal)
       .then((nextMaps) => {
-        if (ignore) return;
+        if (ignore || controller.signal.aborted) return;
         setMaps(nextMaps);
         setMapId(nextMaps.find((map) => map.is_default)?.id ?? '');
+        setMapsError(null);
       })
       .catch((loadError) => {
-        if (ignore) return;
+        if (ignore || controller.signal.aborted) return;
         setMaps([]);
         setMapId('');
-        setResourceError(errorMessage(loadError, 'Failed to load saved maps'));
+        setMapsError(errorMessage(loadError, 'Failed to load saved maps'));
       })
       .finally(() => {
-        if (!ignore) setMapsLoading(false);
+        if (!ignore && !controller.signal.aborted) setMapsLoading(false);
       });
     return () => {
       ignore = true;
+      controller.abort();
     };
   }, []);
 
@@ -310,24 +591,30 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
     if (!canReadCredentials) {
       setProfiles([]);
       setProfilesLoading(false);
+      setProfilesError(null);
       return;
     }
+    const controller = new AbortController();
     let ignore = false;
     setProfilesLoading(true);
-    void fetchSNMPProfiles()
+    setProfilesError(null);
+    void fetchSNMPProfiles(controller.signal)
       .then((nextProfiles) => {
-        if (!ignore) setProfiles(nextProfiles);
+        if (ignore || controller.signal.aborted) return;
+        setProfiles(nextProfiles);
+        setProfilesError(null);
       })
       .catch((loadError) => {
-        if (ignore) return;
+        if (ignore || controller.signal.aborted) return;
         setProfiles([]);
-        setResourceError(errorMessage(loadError, 'Failed to load SNMP Profiles'));
+        setProfilesError(errorMessage(loadError, 'Failed to load SNMP Profiles'));
       })
       .finally(() => {
-        if (!ignore) setProfilesLoading(false);
+        if (!ignore && !controller.signal.aborted) setProfilesLoading(false);
       });
     return () => {
       ignore = true;
+      controller.abort();
     };
   }, [canReadCredentials]);
 
@@ -335,24 +622,30 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
     if (!mapId) {
       setAreas([]);
       setAreasLoading(false);
+      setAreasError(null);
       return;
     }
+    const controller = new AbortController();
     let ignore = false;
     setAreasLoading(true);
-    void fetchCanvasMapAreas(mapId)
+    setAreasError(null);
+    void fetchCanvasMapAreas(mapId, controller.signal)
       .then((nextAreas) => {
-        if (!ignore) setAreas(nextAreas);
+        if (ignore || controller.signal.aborted) return;
+        setAreas(nextAreas);
+        setAreasError(null);
       })
       .catch((loadError) => {
-        if (ignore) return;
+        if (ignore || controller.signal.aborted) return;
         setAreas([]);
-        setResourceError(errorMessage(loadError, 'Failed to load map areas'));
+        setAreasError(errorMessage(loadError, 'Failed to load map areas'));
       })
       .finally(() => {
-        if (!ignore) setAreasLoading(false);
+        if (!ignore && !controller.signal.aborted) setAreasLoading(false);
       });
     return () => {
       ignore = true;
+      controller.abort();
     };
   }, [mapId]);
 
@@ -388,7 +681,14 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
 
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     invalidateOutcome();
-    setFile(event.target.files?.[0] ?? null);
+    const selectedFile = event.target.files?.[0] ?? null;
+    if (selectedFile && selectedFile.size > MAX_IMPORT_FILE_BYTES) {
+      setFile(null);
+      setFileInputRevision((revision) => revision + 1);
+      setError('Selected file exceeds the 2 MiB size limit.');
+      return;
+    }
+    setFile(selectedFile);
   }
 
   function handleModeChange(nextMode: DeviceImportMetricsMode) {
@@ -448,23 +748,38 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
     if (!configuration || requestInFlight.current) {
       return;
     }
+    const controller = new AbortController();
+    activeRequestControllerRef.current = controller;
     requestInFlight.current = true;
     const revision = configurationRevision.current;
     setPendingAction('preview');
     setError(null);
     try {
-      const nextPreview = await previewDeviceImport(configuration);
-      if (revision === configurationRevision.current) {
+      const nextPreview = await previewDeviceImport(configuration, controller.signal);
+      if (
+        mountedRef.current &&
+        revision === configurationRevision.current &&
+        !controller.signal.aborted
+      ) {
         setPreview(nextPreview);
         setResult(null);
       }
     } catch (previewError) {
-      if (revision === configurationRevision.current) {
+      if (
+        mountedRef.current &&
+        revision === configurationRevision.current &&
+        !controller.signal.aborted
+      ) {
         setError(errorMessage(previewError, 'Failed to preview node import'));
       }
     } finally {
-      requestInFlight.current = false;
-      setPendingAction(null);
+      if (activeRequestControllerRef.current === controller) {
+        activeRequestControllerRef.current = null;
+        requestInFlight.current = false;
+        if (mountedRef.current) {
+          setPendingAction(null);
+        }
+      }
     }
   }
 
@@ -477,15 +792,29 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
     if (!configuration || !preview || preview.summary.ready < 1 || requestInFlight.current) {
       return;
     }
+    const controller = new AbortController();
+    activeRequestControllerRef.current = controller;
     requestInFlight.current = true;
     const revision = configurationRevision.current;
     setPendingAction('commit');
     setError(null);
     try {
-      const nextResult = await commitDeviceImport(configuration, preview.file_digest);
-      if (revision === configurationRevision.current) {
+      const nextResult = await commitDeviceImport(
+        configuration,
+        preview.file_digest,
+        controller.signal,
+      );
+      if (
+        mountedRef.current &&
+        revision === configurationRevision.current &&
+        !controller.signal.aborted
+      ) {
         setResult(nextResult);
-        if (!nextResult.incomplete && nextResult.summary.created > 0) {
+        if (
+          !nextResult.incomplete &&
+          nextResult.summary.failed === 0 &&
+          nextResult.summary.created > 0
+        ) {
           const destination = placementRequestForResult(nextResult);
           if (destination) {
             onOpenMap?.(destination.map, destination.request);
@@ -493,15 +822,24 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
         }
       }
     } catch (commitError) {
-      if (revision === configurationRevision.current) {
+      if (
+        mountedRef.current &&
+        revision === configurationRevision.current &&
+        !controller.signal.aborted
+      ) {
         if (commitError instanceof DeviceImportPartialCommitError) {
           setResult(commitError.result);
         }
         setError(errorMessage(commitError, 'Failed to commit node import'));
       }
     } finally {
-      requestInFlight.current = false;
-      setPendingAction(null);
+      if (activeRequestControllerRef.current === controller) {
+        activeRequestControllerRef.current = null;
+        requestInFlight.current = false;
+        if (mountedRef.current) {
+          setPendingAction(null);
+        }
+      }
     }
   }
 
@@ -514,6 +852,10 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
   }
 
   function handleReset() {
+    activeRequestControllerRef.current?.abort();
+    activeRequestControllerRef.current = null;
+    requestInFlight.current = false;
+    setPendingAction(null);
     configurationRevision.current += 1;
     setFile(null);
     setFileInputRevision((revision) => revision + 1);

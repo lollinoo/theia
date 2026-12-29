@@ -2,7 +2,7 @@
  * Renders add device panel UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   addDeviceToCanvasMap,
   assignCredentialProfile,
@@ -25,6 +25,7 @@ import type {
   SNMPProfile,
   TopologyDiscoveryMode,
 } from '../types/api';
+import { createAsyncStaleGuard } from '../utils/asyncStaleGuard';
 import {
   formatTopologyDiscoveryMode,
   TOPOLOGY_DISCOVERY_MODE_OPTIONS,
@@ -36,16 +37,22 @@ import {
   validateRequired,
 } from '../utils/validation';
 import {
+  AdditionalAddressesEditor,
+  validateAdditionalAddressRows,
+} from './forms/AdditionalAddressesEditor';
+import { AreaMultiSelect } from './forms/AreaMultiSelect';
+import {
   applySNMPProfile,
   createAddDeviceFormModel,
-  createEmptyDeviceAddressFormRow,
   type DeviceFormModel,
   defaultVirtualNodeColor,
+  formatPrometheusOptionLabel,
   normalizeVirtualNodeColor,
   resetDeviceFormMode,
-  type SecondaryDeviceAddressRole,
 } from './forms/deviceFormModels';
 import { buildCreateDevicePayload, validateProbePorts } from './forms/deviceFormSubmitters';
+import { SnmpCredentialsFields } from './forms/SnmpCredentialsFields';
+import { VendorSelect } from './forms/VendorSelect';
 import { MaterialIcon } from './MaterialIcon';
 
 interface AddDevicePanelProps {
@@ -73,10 +80,6 @@ function deviceAddressLookupValues(device: Device): string[] {
     .filter(Boolean);
 }
 
-function deviceAddressFormRowKey(address: DeviceFormModel['additionalAddresses'][number]): string {
-  return address.formId ?? `${address.address}-${address.role}-${address.label}`;
-}
-
 function duplicateMapDeviceAddressMessage(address: string): string {
   const trimmed = address.trim();
   return trimmed
@@ -86,6 +89,18 @@ function duplicateMapDeviceAddressMessage(address: string): string {
 
 function isDuplicateDeviceValidationError(err: unknown): err is ValidationError {
   return err instanceof ValidationError && /device.*already exists/i.test(err.message);
+}
+
+function formatSubmitError(err: unknown, fallback: string): string {
+  if (err instanceof ServerError) {
+    return err.correlationId
+      ? `Something went wrong (ref: ${err.correlationId})`
+      : 'Something went wrong';
+  }
+  if (err instanceof ValidationError) {
+    return err.message;
+  }
+  return err instanceof Error ? err.message : fallback;
 }
 
 /** Renders the AddDevicePanel component within the UI component boundary. */
@@ -99,33 +114,75 @@ export function AddDevicePanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Prometheus availability
+  // Prometheus availability (null = checking, boolean = resolved)
   const [prometheusAvailable, setPrometheusAvailable] = useState<boolean | null>(null);
-  const [prometheusCheckDone, setPrometheusCheckDone] = useState(false);
 
-  // profiles
+  // Profiles & credential selection (combined to keep state updates pure under StrictMode)
   const [profiles, setProfiles] = useState<SNMPProfile[]>([]);
   const [credentialProfiles, setCredentialProfiles] = useState<CredentialProfile[]>([]);
-  const [selectedCredentialProfileIds, setSelectedCredentialProfileIds] = useState<string[]>([]);
-  const [winboxCredentialProfileId, setWinboxCredentialProfileId] = useState('');
+  const [credentialSelection, setCredentialSelection] = useState<{
+    selectedIds: string[];
+    winboxId: string;
+  }>({ selectedIds: [], winboxId: '' });
 
-  // areas
+  // Areas
   const [loadedAreas, setLoadedAreas] = useState<Area[]>([]);
 
   // Field-level validation errors
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
+  const mountedRef = useRef(true);
+  const isVirtualRef = useRef(false);
+  const applyProfileGenerationRef = useRef(0);
+  const inFlightSubmitRef = useRef(false);
+
+  // Tracks partial-failure progress so retries resume from the already-created device instead of re-creating.
+  const createdDeviceIdRef = useRef<string | null>(null);
+  const assignedCredentialIdsRef = useRef<Set<string>>(new Set());
+  const winboxAssignedRef = useRef<string | null>(null);
+  const addedToMapRef = useRef(false);
+
   const isVirtual = form.mode === 'virtual';
   const isV3 = form.snmp.version === '3';
-  const needsAuth =
-    form.snmp.securityLevel === 'authNoPriv' || form.snmp.securityLevel === 'authPriv';
-  const needsPriv = form.snmp.securityLevel === 'authPriv';
   const usesPrometheus =
     form.metricsMode === 'prometheus' || form.metricsMode === 'prometheus_snmp_fallback';
   const usesSNMP = form.metricsMode === 'snmp' || form.metricsMode === 'prometheus_snmp_fallback';
   const areas = providedAreas ?? loadedAreas;
+  const prometheusDisabled = prometheusAvailable !== true;
+
+  useLayoutEffect(() => {
+    isVirtualRef.current = isVirtual;
+  }, [isVirtual]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      applyProfileGenerationRef.current += 1;
+      inFlightSubmitRef.current = false;
+    };
+  }, []);
+
+  const mapId = mapContext?.mapId ?? null;
+  useEffect(() => {
+    addedToMapRef.current = false;
+  }, [mapId]);
+
+  function resetPartialSubmitProgress() {
+    createdDeviceIdRef.current = null;
+    assignedCredentialIdsRef.current.clear();
+    winboxAssignedRef.current = null;
+    addedToMapRef.current = false;
+  }
 
   function updateForm(update: Partial<DeviceFormModel>) {
+    if (
+      'hostname' in update ||
+      'ip' in update ||
+      (isVirtualRef.current && 'displayName' in update)
+    ) {
+      resetPartialSubmitProgress();
+    }
     setForm((current) => ({ ...current, ...update }));
   }
 
@@ -150,37 +207,10 @@ export function AddDevicePanel({
     }));
   }
 
-  function addAdditionalAddress() {
-    setForm((current) => ({
-      ...current,
-      additionalAddresses: [...current.additionalAddresses, createEmptyDeviceAddressFormRow()],
-    }));
-  }
-
-  function updateAdditionalAddress(
-    index: number,
-    update: Partial<DeviceFormModel['additionalAddresses'][number]>,
-  ) {
-    setForm((current) => ({
-      ...current,
-      additionalAddresses: current.additionalAddresses.map((address, addressIndex) =>
-        addressIndex === index ? { ...address, ...update } : address,
-      ),
-    }));
-  }
-
-  function removeAdditionalAddress(index: number) {
-    setForm((current) => ({
-      ...current,
-      additionalAddresses: current.additionalAddresses.filter(
-        (_address, addressIndex) => addressIndex !== index,
-      ),
-    }));
-  }
-
   function setFieldError(field: string, err: string | null) {
     setFieldErrors((prev) => {
       if (err) return { ...prev, [field]: err };
+      if (!(field in prev)) return prev;
       const next = { ...prev };
       delete next[field];
       return next;
@@ -195,51 +225,79 @@ export function AddDevicePanel({
   }
 
   function handleModeSwitch(mode: DeviceFormModel['mode']) {
+    applyProfileGenerationRef.current += 1;
+    resetPartialSubmitProgress();
     setForm((current) => resetDeviceFormMode(current, mode));
     if (mode === 'virtual') {
-      setSelectedCredentialProfileIds([]);
-      setWinboxCredentialProfileId('');
+      setCredentialSelection({ selectedIds: [], winboxId: '' });
     }
     setError(null);
     setFieldErrors({});
   }
 
   useEffect(() => {
-    fetchSNMPProfiles()
-      .then(setProfiles)
-      .catch(() => {
-        /* non-fatal */
-      });
-    fetchCredentialProfiles()
-      .then(setCredentialProfiles)
-      .catch(() => {
-        /* non-fatal */
-      });
-    checkPrometheusHealth()
-      .then((result) => {
-        const nextAvailable = result.enabled !== false && result.available;
-        setPrometheusAvailable(nextAvailable);
-        setPrometheusCheckDone(true);
-        // If prometheus is unavailable, force SNMP mode
-        if (!nextAvailable) {
-          setForm((current) => ({ ...current, metricsMode: 'snmp' }));
-        }
+    const staleGuard = createAsyncStaleGuard();
+    const controller = new AbortController();
+
+    fetchSNMPProfiles(controller.signal)
+      .then((nextProfiles) => {
+        staleGuard.run(() => setProfiles(nextProfiles));
       })
       .catch(() => {
-        setPrometheusAvailable(false);
-        setPrometheusCheckDone(true);
-        setForm((current) => ({ ...current, metricsMode: 'snmp' }));
+        /* non-fatal */
       });
+
+    fetchCredentialProfiles(controller.signal)
+      .then((nextProfiles) => {
+        staleGuard.run(() => setCredentialProfiles(nextProfiles));
+      })
+      .catch(() => {
+        /* non-fatal */
+      });
+
+    checkPrometheusHealth(controller.signal)
+      .then((result) => {
+        staleGuard.run(() => {
+          const nextAvailable = result.enabled !== false && result.available;
+          setPrometheusAvailable(nextAvailable);
+          if (!nextAvailable) {
+            setForm((current) => ({ ...current, metricsMode: 'snmp' }));
+          }
+        });
+      })
+      .catch(() => {
+        staleGuard.run(() => {
+          setPrometheusAvailable(false);
+          setForm((current) => ({ ...current, metricsMode: 'snmp' }));
+        });
+      });
+
+    return () => {
+      staleGuard.cancel();
+      controller.abort();
+    };
   }, []);
 
   useEffect(() => {
-    if (!providedAreas) {
-      fetchAreas()
-        .then(setLoadedAreas)
-        .catch(() => {
-          /* non-fatal */
-        });
+    if (providedAreas) {
+      setLoadedAreas([]);
+      return;
     }
+
+    const staleGuard = createAsyncStaleGuard();
+    const controller = new AbortController();
+    fetchAreas(controller.signal)
+      .then((nextAreas) => {
+        staleGuard.run(() => setLoadedAreas(nextAreas));
+      })
+      .catch(() => {
+        /* non-fatal */
+      });
+
+    return () => {
+      staleGuard.cancel();
+      controller.abort();
+    };
   }, [providedAreas]);
 
   function buildCreatePayloadForCurrentScope() {
@@ -273,13 +331,34 @@ export function AddDevicePanel({
     return conflict ? duplicateMapDeviceAddressMessage(conflict.raw) : null;
   }
 
+  async function assignSelectedCredentials(deviceId: string) {
+    const { selectedIds, winboxId } = credentialSelection;
+    if (selectedIds.length === 0) return;
+
+    for (const profileId of selectedIds) {
+      if (assignedCredentialIdsRef.current.has(profileId)) {
+        continue;
+      }
+      await assignCredentialProfile(deviceId, profileId);
+      assignedCredentialIdsRef.current.add(profileId);
+    }
+
+    if (winboxId && selectedIds.includes(winboxId) && winboxAssignedRef.current !== winboxId) {
+      await setWinBoxProfile(deviceId, winboxId);
+      winboxAssignedRef.current = winboxId;
+    }
+  }
+
   async function addDeviceToCurrentMap(deviceId: string) {
     if (!mapContext) {
       return;
     }
-    await addDeviceToCanvasMap(mapContext.mapId, deviceId, {
-      include_connected_links: true,
-    });
+    if (!addedToMapRef.current) {
+      await addDeviceToCanvasMap(mapContext.mapId, deviceId, {
+        include_connected_links: true,
+      });
+      addedToMapRef.current = true;
+    }
     if (form.areaIds.length > 0) {
       await updateCanvasMapDeviceAreas(mapContext.mapId, {
         device_ids: [deviceId],
@@ -310,36 +389,37 @@ export function AddDevicePanel({
       return { status: 'not-handled' };
     }
 
-    const existingDevice = (await fetchDevices()).find(
-      (device) =>
-        lookupValues.has(normalizeDeviceLookupValue(device.ip)) ||
-        lookupValues.has(normalizeDeviceLookupValue(device.hostname)) ||
-        deviceAddressLookupValues(device).some((address) => lookupValues.has(address)),
-    );
-    if (!existingDevice) {
-      return { status: 'not-handled' };
-    }
-    const requestedVirtual = form.mode === 'virtual';
-    if ((existingDevice.device_type === 'virtual') !== requestedVirtual) {
-      return { status: 'not-handled' };
-    }
-
     try {
+      const existingDevice = (await fetchDevices()).find(
+        (device) =>
+          lookupValues.has(normalizeDeviceLookupValue(device.ip)) ||
+          lookupValues.has(normalizeDeviceLookupValue(device.hostname)) ||
+          deviceAddressLookupValues(device).some((address) => lookupValues.has(address)),
+      );
+      if (!mountedRef.current) {
+        return { status: 'error' };
+      }
+      if (!existingDevice) {
+        return { status: 'not-handled' };
+      }
+      const requestedVirtual = form.mode === 'virtual';
+      if ((existingDevice.device_type === 'virtual') !== requestedVirtual) {
+        return { status: 'not-handled' };
+      }
+
+      createdDeviceIdRef.current = existingDevice.id;
+      if (!requestedVirtual) {
+        await assignSelectedCredentials(existingDevice.id);
+        if (!mountedRef.current) {
+          return { status: 'error' };
+        }
+      }
+
       await addDeviceToCurrentMap(existingDevice.id);
       return { status: 'added', deviceId: existingDevice.id };
     } catch (mapErr) {
-      if (mapErr instanceof ServerError) {
-        setError(
-          mapErr.correlationId
-            ? `Something went wrong (ref: ${mapErr.correlationId})`
-            : 'Something went wrong',
-        );
-      } else if (mapErr instanceof ValidationError) {
-        setError(mapErr.message);
-      } else {
-        setError(
-          mapErr instanceof Error ? mapErr.message : 'Failed to add existing device to map.',
-        );
+      if (mountedRef.current) {
+        setError(formatSubmitError(mapErr, 'Failed to add existing device to map.'));
       }
       return { status: 'error' };
     }
@@ -348,84 +428,60 @@ export function AddDevicePanel({
   async function applyProfile(profileId: string) {
     const profile = profiles.find((p) => p.id === profileId);
     if (!profile) return;
+    const generation = applyProfileGenerationRef.current + 1;
+    applyProfileGenerationRef.current = generation;
     setError(null);
     try {
       const revealed = await revealSNMPProfile(profile.id, 'apply SNMP profile to device form');
+      if (
+        !mountedRef.current ||
+        isVirtualRef.current ||
+        applyProfileGenerationRef.current !== generation
+      ) {
+        return;
+      }
       setForm((current) => applySNMPProfile(current, revealed));
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        isVirtualRef.current ||
+        applyProfileGenerationRef.current !== generation
+      ) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Failed to reveal SNMP profile.');
     }
   }
 
   function handleMetricsModeChange(value: MetricsMode) {
-    if ((value === 'prometheus' || value === 'prometheus_snmp_fallback') && !prometheusAvailable) {
-      return; // guard against selecting unavailable option
+    if (
+      (value === 'prometheus' || value === 'prometheus_snmp_fallback') &&
+      prometheusAvailable !== true
+    ) {
+      return; // guard against selecting unavailable or checking option
     }
     updateForm({ metricsMode: value });
   }
 
   function toggleCredentialProfile(profileId: string) {
-    setSelectedCredentialProfileIds((current) => {
-      if (current.includes(profileId)) {
-        if (winboxCredentialProfileId === profileId) {
-          setWinboxCredentialProfileId('');
-        }
-        return current.filter((id) => id !== profileId);
+    setCredentialSelection((current) => {
+      if (current.selectedIds.includes(profileId)) {
+        return {
+          selectedIds: current.selectedIds.filter((id) => id !== profileId),
+          winboxId: current.winboxId === profileId ? '' : current.winboxId,
+        };
       }
-      return [...current, profileId];
+      return {
+        selectedIds: [...current.selectedIds, profileId],
+        winboxId: current.winboxId,
+      };
     });
-  }
-
-  function validateAdditionalAddressRows(primaryAddress: string): Record<string, string> {
-    const errors: Record<string, string> = {};
-    const seen = new Set<string>();
-    const primary = normalizeDeviceLookupValue(primaryAddress);
-    if (primary) {
-      seen.add(primary);
-    }
-
-    form.additionalAddresses.forEach((address, index) => {
-      const probePortsErr = validateProbePorts(address.probePorts);
-      if (probePortsErr) {
-        errors[`additionalAddressProbePorts${index}`] = probePortsErr;
-      }
-
-      const trimmed = address.address.trim();
-      if (trimmed === '') {
-        return;
-      }
-      const validationError = validateIPOrHostname(trimmed);
-      if (validationError) {
-        errors[`additionalAddress${index}`] = validationError;
-        return;
-      }
-      const normalized = normalizeDeviceLookupValue(trimmed);
-      if (seen.has(normalized)) {
-        errors[`additionalAddress${index}`] = 'Duplicate device address';
-        return;
-      }
-      seen.add(normalized);
-    });
-
-    return errors;
-  }
-
-  async function assignSelectedCredentials(deviceId: string) {
-    if (selectedCredentialProfileIds.length === 0) return;
-
-    for (const profileId of selectedCredentialProfileIds) {
-      await assignCredentialProfile(deviceId, profileId);
-    }
-    if (
-      winboxCredentialProfileId &&
-      selectedCredentialProfileIds.includes(winboxCredentialProfileId)
-    ) {
-      await setWinBoxProfile(deviceId, winboxCredentialProfileId);
-    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (inFlightSubmitRef.current) return;
+
     if (isVirtual) {
       // Validate virtual mode fields
       const errors: Record<string, string> = {};
@@ -443,36 +499,51 @@ export function AddDevicePanel({
       }
       setError(null);
       const payload = buildCreatePayloadForCurrentScope();
-      const mapAddressConflict = currentMapAddressConflictMessage(payload);
-      if (mapAddressConflict) {
-        setError(mapAddressConflict);
-        return;
-      }
-      setLoading(true);
-      try {
-        const created = await createDevice(payload);
-        await addDeviceToCurrentMap(created.id);
-        onDeviceAdded(created.id);
-      } catch (err) {
-        const duplicateAddResult = await addExistingDeviceToCurrentMapOnDuplicate(err, payload);
-        if (duplicateAddResult.status === 'added') {
-          onDeviceAdded(duplicateAddResult.deviceId);
+      if (!createdDeviceIdRef.current) {
+        const mapAddressConflict = currentMapAddressConflictMessage(payload);
+        if (mapAddressConflict) {
+          setError(mapAddressConflict);
           return;
         }
-        if (duplicateAddResult.status === 'error') return;
-        if (err instanceof ServerError) {
-          setError(
-            err.correlationId
-              ? `Something went wrong (ref: ${err.correlationId})`
-              : 'Something went wrong',
-          );
-        } else if (err instanceof ValidationError) {
-          setError(err.message);
+      }
+
+      inFlightSubmitRef.current = true;
+      setLoading(true);
+      let failedStep: 'create' | 'map' = 'create';
+      try {
+        let deviceId = createdDeviceIdRef.current;
+        if (!deviceId) {
+          const created = await createDevice(payload);
+          if (!mountedRef.current) return;
+          deviceId = created.id;
+          createdDeviceIdRef.current = deviceId;
+        }
+        failedStep = 'map';
+        await addDeviceToCurrentMap(deviceId);
+        if (!mountedRef.current) return;
+        resetPartialSubmitProgress();
+        onDeviceAdded(deviceId);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (failedStep === 'create') {
+          const duplicateAddResult = await addExistingDeviceToCurrentMapOnDuplicate(err, payload);
+          if (!mountedRef.current) return;
+          if (duplicateAddResult.status === 'added') {
+            resetPartialSubmitProgress();
+            onDeviceAdded(duplicateAddResult.deviceId);
+            return;
+          }
+          if (duplicateAddResult.status === 'error') return;
+          setError(formatSubmitError(err, 'Failed to add virtual node.'));
         } else {
-          setError(err instanceof Error ? err.message : 'Failed to add virtual node.');
+          const detail = formatSubmitError(err, 'Failed to add virtual node to map.');
+          setError(`Virtual node was created, but adding it to this map failed: ${detail}`);
         }
       } finally {
-        setLoading(false);
+        inFlightSubmitRef.current = false;
+        if (mountedRef.current) {
+          setLoading(false);
+        }
       }
       return;
     }
@@ -483,7 +554,12 @@ export function AddDevicePanel({
     if (hostnameErr) errors['hostname'] = hostnameErr;
     const probePortsErr = validateProbePorts(form.probePorts);
     if (probePortsErr) errors['probePorts'] = probePortsErr;
-    Object.assign(errors, validateAdditionalAddressRows(form.hostname.trim()));
+    Object.assign(
+      errors,
+      validateAdditionalAddressRows(form.additionalAddresses, form.hostname.trim(), {
+        includeProbePorts: true,
+      }),
+    );
     const displayNameErr = validateMaxLength(form.displayName, MAX_STRING_LENGTH, 'Display name');
     if (displayNameErr) errors['displayName'] = displayNameErr;
     if (usesPrometheus) {
@@ -512,37 +588,61 @@ export function AddDevicePanel({
 
     setError(null);
     const payload = buildCreatePayloadForCurrentScope();
-    const mapAddressConflict = currentMapAddressConflictMessage(payload);
-    if (mapAddressConflict) {
-      setError(mapAddressConflict);
-      return;
-    }
-    setLoading(true);
-    try {
-      const created = await createDevice(payload);
-      await assignSelectedCredentials(created.id);
-      await addDeviceToCurrentMap(created.id);
-      onDeviceAdded(created.id);
-    } catch (err) {
-      const duplicateAddResult = await addExistingDeviceToCurrentMapOnDuplicate(err, payload);
-      if (duplicateAddResult.status === 'added') {
-        onDeviceAdded(duplicateAddResult.deviceId);
+    if (!createdDeviceIdRef.current) {
+      const mapAddressConflict = currentMapAddressConflictMessage(payload);
+      if (mapAddressConflict) {
+        setError(mapAddressConflict);
         return;
       }
-      if (duplicateAddResult.status === 'error') return;
-      if (err instanceof ServerError) {
+    }
+
+    inFlightSubmitRef.current = true;
+    setLoading(true);
+    let failedStep: 'create' | 'credentials' | 'map' = 'create';
+    try {
+      let deviceId = createdDeviceIdRef.current;
+      if (!deviceId) {
+        const created = await createDevice(payload);
+        if (!mountedRef.current) return;
+        deviceId = created.id;
+        createdDeviceIdRef.current = deviceId;
+      }
+      failedStep = 'credentials';
+      await assignSelectedCredentials(deviceId);
+      if (!mountedRef.current) return;
+      failedStep = 'map';
+      await addDeviceToCurrentMap(deviceId);
+      if (!mountedRef.current) return;
+      resetPartialSubmitProgress();
+      onDeviceAdded(deviceId);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (failedStep === 'create') {
+        const duplicateAddResult = await addExistingDeviceToCurrentMapOnDuplicate(err, payload);
+        if (!mountedRef.current) return;
+        if (duplicateAddResult.status === 'added') {
+          resetPartialSubmitProgress();
+          onDeviceAdded(duplicateAddResult.deviceId);
+          return;
+        }
+        if (duplicateAddResult.status === 'error') return;
+        setError(formatSubmitError(err, 'Failed to add device.'));
+      } else if (failedStep === 'credentials') {
+        const detail = formatSubmitError(err, 'Failed to assign credentials.');
         setError(
-          err.correlationId
-            ? `Something went wrong (ref: ${err.correlationId})`
-            : 'Something went wrong',
+          `Device was created, but assigning credentials failed: ${detail}. Retry to finish setup.`,
         );
-      } else if (err instanceof ValidationError) {
-        setError(err.message);
       } else {
-        setError(err instanceof Error ? err.message : 'Failed to add device.');
+        const detail = formatSubmitError(err, 'Failed to add device to map.');
+        setError(
+          `Device was created, but adding it to this map failed: ${detail}. Retry to finish setup.`,
+        );
       }
     } finally {
-      setLoading(false);
+      inFlightSubmitRef.current = false;
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }
 
@@ -554,6 +654,7 @@ export function AddDevicePanel({
 
   return (
     <form
+      noValidate
       onSubmit={(e) => {
         void handleSubmit(e);
       }}
@@ -710,8 +811,8 @@ export function AddDevicePanel({
       ) : (
         <>
           {/* Prometheus unavailable warning */}
-          {prometheusCheckDone && !prometheusAvailable && (
-            <div className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-400">
+          {prometheusAvailable === false && (
+            <div className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
               Prometheus is not configured or unreachable. Only SNMP Direct is available.
             </div>
           )}
@@ -759,116 +860,15 @@ export function AddDevicePanel({
             )}
           </div>
 
-          <div className="space-y-3 rounded-lg bg-surface-high p-3">
-            <div className="flex items-center justify-between gap-3">
-              <p className={labelClass}>Additional addresses</p>
-              <button
-                type="button"
-                onClick={addAdditionalAddress}
-                className="rounded-lg bg-elevated px-3 py-1.5 text-xs font-medium text-on-bg-secondary transition-colors hover:text-on-bg"
-              >
-                Add address
-              </button>
-            </div>
-            {form.additionalAddresses.map((address, index) => (
-              <div
-                key={deviceAddressFormRowKey(address)}
-                data-testid={`additional-address-row-${index + 1}`}
-                className="space-y-3 rounded-lg bg-elevated p-3"
-              >
-                <div className="space-y-1">
-                  <span className="text-xs text-on-bg-secondary">Address</span>
-                  <input
-                    id={`additional-address-${index}`}
-                    aria-label={`Additional address ${index + 1}`}
-                    type="text"
-                    value={address.address}
-                    onChange={(e) => {
-                      updateAdditionalAddress(index, { address: e.target.value });
-                      setFieldError(`additionalAddress${index}`, null);
-                    }}
-                    onBlur={handleBlur(`additionalAddress${index}`, () => {
-                      const trimmed = address.address.trim();
-                      return trimmed ? validateIPOrHostname(trimmed) : null;
-                    })}
-                    placeholder="192.0.2.10 or oob-router"
-                    className={`${inputClass}${fieldErrors[`additionalAddress${index}`] ? ' border-status-down' : ''}`}
-                  />
-                  {fieldErrors[`additionalAddress${index}`] && (
-                    <p className="mt-1 text-xs text-status-down">
-                      {fieldErrors[`additionalAddress${index}`]}
-                    </p>
-                  )}
-                </div>
-                <div className="space-y-2">
-                  <div className="space-y-1">
-                    <span className="text-xs text-on-bg-secondary">Role</span>
-                    <select
-                      id={`additional-address-role-${index}`}
-                      aria-label={`Address role ${index + 1}`}
-                      value={address.role}
-                      onChange={(e) =>
-                        updateAdditionalAddress(index, {
-                          role: e.target.value as SecondaryDeviceAddressRole,
-                        })
-                      }
-                      className={selectClass}
-                    >
-                      <option value="management">Management</option>
-                      <option value="backup">Backup</option>
-                      <option value="monitoring">Monitoring</option>
-                      <option value="other">Other</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <span className="text-xs text-on-bg-secondary">Label</span>
-                    <input
-                      id={`additional-address-label-${index}`}
-                      aria-label={`Address label ${index + 1}`}
-                      type="text"
-                      value={address.label}
-                      onChange={(e) => updateAdditionalAddress(index, { label: e.target.value })}
-                      placeholder="OOB"
-                      className={inputClass}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <span className="text-xs text-on-bg-secondary">Probe ports</span>
-                    <input
-                      id={`additional-address-probe-ports-${index}`}
-                      aria-label={`Address probe ports ${index + 1}`}
-                      type="text"
-                      value={address.probePorts}
-                      onChange={(e) => {
-                        updateAdditionalAddress(index, { probePorts: e.target.value });
-                        setFieldError(`additionalAddressProbePorts${index}`, null);
-                      }}
-                      onBlur={handleBlur(`additionalAddressProbePorts${index}`, () =>
-                        validateProbePorts(address.probePorts),
-                      )}
-                      placeholder="2222"
-                      className={`${inputClass}${fieldErrors[`additionalAddressProbePorts${index}`] ? ' border-status-down' : ''}`}
-                    />
-                    {fieldErrors[`additionalAddressProbePorts${index}`] && (
-                      <p className="mt-1 text-xs text-status-down">
-                        {fieldErrors[`additionalAddressProbePorts${index}`]}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => removeAdditionalAddress(index)}
-                      aria-label={`Remove address ${index + 1}`}
-                      className="rounded-lg bg-surface px-3 py-2 text-xs font-medium text-on-bg-secondary transition-colors hover:text-on-bg"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
+          <AdditionalAddressesEditor
+            addresses={form.additionalAddresses}
+            fieldErrors={fieldErrors}
+            idPrefix="additional-address"
+            rowTestIdPrefix="additional-address-row"
+            validateAddressOnBlur
+            onAddressesChange={(additionalAddresses) => updateForm({ additionalAddresses })}
+            onFieldError={setFieldError}
+          />
 
           {/* Metrics & Collection Mode */}
           <div className="space-y-2">
@@ -879,12 +879,11 @@ export function AddDevicePanel({
               className={selectClass}
             >
               <option value="snmp">SNMP Direct</option>
-              <option value="prometheus" disabled={!prometheusAvailable}>
-                Prometheus{!prometheusAvailable ? ' (unavailable)' : ''}
+              <option value="prometheus" disabled={prometheusDisabled}>
+                {formatPrometheusOptionLabel('Prometheus', prometheusAvailable)}
               </option>
-              <option value="prometheus_snmp_fallback" disabled={!prometheusAvailable}>
-                Prometheus + SNMP Fallback
-                {!prometheusAvailable ? ' (unavailable)' : ''}
+              <option value="prometheus_snmp_fallback" disabled={prometheusDisabled}>
+                {formatPrometheusOptionLabel('Prometheus + SNMP Fallback', prometheusAvailable)}
               </option>
             </select>
             {form.metricsMode === 'prometheus' && (
@@ -981,165 +980,17 @@ export function AddDevicePanel({
 
           {/* SNMP Credentials — visible when metrics source uses SNMP */}
           {usesSNMP && (
-            <div className="space-y-3 bg-surface-high rounded-lg p-3">
-              <p className={labelClass}>SNMP Credentials</p>
-
-              {profiles.length > 0 && (
-                <div className="space-y-1">
-                  <label className="text-xs text-on-bg-secondary">Load from Profile</label>
-                  <select
-                    defaultValue=""
-                    onChange={(e) => {
-                      void applyProfile(e.target.value);
-                      e.target.value = '';
-                    }}
-                    className={selectClass}
-                  >
-                    <option value="" disabled>
-                      Select a credential profile...
-                    </option>
-                    {profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} (SNMP {p.snmp.version})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              <div className="space-y-1">
-                <label className="text-xs text-on-bg-secondary">Version</label>
-                <select
-                  value={form.snmp.version}
-                  onChange={(e) =>
-                    updateSnmp({
-                      version: e.target.value as DeviceFormModel['snmp']['version'],
-                    })
-                  }
-                  className={selectClass}
-                >
-                  <option value="2c">v2c</option>
-                  <option value="3">v3</option>
-                </select>
-              </div>
-
-              {!isV3 && (
-                <div className="space-y-1">
-                  <label className="text-xs text-on-bg-secondary">Community</label>
-                  <input
-                    type="text"
-                    value={form.snmp.community}
-                    onChange={(e) => {
-                      updateSnmp({ community: e.target.value });
-                      setFieldError('community', null);
-                    }}
-                    onBlur={handleBlur('community', () =>
-                      validateMaxLength(form.snmp.community, MAX_STRING_LENGTH, 'Community string'),
-                    )}
-                    placeholder="public"
-                    className={`${inputClass}${fieldErrors['community'] ? ' border-status-down' : ''}`}
-                  />
-                  {fieldErrors['community'] && (
-                    <p className="mt-1 text-xs text-status-down">{fieldErrors['community']}</p>
-                  )}
-                </div>
-              )}
-
-              {isV3 && (
-                <div className="space-y-2">
-                  <div className="space-y-1">
-                    <label className="text-xs text-on-bg-secondary">Username</label>
-                    <input
-                      type="text"
-                      value={form.snmp.username}
-                      onChange={(e) => {
-                        updateSnmp({ username: e.target.value });
-                        setFieldError('username', null);
-                      }}
-                      onBlur={handleBlur('username', () =>
-                        validateMaxLength(form.snmp.username, MAX_STRING_LENGTH, 'Username'),
-                      )}
-                      placeholder="snmpv3user"
-                      className={`${inputClass}${fieldErrors['username'] ? ' border-status-down' : ''}`}
-                    />
-                    {fieldErrors['username'] && (
-                      <p className="mt-1 text-xs text-status-down">{fieldErrors['username']}</p>
-                    )}
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-xs text-on-bg-secondary">Security Level</label>
-                    <select
-                      value={form.snmp.securityLevel}
-                      onChange={(e) => updateSnmp({ securityLevel: e.target.value })}
-                      className={selectClass}
-                    >
-                      <option value="noAuthNoPriv">No Auth, No Privacy</option>
-                      <option value="authNoPriv">Auth, No Privacy</option>
-                      <option value="authPriv">Auth + Privacy</option>
-                    </select>
-                  </div>
-
-                  {needsAuth && (
-                    <>
-                      <div className="space-y-1">
-                        <label className="text-xs text-on-bg-secondary">Auth Protocol</label>
-                        <select
-                          value={form.snmp.authProtocol}
-                          onChange={(e) => updateSnmp({ authProtocol: e.target.value })}
-                          className={selectClass}
-                        >
-                          <option value="SHA">SHA</option>
-                          <option value="MD5">MD5</option>
-                          <option value="SHA-224">SHA-224</option>
-                          <option value="SHA-256">SHA-256</option>
-                          <option value="SHA-384">SHA-384</option>
-                          <option value="SHA-512">SHA-512</option>
-                        </select>
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-xs text-on-bg-secondary">Auth Key</label>
-                        <input
-                          type="password"
-                          value={form.snmp.authPassword}
-                          onChange={(e) => updateSnmp({ authPassword: e.target.value })}
-                          placeholder="Authentication passphrase"
-                          autoComplete="new-password"
-                          className={inputClass}
-                        />
-                      </div>
-                    </>
-                  )}
-
-                  {needsPriv && (
-                    <>
-                      <div className="space-y-1">
-                        <label className="text-xs text-on-bg-secondary">Encryption Protocol</label>
-                        <select
-                          value={form.snmp.privProtocol}
-                          onChange={(e) => updateSnmp({ privProtocol: e.target.value })}
-                          className={selectClass}
-                        >
-                          <option value="AES">AES</option>
-                          <option value="DES">DES</option>
-                        </select>
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-xs text-on-bg-secondary">Encryption Key</label>
-                        <input
-                          type="password"
-                          value={form.snmp.privPassword}
-                          onChange={(e) => updateSnmp({ privPassword: e.target.value })}
-                          placeholder="Privacy passphrase"
-                          autoComplete="new-password"
-                          className={inputClass}
-                        />
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
+            <SnmpCredentialsFields
+              variant="create"
+              snmp={form.snmp}
+              profiles={profiles}
+              fieldErrors={fieldErrors}
+              onSnmpChange={updateSnmp}
+              onFieldError={setFieldError}
+              onProfileSelected={(profileId) => {
+                void applyProfile(profileId);
+              }}
+            />
           )}
 
           <div className="space-y-2">
@@ -1164,22 +1015,14 @@ export function AddDevicePanel({
             )}
           </div>
 
-          <div className="space-y-2">
-            <label className={labelClass}>
-              Vendor <span className="text-on-bg-secondary/50">(optional)</span>
-            </label>
-            <select
-              value={form.vendor}
-              onChange={(e) => updateForm({ vendor: e.target.value })}
-              className={selectClass}
-            >
-              <option value="">— Select vendor —</option>
-              <option value="mikrotik">MikroTik</option>
-            </select>
-            <p className="text-xs text-on-bg-secondary/70">
-              Vendor tag determines backup commands and metric queries.
-            </p>
-          </div>
+          <VendorSelect
+            value={form.vendor}
+            optional
+            containerClassName="space-y-2"
+            helpTextClassName="text-xs text-on-bg-secondary/70"
+            selectClassName={selectClass}
+            onChange={(vendor) => updateForm({ vendor })}
+          />
 
           <div className="space-y-3 bg-surface-high rounded-lg p-3">
             <p className={labelClass}>Credentials</p>
@@ -1190,7 +1033,7 @@ export function AddDevicePanel({
             ) : (
               <div className="space-y-2">
                 {credentialProfiles.map((profile) => {
-                  const selected = selectedCredentialProfileIds.includes(profile.id);
+                  const selected = credentialSelection.selectedIds.includes(profile.id);
                   return (
                     <div key={profile.id} className="rounded-lg bg-elevated px-3 py-2">
                       <label className="flex items-center gap-2">
@@ -1213,8 +1056,13 @@ export function AddDevicePanel({
                           <input
                             type="radio"
                             name="add-device-winbox-profile"
-                            checked={winboxCredentialProfileId === profile.id}
-                            onChange={() => setWinboxCredentialProfileId(profile.id)}
+                            checked={credentialSelection.winboxId === profile.id}
+                            onChange={() =>
+                              setCredentialSelection((current) => ({
+                                ...current,
+                                winboxId: profile.id,
+                              }))
+                            }
                             aria-label={`Use ${profile.name} for WinBox`}
                             className="h-3.5 w-3.5 accent-primary"
                           />
@@ -1231,85 +1079,23 @@ export function AddDevicePanel({
       )}
 
       {/* Areas multi-select -- shared between both modes */}
-      {areas.length > 0 && (
-        <div className="space-y-2">
-          <label className={labelClass}>
-            Area <span className="text-on-bg-secondary/50">(optional)</span>
-          </label>
-          {form.areaIds.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {form.areaIds.map((id) => {
-                const area = areas.find((a) => a.id === id);
-                if (!area) return null;
-                return (
-                  <span
-                    key={id}
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium text-on-bg"
-                    style={{
-                      backgroundColor: `${area.color}25`,
-                      border: `1px solid ${area.color}60`,
-                    }}
-                  >
-                    <span
-                      className="inline-block h-2 w-2 rounded-full"
-                      style={{ backgroundColor: area.color }}
-                    />
-                    {area.name}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateForm({
-                          areaIds: form.areaIds.filter((areaId) => areaId !== id),
-                        })
-                      }
-                      className="ml-0.5 text-on-bg-secondary hover:text-on-bg"
-                    >
-                      <svg
-                        className="w-3 h-3"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={2}
-                          d="M6 18L18 6M6 6l12 12"
-                        />
-                      </svg>
-                    </button>
-                  </span>
-                );
-              })}
-            </div>
-          )}
-          {areas.filter((a) => !form.areaIds.includes(a.id)).length > 0 && (
-            <select
-              value=""
-              onChange={(e) => {
-                if (e.target.value) {
-                  updateForm({ areaIds: [...form.areaIds, e.target.value] });
-                }
-              }}
-              className={selectClass}
-            >
-              <option value="">
-                {form.areaIds.length === 0 ? 'Unassigned - select area...' : 'Add another area...'}
-              </option>
-              {areas
-                .filter((a) => !form.areaIds.includes(a.id))
-                .map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-            </select>
-          )}
-        </div>
-      )}
+      <AreaMultiSelect
+        areas={areas}
+        selectedAreaIds={form.areaIds}
+        label="Area"
+        optional
+        hideWhenEmpty
+        hideSelectWhenAllAssigned
+        containerClassName="space-y-2"
+        selectClassName={selectClass}
+        onChange={(areaIds) => updateForm({ areaIds })}
+      />
 
       {error && (
-        <p className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down">
+        <p
+          role="alert"
+          className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+        >
           {error}
         </p>
       )}

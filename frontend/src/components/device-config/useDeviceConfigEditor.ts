@@ -1,6 +1,6 @@
 /**
- * Coordinates device config editor editor state for device configuration.
- * Keeps validation, save preparation, and cleanup behavior outside presentational sections.
+ * Coordinates device config editor state for device configuration.
+ * Keeps validation, save preparation, dirty-state protection, and cleanup behavior outside presentational sections.
  */
 import {
   type Dispatch,
@@ -8,6 +8,8 @@ import {
   type MutableRefObject,
   type SetStateAction,
   useEffect,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -26,6 +28,7 @@ import {
   validateMaxLength,
   validateRequired,
 } from '../../utils/validation';
+import { validateAdditionalAddressRows } from '../forms/AdditionalAddressesEditor';
 import {
   applySNMPProfile,
   createDeviceConfigFormModel,
@@ -191,38 +194,6 @@ function deviceAddressPayloadHasChanges(
   });
 }
 
-function validateAdditionalAddressRows(
-  form: DeviceFormModel,
-  primaryAddress: string,
-): Record<string, string> {
-  const errors: Record<string, string> = {};
-  const seen = new Set<string>();
-  const primary = normalizeAddressLookupValue(primaryAddress);
-  if (primary) {
-    seen.add(primary);
-  }
-
-  form.additionalAddresses.forEach((address, index) => {
-    const trimmed = address.address.trim();
-    if (trimmed === '') {
-      return;
-    }
-    const validationError = validateIPOrHostname(trimmed);
-    if (validationError) {
-      errors[`additionalAddress${index}`] = validationError;
-      return;
-    }
-    const normalized = normalizeAddressLookupValue(trimmed);
-    if (seen.has(normalized)) {
-      errors[`additionalAddress${index}`] = 'Duplicate device address';
-      return;
-    }
-    seen.add(normalized);
-  });
-
-  return errors;
-}
-
 function deviceConfigGlobalPayloadHasChanges(
   device: Device,
   payload: DeviceUpdatePayload,
@@ -273,13 +244,82 @@ function normalizeMapVisualColor(color: string | null | undefined): string | nul
   return color ? normalizeVirtualNodeColor(color) : null;
 }
 
+function isDeviceConfigFormDirty(form: DeviceFormModel, baseline: DeviceFormModel): boolean {
+  if (
+    form.mode !== baseline.mode ||
+    form.hostname !== baseline.hostname ||
+    form.ip !== baseline.ip ||
+    form.probePorts !== baseline.probePorts ||
+    form.displayName !== baseline.displayName ||
+    form.notes !== baseline.notes ||
+    form.vendor !== baseline.vendor ||
+    form.metricsMode !== baseline.metricsMode ||
+    form.topologyDiscoveryMode !== baseline.topologyDiscoveryMode ||
+    form.prometheus.labelName !== baseline.prometheus.labelName ||
+    form.prometheus.labelValue !== baseline.prometheus.labelValue ||
+    form.virtual.subtype !== baseline.virtual.subtype ||
+    normalizeMapVisualColor(form.virtual.visualColor) !==
+      normalizeMapVisualColor(baseline.virtual.visualColor) ||
+    !sameAreaIds(form.areaIds, baseline.areaIds)
+  ) {
+    return true;
+  }
+
+  if (
+    form.snmp.version !== baseline.snmp.version ||
+    form.snmp.community !== baseline.snmp.community ||
+    form.snmp.username !== baseline.snmp.username ||
+    form.snmp.securityLevel !== baseline.snmp.securityLevel ||
+    form.snmp.authProtocol !== baseline.snmp.authProtocol ||
+    form.snmp.authPassword !== baseline.snmp.authPassword ||
+    form.snmp.privProtocol !== baseline.snmp.privProtocol ||
+    form.snmp.privPassword !== baseline.snmp.privPassword
+  ) {
+    return true;
+  }
+
+  if (form.additionalAddresses.length !== baseline.additionalAddresses.length) {
+    return true;
+  }
+
+  for (let i = 0; i < form.additionalAddresses.length; i += 1) {
+    const current = form.additionalAddresses[i];
+    const base = baseline.additionalAddresses[i];
+    if (
+      current.address !== base.address ||
+      current.role !== base.role ||
+      current.label !== base.label ||
+      (current.probePorts ?? '') !== (base.probePorts ?? '')
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function formatEditError(err: unknown): string {
+  if (err instanceof ServerError) {
+    return err.correlationId
+      ? `Something went wrong (ref: ${err.correlationId})`
+      : 'Something went wrong';
+  }
+  if (err instanceof ValidationError) {
+    return err.message;
+  }
+  return err instanceof Error ? err.message : 'Failed to update device.';
+}
+
 function showSaved(
   setter: Dispatch<SetStateAction<boolean>>,
   timerRef: MutableRefObject<number | null>,
 ) {
   setter(true);
   if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-  timerRef.current = window.setTimeout(() => setter(false), 2000);
+  timerRef.current = window.setTimeout(() => {
+    timerRef.current = null;
+    setter(false);
+  }, 2000);
 }
 
 /** Coordinates device config editor behavior for the device configuration workflow. */
@@ -290,24 +330,58 @@ export function useDeviceConfigEditor({
   onDeviceUpdated,
   isVirtual,
 }: DeviceConfigEditorOptions) {
-  const [form, setForm] = useState(() => createDeviceConfigFormModel(device, Boolean(isVirtual)));
+  const virtualMode = Boolean(isVirtual);
+  const [formState, setFormState] = useState(() => {
+    const initial = createDeviceConfigFormModel(device, virtualMode);
+    return { form: initial, baseline: initial };
+  });
+  const form = formState.form;
+  const baselineForm = formState.baseline;
+
   const [editLoading, setEditLoading] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [editSaved, setEditSaved] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [externalUpdateAvailable, setExternalUpdateAvailable] = useState(false);
+
+  const mountedRef = useRef(true);
   const editSavedTimerRef = useRef<number | null>(null);
   const applyProfileGenerationRef = useRef(0);
   const saveGenerationRef = useRef(0);
+  const activeSaveIdRef = useRef(0);
+  const inFlightSaveRef = useRef(false);
 
   const usesPrometheus =
     form.metricsMode === 'prometheus' || form.metricsMode === 'prometheus_snmp_fallback';
   const usesSNMP = form.metricsMode === 'snmp' || form.metricsMode === 'prometheus_snmp_fallback';
-  const deviceConfigSyncKey = buildDeviceConfigSyncKey(device, Boolean(isVirtual));
-  const deviceConfigSyncKeyRef = useRef(deviceConfigSyncKey);
-  deviceConfigSyncKeyRef.current = deviceConfigSyncKey;
+
+  const deviceConfigSyncKey = useMemo(
+    () => buildDeviceConfigSyncKey(device, virtualMode),
+    [device, virtualMode],
+  );
+  const isDirty = useMemo(() => isDeviceConfigFormDirty(form, baselineForm), [form, baselineForm]);
+
+  const activeDeviceIdRef = useRef(device.id);
+  const activeIsVirtualRef = useRef(virtualMode);
+  const isDirtyRef = useRef(isDirty);
+  const lastDeviceIdentityRef = useRef({ deviceId: device.id, isVirtual: virtualMode });
+  const lastAppliedSyncKeyRef = useRef(deviceConfigSyncKey);
+  const lastCommittedSyncKeyRef = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    activeDeviceIdRef.current = device.id;
+    activeIsVirtualRef.current = virtualMode;
+    isDirtyRef.current = isDirty;
+  }, [device.id, virtualMode, isDirty]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      saveGenerationRef.current += 1;
+      activeSaveIdRef.current += 1;
+      applyProfileGenerationRef.current += 1;
+      inFlightSaveRef.current = false;
       if (editSavedTimerRef.current !== null) {
         window.clearTimeout(editSavedTimerRef.current);
         editSavedTimerRef.current = null;
@@ -316,24 +390,37 @@ export function useDeviceConfigEditor({
   }, []);
 
   function updateForm(update: Partial<DeviceFormModel>) {
-    setForm((current) => ({ ...current, ...update }));
+    setFormState((current) => ({
+      ...current,
+      form: { ...current.form, ...update },
+    }));
   }
 
   function updateSnmp(update: Partial<DeviceFormModel['snmp']>) {
-    setForm((current) => ({ ...current, snmp: { ...current.snmp, ...update } }));
+    setFormState((current) => ({
+      ...current,
+      form: { ...current.form, snmp: { ...current.form.snmp, ...update } },
+    }));
   }
 
   function updatePrometheus(update: Partial<DeviceFormModel['prometheus']>) {
-    setForm((current) => ({ ...current, prometheus: { ...current.prometheus, ...update } }));
+    setFormState((current) => ({
+      ...current,
+      form: { ...current.form, prometheus: { ...current.form.prometheus, ...update } },
+    }));
   }
 
   function updateVirtual(update: Partial<DeviceFormModel['virtual']>) {
-    setForm((current) => ({ ...current, virtual: { ...current.virtual, ...update } }));
+    setFormState((current) => ({
+      ...current,
+      form: { ...current.form, virtual: { ...current.form.virtual, ...update } },
+    }));
   }
 
   function setFieldError(field: string, err: string | null) {
     setFieldErrors((prev) => {
       if (err) return { ...prev, [field]: err };
+      if (!(field in prev)) return prev;
       const next = { ...prev };
       delete next[field];
       return next;
@@ -349,39 +436,116 @@ export function useDeviceConfigEditor({
 
   function validateDisplayNameField(value: string): string | null {
     return (
-      (isVirtual ? validateRequired(value, 'Display Name') : null) ??
+      (virtualMode ? validateRequired(value, 'Display Name') : null) ??
       validateMaxLength(value, MAX_STRING_LENGTH, 'Display name')
     );
   }
 
   function validateIPField(value: string): string | null {
-    return validateIPOrHostname(value.trim());
+    const trimmed = value.trim();
+    if (virtualMode && trimmed === '') {
+      return null;
+    }
+    return validateIPOrHostname(trimmed);
+  }
+
+  function reloadExternalUpdate() {
+    const nextForm = createDeviceConfigFormModel(device, virtualMode);
+    lastAppliedSyncKeyRef.current = deviceConfigSyncKey;
+    lastCommittedSyncKeyRef.current = null;
+    setFormState({ form: nextForm, baseline: nextForm });
+    setFieldErrors({});
+    setEditError(null);
+    setExternalUpdateAvailable(false);
+  }
+
+  function dismissExternalUpdate() {
+    lastAppliedSyncKeyRef.current = deviceConfigSyncKey;
+    setExternalUpdateAvailable(false);
   }
 
   useEffect(() => {
-    saveGenerationRef.current += 1;
-    setForm(createDeviceConfigFormModel(device, Boolean(isVirtual)));
-    setFieldErrors({});
-    setEditLoading(false);
-  }, [deviceConfigSyncKey, isVirtual]);
+    const identityChanged =
+      lastDeviceIdentityRef.current.deviceId !== device.id ||
+      lastDeviceIdentityRef.current.isVirtual !== virtualMode;
+
+    if (identityChanged) {
+      lastDeviceIdentityRef.current = { deviceId: device.id, isVirtual: virtualMode };
+      lastAppliedSyncKeyRef.current = deviceConfigSyncKey;
+      lastCommittedSyncKeyRef.current = null;
+      saveGenerationRef.current += 1;
+      activeSaveIdRef.current += 1;
+      applyProfileGenerationRef.current += 1;
+      inFlightSaveRef.current = false;
+      const nextForm = createDeviceConfigFormModel(device, virtualMode);
+      setFormState({ form: nextForm, baseline: nextForm });
+      setFieldErrors({});
+      setEditError(null);
+      setEditLoading(false);
+      setExternalUpdateAvailable(false);
+      return;
+    }
+
+    if (deviceConfigSyncKey === lastAppliedSyncKeyRef.current) {
+      return;
+    }
+
+    // Never clobber or cancel an active save when a mid-save WebSocket update arrives.
+    if (inFlightSaveRef.current) {
+      return;
+    }
+
+    if (lastCommittedSyncKeyRef.current === deviceConfigSyncKey) {
+      lastAppliedSyncKeyRef.current = deviceConfigSyncKey;
+      lastCommittedSyncKeyRef.current = null;
+      const nextBaseline = createDeviceConfigFormModel(device, virtualMode);
+      if (!isDirtyRef.current) {
+        setFormState({ form: nextBaseline, baseline: nextBaseline });
+        setFieldErrors({});
+        setExternalUpdateAvailable(false);
+      } else {
+        setFormState((current) => ({ ...current, baseline: nextBaseline }));
+      }
+      return;
+    }
+
+    if (!isDirtyRef.current) {
+      lastAppliedSyncKeyRef.current = deviceConfigSyncKey;
+      const nextForm = createDeviceConfigFormModel(device, virtualMode);
+      setFormState({ form: nextForm, baseline: nextForm });
+      setFieldErrors({});
+      setExternalUpdateAvailable(false);
+      return;
+    }
+
+    setExternalUpdateAvailable(true);
+  }, [device, deviceConfigSyncKey, virtualMode]);
 
   async function applyProfile(profileId: string) {
-    const revealSyncKey = deviceConfigSyncKey;
+    const revealDeviceId = device.id;
+    const revealIsVirtual = virtualMode;
     const revealGeneration = applyProfileGenerationRef.current + 1;
     applyProfileGenerationRef.current = revealGeneration;
     setEditError(null);
     try {
       const revealed = await revealSNMPProfile(profileId, 'apply SNMP profile to device config');
       if (
-        deviceConfigSyncKeyRef.current !== revealSyncKey ||
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== revealDeviceId ||
+        activeIsVirtualRef.current !== revealIsVirtual ||
         applyProfileGenerationRef.current !== revealGeneration
       ) {
         return;
       }
-      setForm((current) => applySNMPProfile(current, revealed));
+      setFormState((current) => ({
+        ...current,
+        form: applySNMPProfile(current.form, revealed),
+      }));
     } catch (err) {
       if (
-        deviceConfigSyncKeyRef.current !== revealSyncKey ||
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== revealDeviceId ||
+        activeIsVirtualRef.current !== revealIsVirtual ||
         applyProfileGenerationRef.current !== revealGeneration
       ) {
         return;
@@ -392,24 +556,22 @@ export function useDeviceConfigEditor({
 
   async function handleEditSave(e: FormEvent) {
     e.preventDefault();
-    if (readOnly) return;
+    if (readOnly || inFlightSaveRef.current) return;
 
     const errors: Record<string, string> = {};
     const trimmedIP = form.ip.trim();
-    if (!(isVirtual && trimmedIP === '')) {
-      const ipErr = validateIPOrHostname(trimmedIP);
-      if (ipErr) errors['ip'] = ipErr;
-    }
-    if (!isVirtual) {
-      Object.assign(errors, validateAdditionalAddressRows(form, trimmedIP));
+    const ipErr = validateIPField(trimmedIP);
+    if (ipErr) errors['ip'] = ipErr;
+
+    if (!virtualMode) {
+      Object.assign(
+        errors,
+        validateAdditionalAddressRows(form.additionalAddresses, trimmedIP, {
+          includeProbePorts: true,
+        }),
+      );
       const probePortsErr = validateProbePorts(form.probePorts);
       if (probePortsErr) errors['probePorts'] = probePortsErr;
-      form.additionalAddresses.forEach((address, index) => {
-        const addressProbePortsErr = validateProbePorts(address.probePorts);
-        if (addressProbePortsErr) {
-          errors[`additionalAddressProbePorts${index}`] = addressProbePortsErr;
-        }
-      });
     }
     const displayNameErr = validateDisplayNameField(form.displayName);
     if (displayNameErr) errors['displayName'] = displayNameErr;
@@ -439,63 +601,112 @@ export function useDeviceConfigEditor({
       return;
     }
 
-    const saveSyncKey = deviceConfigSyncKey;
+    const saveDeviceId = device.id;
+    const saveIsVirtual = virtualMode;
+    const saveId = activeSaveIdRef.current + 1;
+    activeSaveIdRef.current = saveId;
     const saveGeneration = saveGenerationRef.current + 1;
     saveGenerationRef.current = saveGeneration;
+    inFlightSaveRef.current = true;
+
     const isCurrentSave = () =>
-      deviceConfigSyncKeyRef.current === saveSyncKey &&
+      mountedRef.current &&
+      activeDeviceIdRef.current === saveDeviceId &&
+      activeIsVirtualRef.current === saveIsVirtual &&
+      activeSaveIdRef.current === saveId &&
       saveGenerationRef.current === saveGeneration;
 
     setEditLoading(true);
     setEditError(null);
+
+    let persistedDevice = device;
+    let globalUpdated = false;
+    let areasUpdated = false;
+    let failedStep: 'global' | 'areas' | 'visual_color' = 'global';
+
     try {
       const payload = buildUpdateDevicePayload(device, form);
       const mapScopedAreaEdit = Boolean(mapContext);
+      const mapScopedAreaChanged =
+        mapScopedAreaEdit && !sameAreaIds(device.area_ids ?? [], form.areaIds);
       const nextVisualColor = normalizeMapVisualColor(form.virtual.visualColor);
       const currentVisualColor = normalizeMapVisualColor(device.map_visual_color);
       const mapScopedVisualColorEdit =
-        Boolean(isVirtual && mapContext) && nextVisualColor !== currentVisualColor;
+        Boolean(virtualMode && mapContext) && nextVisualColor !== currentVisualColor;
+      const hasMapScopedMutation = mapScopedAreaChanged || mapScopedVisualColorEdit;
       const { area_ids: _areaIds, ...payloadWithoutAreaIds } = payload;
       const globalPayload = mapScopedAreaEdit ? payloadWithoutAreaIds : payload;
       const shouldUpdateGlobal =
-        !mapScopedVisualColorEdit || deviceConfigGlobalPayloadHasChanges(device, globalPayload);
-      const updatedGlobal = shouldUpdateGlobal
-        ? await updateDevice(device.id, globalPayload)
-        : device;
-      if (!isCurrentSave()) return;
-      if (mapScopedAreaEdit && mapContext && !sameAreaIds(device.area_ids ?? [], form.areaIds)) {
+        !hasMapScopedMutation || deviceConfigGlobalPayloadHasChanges(device, globalPayload);
+
+      if (shouldUpdateGlobal) {
+        failedStep = 'global';
+        persistedDevice = await updateDevice(device.id, globalPayload);
+        if (!isCurrentSave()) return;
+        globalUpdated = true;
+      }
+
+      if (mapScopedAreaChanged && mapContext) {
+        failedStep = 'areas';
         await updateCanvasMapDeviceAreas(mapContext.mapId, {
           device_ids: [device.id],
           area_ids: form.areaIds,
         });
         if (!isCurrentSave()) return;
+        areasUpdated = true;
+        persistedDevice = { ...persistedDevice, area_ids: [...form.areaIds] };
       }
+
       if (mapScopedVisualColorEdit && mapContext) {
+        failedStep = 'visual_color';
         await updateCanvasMapDeviceVisualColor(mapContext.mapId, device.id, {
           visual_color: nextVisualColor,
         });
         if (!isCurrentSave()) return;
+        persistedDevice = { ...persistedDevice, map_visual_color: nextVisualColor };
       }
+
       const updated = mapScopedAreaEdit
-        ? { ...updatedGlobal, area_ids: [...form.areaIds], map_visual_color: nextVisualColor }
-        : updatedGlobal;
+        ? { ...persistedDevice, area_ids: [...form.areaIds], map_visual_color: nextVisualColor }
+        : persistedDevice;
+      const nextForm = createDeviceConfigFormModel(updated, virtualMode);
+      const nextSyncKey = buildDeviceConfigSyncKey(updated, virtualMode);
+      lastCommittedSyncKeyRef.current = null;
+      lastAppliedSyncKeyRef.current = nextSyncKey;
+      setFormState({ form: nextForm, baseline: nextForm });
+      setExternalUpdateAvailable(false);
       showSaved(setEditSaved, editSavedTimerRef);
       onDeviceUpdated(updated);
     } catch (err) {
       if (!isCurrentSave()) return;
-      if (err instanceof ServerError) {
-        setEditError(
-          err.correlationId
-            ? `Something went wrong (ref: ${err.correlationId})`
-            : 'Something went wrong',
-        );
-      } else if (err instanceof ValidationError) {
-        setEditError(err.message);
+      const baseMessage = formatEditError(err);
+
+      if (globalUpdated || areasUpdated) {
+        const partialSyncKey = buildDeviceConfigSyncKey(persistedDevice, virtualMode);
+        lastCommittedSyncKeyRef.current = partialSyncKey;
+        const nextBaseline = createDeviceConfigFormModel(persistedDevice, virtualMode);
+        setFormState((current) => ({ ...current, baseline: nextBaseline }));
+        onDeviceUpdated(persistedDevice);
+
+        if (failedStep === 'areas') {
+          setEditError(`Device settings were saved, but updating map areas failed: ${baseMessage}`);
+        } else if (failedStep === 'visual_color') {
+          const savedPrefix =
+            globalUpdated && areasUpdated
+              ? 'Device settings and map areas were saved'
+              : globalUpdated
+                ? 'Device settings were saved'
+                : 'Map areas were saved';
+          setEditError(`${savedPrefix}, but updating virtual node color failed: ${baseMessage}`);
+        } else {
+          setEditError(baseMessage);
+        }
       } else {
-        setEditError(err instanceof Error ? err.message : 'Failed to update device.');
+        setEditError(baseMessage);
       }
     } finally {
       if (isCurrentSave()) {
+        inFlightSaveRef.current = false;
         setEditLoading(false);
       }
     }
@@ -508,6 +719,8 @@ export function useDeviceConfigEditor({
     editError,
     editSaved,
     usesSNMP,
+    isDirty,
+    externalUpdateAvailable,
     deviceConfigSyncKey,
     updateForm,
     updateSnmp,
@@ -519,5 +732,7 @@ export function useDeviceConfigEditor({
     validateDisplayNameField,
     applyProfile,
     handleEditSave,
+    reloadExternalUpdate,
+    dismissExternalUpdate,
   };
 }

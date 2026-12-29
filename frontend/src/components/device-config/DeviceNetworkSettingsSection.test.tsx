@@ -399,4 +399,77 @@ describe('DeviceNetworkSettingsSection', () => {
       screen.getByPlaceholderText('SNMP Community (leave blank to keep current)'),
     ).toBeDisabled();
   });
+
+  it('shows checking state while Prometheus health check is pending', () => {
+    renderSection();
+
+    expect(screen.getByRole('option', { name: 'Prometheus (checking…)' })).toBeDisabled();
+    expect(
+      screen.getByRole('option', { name: 'Prometheus + SNMP Fallback (checking…)' }),
+    ).toBeDisabled();
+    expect(screen.queryByText('Prometheus (unavailable)')).not.toBeInTheDocument();
+  });
+
+  it('keys additional address errors by stable formId so removing row 0 does not shift its error onto row 1', () => {
+    const onFieldError = vi.fn();
+    const row1 = {
+      formId: 'row-a',
+      address: 'bad!!',
+      role: 'backup' as const,
+      label: 'First',
+      probePorts: '0',
+    };
+    const row2 = {
+      formId: 'row-b',
+      address: '192.0.2.20',
+      role: 'monitoring' as const,
+      label: 'Second',
+      probePorts: '22',
+    };
+
+    const { rerender } = render(
+      <DeviceNetworkSettingsSection
+        device={mockDevice()}
+        form={{
+          ...createDeviceConfigFormModel(mockDevice(), false),
+          additionalAddresses: [row1, row2],
+        }}
+        fieldErrors={{
+          'additionalAddress:row-a': 'Invalid IP address or hostname',
+          'additionalAddressProbePorts:row-a': 'Ports must be between 1 and 65535',
+        }}
+        onFormChange={vi.fn()}
+        onPrometheusChange={vi.fn()}
+        onSnmpChange={vi.fn()}
+        onFieldError={onFieldError}
+        onSNMPProfileSelected={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Invalid IP address or hostname')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address 1' }));
+
+    expect(onFieldError).toHaveBeenCalledWith('additionalAddress:row-a', null);
+    expect(onFieldError).toHaveBeenCalledWith('additionalAddressProbePorts:row-a', null);
+
+    rerender(
+      <DeviceNetworkSettingsSection
+        device={mockDevice()}
+        form={{
+          ...createDeviceConfigFormModel(mockDevice(), false),
+          additionalAddresses: [row2],
+        }}
+        fieldErrors={{}}
+        onFormChange={vi.fn()}
+        onPrometheusChange={vi.fn()}
+        onSnmpChange={vi.fn()}
+        onFieldError={onFieldError}
+        onSNMPProfileSelected={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText('Invalid IP address or hostname')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ports must be between 1 and 65535')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Additional address 1')).toHaveValue('192.0.2.20');
+  });
 });

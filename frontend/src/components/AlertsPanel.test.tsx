@@ -1,7 +1,7 @@
 /**
  * Exercises alerts panel component behavior so refactors preserve the documented contract.
  */
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AlertsPanel, alertRowKey } from './AlertsPanel';
 import type { AlertsPanelModel } from './panelModels';
@@ -219,5 +219,34 @@ describe('AlertsPanel (COMP-06)', () => {
     );
 
     expect(queryByText('Prometheus diagnostics unavailable')).not.toBeInTheDocument();
+  });
+
+  it('keeps alertRowKey stable across mutable summary and label changes', () => {
+    const first = mockAlert({ deviceLabel: 'core-1', summary: 'CPU at 91%' });
+    const updated = mockAlert({ deviceLabel: 'core-1-renamed', summary: 'CPU at 97%' });
+
+    expect(alertRowKey(first, 'firing', 0)).toBe('firing:dev-1:HighCPU');
+    expect(alertRowKey(updated, 'firing', 0)).toBe('firing:dev-1:HighCPU');
+    expect(alertRowKey(first, 'firing', 1)).toBe('firing:dev-1:HighCPU:1');
+  });
+
+  it('windows large outage lists above 100 alerts and expands on Show more', () => {
+    const firingAlerts = Array.from({ length: 130 }, (_, index) =>
+      mockAlert({
+        deviceId: `dev-${index}`,
+        deviceLabel: `router-${index}`,
+        alertName: 'DeviceUnreachable',
+      }),
+    );
+
+    const { container } = render(
+      <AlertsPanel model={mockModel({ activeAlertCount: 130, firingAlerts })} />,
+    );
+
+    expect(container.querySelectorAll('.bg-elevated')).toHaveLength(100);
+    expect(screen.getByText('Showing 100 of 130 active alerts')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show more (30 remaining)' }));
+    expect(container.querySelectorAll('.bg-elevated')).toHaveLength(130);
   });
 });

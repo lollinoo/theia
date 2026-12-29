@@ -129,7 +129,7 @@ describe('useDeviceConfigEditor', () => {
     expect(result.current.fieldErrors['displayName']).toBe('Display name is too long');
   });
 
-  it('preserves in-progress form edits for runtime-only changes and resets for config changes', () => {
+  it('preserves dirty form edits on external config updates and exposes reload/dismiss actions', () => {
     const { result, rerender } = renderEditor({
       device: mockDevice({ tags: { display_name: 'Core router' } }),
     });
@@ -149,6 +149,50 @@ describe('useDeviceConfigEditor', () => {
 
     expect(result.current.form.displayName).toBe('Unsaved local edit');
     expect(result.current.fieldErrors['displayName']).toBe('Display name is too long');
+    expect(result.current.externalUpdateAvailable).toBe(false);
+
+    rerender({
+      device: mockDevice({ tags: { display_name: 'Distribution router' } }),
+      readOnly: false,
+      isVirtual: undefined,
+      mapContext: undefined,
+      onDeviceUpdated: vi.fn(),
+    });
+
+    expect(result.current.form.displayName).toBe('Unsaved local edit');
+    expect(result.current.fieldErrors['displayName']).toBe('Display name is too long');
+    expect(result.current.externalUpdateAvailable).toBe(true);
+
+    act(() => {
+      result.current.dismissExternalUpdate();
+    });
+
+    expect(result.current.form.displayName).toBe('Unsaved local edit');
+    expect(result.current.externalUpdateAvailable).toBe(false);
+
+    rerender({
+      device: mockDevice({ tags: { display_name: 'Edge router' } }),
+      readOnly: false,
+      isVirtual: undefined,
+      mapContext: undefined,
+      onDeviceUpdated: vi.fn(),
+    });
+
+    expect(result.current.externalUpdateAvailable).toBe(true);
+
+    act(() => {
+      result.current.reloadExternalUpdate();
+    });
+
+    expect(result.current.form.displayName).toBe('Edge router');
+    expect(result.current.fieldErrors).toEqual({});
+    expect(result.current.externalUpdateAvailable).toBe(false);
+  });
+
+  it('automatically syncs external config updates when the form is clean', () => {
+    const { result, rerender } = renderEditor({
+      device: mockDevice({ tags: { display_name: 'Core router' } }),
+    });
 
     rerender({
       device: mockDevice({ tags: { display_name: 'Distribution router' } }),
@@ -159,7 +203,7 @@ describe('useDeviceConfigEditor', () => {
     });
 
     expect(result.current.form.displayName).toBe('Distribution router');
-    expect(result.current.fieldErrors).toEqual({});
+    expect(result.current.externalUpdateAvailable).toBe(false);
   });
 
   it('blocks save on validation errors and does not call updateDevice', async () => {
@@ -177,7 +221,32 @@ describe('useDeviceConfigEditor', () => {
     expect(apiMocks.updateDevice).not.toHaveBeenCalled();
   });
 
-  it('saves physical map-scoped areas without sending global area_ids', async () => {
+  it('skips global updateDevice when only map-scoped areas change', async () => {
+    const onDeviceUpdated = vi.fn();
+    const { result } = renderEditor({
+      mapContext: { mapId: 'map-1', mapName: 'Backbone' },
+      onDeviceUpdated,
+    });
+
+    act(() => {
+      result.current.updateForm({ areaIds: ['area-1'] });
+    });
+
+    await act(async () => {
+      await result.current.handleEditSave(submitEvent());
+    });
+
+    expect(apiMocks.updateDevice).not.toHaveBeenCalled();
+    expect(apiMocks.updateCanvasMapDeviceAreas).toHaveBeenCalledWith('map-1', {
+      device_ids: ['dev-1'],
+      area_ids: ['area-1'],
+    });
+    expect(onDeviceUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'dev-1', area_ids: ['area-1'] }),
+    );
+  });
+
+  it('saves physical global fields and map-scoped areas without sending global area_ids', async () => {
     const onDeviceUpdated = vi.fn();
     const updatedDevice = mockDevice({ notes: 'Updated globally' });
     apiMocks.updateDevice.mockResolvedValueOnce(updatedDevice);
@@ -187,7 +256,7 @@ describe('useDeviceConfigEditor', () => {
     });
 
     act(() => {
-      result.current.updateForm({ areaIds: ['area-1'] });
+      result.current.updateForm({ notes: 'Updated globally', areaIds: ['area-1'] });
     });
 
     await act(async () => {
@@ -203,7 +272,7 @@ describe('useDeviceConfigEditor', () => {
       area_ids: ['area-1'],
     });
     expect(onDeviceUpdated).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'dev-1', area_ids: ['area-1'] }),
+      expect.objectContaining({ id: 'dev-1', notes: 'Updated globally', area_ids: ['area-1'] }),
     );
   });
 
@@ -386,18 +455,18 @@ describe('useDeviceConfigEditor', () => {
     expect(onDeviceUpdated).toHaveBeenCalledWith(updatedDevice);
   });
 
-  it('continues map-scoped save after polling-only device refresh', async () => {
+  it('continues map-scoped save after mid-save WebSocket config and polling updates', async () => {
     const save = deferred<Device>();
     const onDeviceUpdated = vi.fn();
     apiMocks.updateDevice.mockReturnValueOnce(save.promise);
     const { result, rerender } = renderEditor({
-      device: mockDevice({ area_ids: [] }),
+      device: mockDevice({ area_ids: [], notes: null }),
       mapContext: { mapId: 'map-1', mapName: 'Backbone' },
       onDeviceUpdated,
     });
 
     act(() => {
-      result.current.updateForm({ areaIds: ['area-1'] });
+      result.current.updateForm({ notes: 'New note', areaIds: ['area-1'] });
     });
 
     let savePromise: Promise<void> | undefined;
@@ -410,9 +479,11 @@ describe('useDeviceConfigEditor', () => {
       expect.not.objectContaining({ area_ids: expect.anything() }),
     );
 
+    // Simulate a WebSocket update arriving mid-save changing deviceConfigSyncKey
     rerender({
       device: mockDevice({
         area_ids: [],
+        notes: 'New note',
         poll_interval_override: 60,
         polling_enabled: false,
       }),
@@ -423,7 +494,7 @@ describe('useDeviceConfigEditor', () => {
     });
 
     await act(async () => {
-      save.resolve(mockDevice({ area_ids: [] }));
+      save.resolve(mockDevice({ area_ids: [], notes: 'New note' }));
       await savePromise;
     });
 
@@ -432,8 +503,95 @@ describe('useDeviceConfigEditor', () => {
       area_ids: ['area-1'],
     });
     expect(onDeviceUpdated).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'dev-1', area_ids: ['area-1'] }),
+      expect.objectContaining({ id: 'dev-1', notes: 'New note', area_ids: ['area-1'] }),
     );
+  });
+
+  it('still executes Step 2 areas and Step 3 visual color when a WS update fires mid-save', async () => {
+    const save = deferred<Device>();
+    const onDeviceUpdated = vi.fn();
+    apiMocks.updateDevice.mockReturnValueOnce(save.promise);
+    const virtualDevice = mockDevice({
+      device_type: 'virtual',
+      ip: '',
+      metrics_source: 'none',
+      tags: { display_name: 'Cloud A', virtual_subtype: 'cloud' },
+      area_ids: [],
+      map_visual_color: null,
+    });
+    const { result, rerender } = renderEditor({
+      device: virtualDevice,
+      isVirtual: true,
+      mapContext: { mapId: 'map-1', mapName: 'Backbone' },
+      onDeviceUpdated,
+    });
+
+    act(() => {
+      result.current.updateForm({ displayName: 'Cloud B', areaIds: ['area-2'] });
+      result.current.updateVirtual({ visualColor: '#FF00AA' });
+    });
+
+    let savePromise: Promise<void> | undefined;
+    act(() => {
+      savePromise = result.current.handleEditSave(submitEvent());
+    });
+
+    rerender({
+      device: {
+        ...virtualDevice,
+        tags: { display_name: 'Cloud B', virtual_subtype: 'cloud' },
+      },
+      readOnly: false,
+      isVirtual: true,
+      mapContext: { mapId: 'map-1', mapName: 'Backbone' },
+      onDeviceUpdated,
+    });
+
+    await act(async () => {
+      save.resolve({
+        ...virtualDevice,
+        tags: { display_name: 'Cloud B', virtual_subtype: 'cloud' },
+      });
+      await savePromise;
+    });
+
+    expect(apiMocks.updateCanvasMapDeviceAreas).toHaveBeenCalledWith('map-1', {
+      device_ids: ['dev-1'],
+      area_ids: ['area-2'],
+    });
+    expect(apiMocks.updateCanvasMapDeviceVisualColor).toHaveBeenCalledWith('map-1', 'dev-1', {
+      visual_color: '#FF00AA',
+    });
+    expect(onDeviceUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({ area_ids: ['area-2'], map_visual_color: '#FF00AA' }),
+    );
+  });
+
+  it('invokes onDeviceUpdated with persisted global device and reports partial-save error when Step 2 fails', async () => {
+    const onDeviceUpdated = vi.fn();
+    const updatedGlobal = mockDevice({ notes: 'Saved note', area_ids: [] });
+    apiMocks.updateDevice.mockResolvedValueOnce(updatedGlobal);
+    apiMocks.updateCanvasMapDeviceAreas.mockRejectedValueOnce(new Error('map locked'));
+
+    const { result } = renderEditor({
+      mapContext: { mapId: 'map-1', mapName: 'Backbone' },
+      onDeviceUpdated,
+    });
+
+    act(() => {
+      result.current.updateForm({ notes: 'Saved note', areaIds: ['area-1'] });
+    });
+
+    await act(async () => {
+      await result.current.handleEditSave(submitEvent());
+    });
+
+    expect(onDeviceUpdated).toHaveBeenCalledWith(updatedGlobal);
+    expect(result.current.editError).toBe(
+      'Device settings were saved, but updating map areas failed: map locked',
+    );
+    expect(result.current.editSaved).toBe(false);
+    expect(result.current.form.areaIds).toEqual(['area-1']);
   });
 
   it('saves virtual map-scoped visual color without a global update when only color changed', async () => {
@@ -744,5 +902,116 @@ describe('useDeviceConfigEditor', () => {
       clearTimeoutSpy.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it('ignores in-flight save resolution after unmount without calling onDeviceUpdated or scheduling timers', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    try {
+      const pendingSave = deferred<Device>();
+      const onDeviceUpdated = vi.fn();
+      apiMocks.updateDevice.mockReturnValueOnce(pendingSave.promise);
+      const { result, unmount } = renderEditor({ onDeviceUpdated });
+
+      let savePromise: Promise<void> | undefined;
+      act(() => {
+        savePromise = result.current.handleEditSave(submitEvent());
+      });
+
+      unmount();
+      setTimeoutSpy.mockClear();
+
+      await act(async () => {
+        pendingSave.resolve(mockDevice({ notes: 'late' }));
+        await savePromise;
+      });
+
+      expect(onDeviceUpdated).not.toHaveBeenCalled();
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+    } finally {
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents double-submit while a save is already in flight', async () => {
+    const pendingSave = deferred<Device>();
+    apiMocks.updateDevice.mockReturnValueOnce(pendingSave.promise);
+    const { result } = renderEditor();
+
+    let firstPromise: Promise<void> | undefined;
+    let secondPromise: Promise<void> | undefined;
+    act(() => {
+      firstPromise = result.current.handleEditSave(submitEvent());
+      secondPromise = result.current.handleEditSave(submitEvent());
+    });
+
+    expect(apiMocks.updateDevice).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pendingSave.resolve(mockDevice());
+      await Promise.all([firstPromise, secondPromise]);
+    });
+  });
+
+  it('applies revealed SNMP profile even when a WS config update arrives mid-reveal for the same device', async () => {
+    const reveal = deferred<SNMPProfile>();
+    apiMocks.revealSNMPProfile.mockReturnValueOnce(reveal.promise);
+    const { result, rerender } = renderEditor({
+      device: mockDevice({ id: 'dev-1', notes: null }),
+    });
+
+    let applyPromise: Promise<void> | undefined;
+    act(() => {
+      applyPromise = result.current.applyProfile('profile-1');
+    });
+
+    rerender({
+      device: mockDevice({ id: 'dev-1', notes: 'Updated externally' }),
+      readOnly: false,
+      isVirtual: undefined,
+      mapContext: undefined,
+      onDeviceUpdated: vi.fn(),
+    });
+
+    await act(async () => {
+      reveal.resolve({
+        id: 'profile-1',
+        name: 'Core v3',
+        description: '',
+        snmp: {
+          version: '3',
+          username: 'snmp-user',
+          security_level: 'authPriv',
+          auth_protocol: 'SHA',
+          auth_password: 'auth-secret',
+          priv_protocol: 'AES',
+          priv_password: 'priv-secret',
+        },
+        created_at: '',
+        updated_at: '',
+      });
+      await applyPromise;
+    });
+
+    expect(result.current.form.snmp.username).toBe('snmp-user');
+    expect(result.current.form.snmp.authPassword).toBe('auth-secret');
+  });
+
+  it('treats blank IP as valid for virtual devices in validateIPField', () => {
+    const virtualEditor = renderEditor({
+      device: mockDevice({ device_type: 'virtual', ip: '' }),
+      isVirtual: true,
+    });
+    expect(virtualEditor.result.current.validateIPField('')).toBeNull();
+    expect(virtualEditor.result.current.validateIPField('   ')).toBeNull();
+    expect(virtualEditor.result.current.validateIPField('not valid!!')).toBe(
+      'Invalid IP address or hostname',
+    );
+
+    const physicalEditor = renderEditor({ device: mockDevice(), isVirtual: false });
+    expect(physicalEditor.result.current.validateIPField('')).toBe(
+      'IP address or hostname is required',
+    );
   });
 });

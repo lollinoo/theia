@@ -315,4 +315,74 @@ describe('deviceFormSubmitters', () => {
     expect(authNoPrivPayload.snmp).not.toHaveProperty('priv_protocol');
     expect(authNoPrivPayload.snmp).not.toHaveProperty('priv_password');
   });
+
+  it('filters blank additional address rows before computing sequential priorities', () => {
+    const payload = buildCreateDevicePayload({
+      ...createAddDeviceFormModel(),
+      hostname: 'router-01',
+      ip: '10.0.0.1',
+      additionalAddresses: [
+        { address: '   ', role: 'management', label: 'blank', probePorts: '' },
+        { address: '192.0.2.10', role: 'backup', label: 'OOB', probePorts: '' },
+        { address: '', role: 'monitoring', label: 'blank-2', probePorts: '' },
+        { address: '192.0.2.20', role: 'monitoring', label: 'Mon', probePorts: '' },
+      ],
+    });
+
+    expect(payload.addresses).toEqual([
+      {
+        address: '10.0.0.1',
+        role: 'primary',
+        is_primary: true,
+        priority: 0,
+      },
+      {
+        address: '192.0.2.10',
+        role: 'backup',
+        label: 'OOB',
+        is_primary: false,
+        priority: 10,
+      },
+      {
+        address: '192.0.2.20',
+        role: 'monitoring',
+        label: 'Mon',
+        is_primary: false,
+        priority: 20,
+      },
+    ]);
+  });
+
+  it('clears existing address probe ports case-insensitively on update', () => {
+    const device = mockDevice({
+      addresses: [
+        {
+          id: 'addr-backup',
+          device_id: 'dev-1',
+          address: 'OOB-Router.Example.COM',
+          label: 'OOB',
+          role: 'backup',
+          is_primary: false,
+          priority: 10,
+          probe_ports: [2222],
+        },
+      ],
+    });
+    const payload = buildUpdateDevicePayload(device, {
+      ...createDeviceConfigFormModel(device, false),
+      additionalAddresses: [
+        {
+          address: 'oob-router.example.com',
+          role: 'backup',
+          label: 'OOB',
+          probePorts: '',
+        },
+      ],
+    });
+
+    expect(payload.addresses?.[1]).toMatchObject({
+      address: 'oob-router.example.com',
+      probe_ports: null,
+    });
+  });
 });

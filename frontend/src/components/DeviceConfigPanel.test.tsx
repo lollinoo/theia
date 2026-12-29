@@ -789,7 +789,7 @@ describe('DeviceConfigPanel', () => {
     });
   });
 
-  it('saves saved-map area assignments through map membership without mutating global areas', async () => {
+  it('saves saved-map area assignments through map membership without calling global updateDevice when only areas changed', async () => {
     const { fetchAreas, updateCanvasMapDeviceAreas, updateDevice } = await import('../api/client');
     const onDeviceUpdated = vi.fn();
     const mapArea = {
@@ -801,7 +801,6 @@ describe('DeviceConfigPanel', () => {
       created_at: '2026-01-01T00:00:00Z',
       updated_at: '2026-01-01T00:00:00Z',
     };
-    (updateDevice as ReturnType<typeof vi.fn>).mockResolvedValueOnce(mockDevice());
 
     render(
       <DeviceConfigPanel
@@ -826,12 +825,56 @@ describe('DeviceConfigPanel', () => {
         area_ids: ['map-area-1'],
       }),
     );
+    expect(updateDevice).not.toHaveBeenCalled();
+    expect(onDeviceUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'dev-1', area_ids: ['map-area-1'] }),
+    );
+  });
+
+  it('saves global fields without area_ids and updates map-scoped areas when both change', async () => {
+    const { updateCanvasMapDeviceAreas, updateDevice } = await import('../api/client');
+    const onDeviceUpdated = vi.fn();
+    const mapArea = {
+      id: 'map-area-1',
+      name: 'Map Local Area',
+      description: '',
+      color: '#2979FF',
+      device_count: 0,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    (updateDevice as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      mockDevice({ notes: 'Rack B' }),
+    );
+
+    render(
+      <DeviceConfigPanel
+        device={mockDevice()}
+        areas={[mapArea]}
+        mapContext={{ mapId: 'map-1', mapName: 'Backbone' }}
+        onDeviceUpdated={onDeviceUpdated}
+        onDeviceDeleted={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Device Notes'), { target: { value: 'Rack B' } });
+    fireEvent.change(screen.getByDisplayValue('Unassigned - select area...'), {
+      target: { value: 'map-area-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() =>
+      expect(updateCanvasMapDeviceAreas).toHaveBeenCalledWith('map-1', {
+        device_ids: ['dev-1'],
+        area_ids: ['map-area-1'],
+      }),
+    );
     expect(updateDevice).toHaveBeenCalledWith(
       'dev-1',
       expect.not.objectContaining({ area_ids: expect.anything() }),
     );
     expect(onDeviceUpdated).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'dev-1', area_ids: ['map-area-1'] }),
+      expect.objectContaining({ id: 'dev-1', notes: 'Rack B', area_ids: ['map-area-1'] }),
     );
   });
 
@@ -1373,5 +1416,115 @@ describe('DeviceConfigPanel — Credentials section', () => {
     await waitFor(() => {
       expect(onWinBoxAvailabilityChange).toHaveBeenLastCalledWith(true);
     });
+  });
+});
+
+describe('DeviceConfigPanel — audit regression protections', () => {
+  beforeEach(async () => {
+    const { fetchDeviceCredentialProfiles } = await import('../api/client');
+    (fetchDeviceCredentialProfiles as ReturnType<typeof vi.fn>).mockImplementation(
+      () => new Promise<never>(() => {}),
+    );
+  });
+
+  it('shows non-destructive external-update banner with Reload and Dismiss when dirty form receives external config change', () => {
+    const { rerender } = render(
+      <DeviceConfigPanel
+        device={mockDevice({ tags: { display_name: 'Core router' } })}
+        onDeviceUpdated={vi.fn()}
+        onDeviceDeleted={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByDisplayValue('Core router'), {
+      target: { value: 'My unsaved draft' },
+    });
+
+    rerender(
+      <DeviceConfigPanel
+        device={mockDevice({ tags: { display_name: 'External router' } })}
+        onDeviceUpdated={vi.fn()}
+        onDeviceDeleted={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByDisplayValue('My unsaved draft')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/Device updated externally/i);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('My unsaved draft')).toBeInTheDocument();
+
+    rerender(
+      <DeviceConfigPanel
+        device={mockDevice({ tags: { display_name: 'External router 2' } })}
+        onDeviceUpdated={vi.fn()}
+        onDeviceDeleted={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('status')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('External router 2')).toBeInTheDocument();
+  });
+
+  it('does not show a required error when blurring an empty IP input on a virtual node', () => {
+    render(
+      <DeviceConfigPanel
+        device={mockDevice({
+          device_type: 'virtual',
+          ip: '',
+          metrics_source: 'none',
+          tags: { display_name: 'ISP Cloud', virtual_subtype: 'cloud' },
+        })}
+        isVirtual
+        onDeviceUpdated={vi.fn()}
+        onDeviceDeleted={vi.fn()}
+      />,
+    );
+
+    const ipInput = screen.getByPlaceholderText('IP Address');
+    fireEvent.blur(ipInput);
+
+    expect(screen.queryByText('IP address or hostname is required')).not.toBeInTheDocument();
+    expect(ipInput.className).not.toContain('border-status-down');
+  });
+
+  it('does not cancel pending debounced polling edits when unrelated device config fields update over WS', async () => {
+    vi.useFakeTimers();
+    try {
+      const { updateDevice } = await import('../api/client');
+      (updateDevice as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+        mockDevice({ poll_interval_override: 30 }),
+      );
+
+      const { rerender } = render(
+        <DeviceConfigPanel
+          device={mockDevice({ notes: 'initial' })}
+          onDeviceUpdated={vi.fn()}
+          onDeviceDeleted={vi.fn()}
+        />,
+      );
+
+      fireEvent.change(screen.getByDisplayValue('Use device default'), { target: { value: '30' } });
+
+      // Unrelated config change arrives over WebSocket before the 500ms polling debounce finishes
+      rerender(
+        <DeviceConfigPanel
+          device={mockDevice({ notes: 'updated externally via WS' })}
+          onDeviceUpdated={vi.fn()}
+          onDeviceDeleted={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+
+      expect(updateDevice).toHaveBeenCalledWith('dev-1', { poll_interval_override: 30 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

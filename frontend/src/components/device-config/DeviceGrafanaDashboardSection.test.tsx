@@ -383,4 +383,91 @@ describe('DeviceGrafanaDashboardSection', () => {
     expect(screen.getByRole('combobox', { name: /dashboard profile/i })).toBeDisabled();
     expect(screen.getByPlaceholderText('Optional custom URL override')).toBeDisabled();
   });
+
+  it('surfaces inline error when saving Grafana dashboard override fails', async () => {
+    const { saveDeviceGrafanaDashboardOverride } = await import('../../api/client');
+    (saveDeviceGrafanaDashboardOverride as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('Grafana save rejected'),
+    );
+
+    render(<DeviceGrafanaDashboardSection device={mockDevice()} />);
+    const profileSelect = await waitForLoadedProfileSelect();
+
+    fireEvent.change(profileSelect, { target: { value: 'grafana-profile-1' } });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Grafana save rejected');
+  });
+
+  it('validates custom URL before saving when Dashboard Profile changes', async () => {
+    const { saveDeviceGrafanaDashboardOverride } = await import('../../api/client');
+
+    render(<DeviceGrafanaDashboardSection device={mockDevice()} />);
+    const profileSelect = await waitForLoadedProfileSelect();
+
+    fireEvent.change(screen.getByPlaceholderText('Optional custom URL override'), {
+      target: { value: 'not-a-valid-url' },
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('URL must start with http:// or https://');
+
+    fireEvent.change(profileSelect, { target: { value: 'grafana-profile-1' } });
+
+    expect(saveDeviceGrafanaDashboardOverride).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('URL must start with http:// or https://');
+  });
+
+  it('does not clobber user-edited URL when initial fetch resolves late', async () => {
+    const { fetchGrafanaDashboardConfig, fetchSettings } = await import('../../api/client');
+    let resolveSettings: (value: Record<string, string>) => void = () => {};
+    let resolveConfig: (value: GrafanaDashboardConfig) => void = () => {};
+    (fetchSettings as ReturnType<typeof vi.fn>).mockReturnValueOnce(
+      new Promise<Record<string, string>>((resolve) => {
+        resolveSettings = resolve;
+      }),
+    );
+    (fetchGrafanaDashboardConfig as ReturnType<typeof vi.fn>).mockReturnValueOnce(
+      new Promise<GrafanaDashboardConfig>((resolve) => {
+        resolveConfig = resolve;
+      }),
+    );
+
+    render(<DeviceGrafanaDashboardSection device={mockDevice()} />);
+
+    const urlInput = screen.getByPlaceholderText('Optional custom URL override');
+    fireEvent.change(urlInput, { target: { value: 'https://grafana.example/d/user-draft' } });
+
+    await act(async () => {
+      resolveSettings({ 'grafana_dashboard_url:dev-1': 'https://grafana.example/d/server-old' });
+      resolveConfig(mockGrafanaConfig());
+    });
+
+    expect(urlInput).toHaveValue('https://grafana.example/d/user-draft');
+  });
+
+  it('ignores an earlier overlapping Grafana save that resolves after a newer save', async () => {
+    const { saveDeviceGrafanaDashboardOverride } = await import('../../api/client');
+    const firstSave = createDeferredSave();
+    const secondSave = createDeferredSave();
+    const onSettingsChange = vi.fn();
+    (saveDeviceGrafanaDashboardOverride as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(firstSave.promise)
+      .mockReturnValueOnce(secondSave.promise);
+
+    render(
+      <DeviceGrafanaDashboardSection device={mockDevice()} onSettingsChange={onSettingsChange} />,
+    );
+    const profileSelect = await waitForLoadedProfileSelect();
+
+    fireEvent.change(profileSelect, { target: { value: 'grafana-profile-1' } });
+    fireEvent.change(profileSelect, { target: { value: '' } });
+
+    await act(async () => {
+      secondSave.resolve();
+    });
+    expect(onSettingsChange).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      firstSave.resolve();
+    });
+    expect(onSettingsChange).toHaveBeenCalledTimes(1);
+  });
 });

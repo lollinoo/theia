@@ -505,4 +505,112 @@ describe('DeviceDetailsPanel', () => {
 
     expect(screen.queryByText('stale promotion failed')).not.toBeInTheDocument();
   });
+
+  it('disables all Use as primary buttons while a promotion request is in flight', async () => {
+    let resolvePromotion: () => void = () => {};
+    const onPromoteAddress = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePromotion = resolve;
+        }),
+    );
+
+    render(
+      <DeviceDetailsPanel
+        device={mockDevice({
+          addresses: [
+            {
+              id: 'addr-1',
+              device_id: 'dev-1',
+              address: '10.0.0.1',
+              label: 'Primary',
+              role: 'primary',
+              is_primary: true,
+              priority: 0,
+              probe_ports: [22],
+            },
+            {
+              id: 'addr-2',
+              device_id: 'dev-1',
+              address: '198.51.100.10',
+              label: 'Backup A',
+              role: 'backup',
+              is_primary: false,
+              priority: 1,
+              probe_ports: [22],
+            },
+            {
+              id: 'addr-3',
+              device_id: 'dev-1',
+              address: '198.51.100.11',
+              label: 'Backup B',
+              role: 'backup',
+              is_primary: false,
+              priority: 2,
+              probe_ports: [22],
+            },
+          ],
+        })}
+        detailMetrics={mockDeviceMetrics()}
+        onPromoteAddress={onPromoteAddress}
+      />,
+    );
+
+    const promoteA = screen.getByRole('button', { name: 'Use 198.51.100.10 as primary' });
+    const promoteB = screen.getByRole('button', { name: 'Use 198.51.100.11 as primary' });
+
+    fireEvent.click(promoteA);
+
+    expect(promoteA).toBeDisabled();
+    expect(promoteB).toBeDisabled();
+
+    fireEvent.click(promoteB);
+    expect(onPromoteAddress).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolvePromotion();
+    });
+
+    expect(promoteA).toBeEnabled();
+    expect(promoteB).toBeEnabled();
+  });
+
+  it('ignores async reachability and promotion completions after unmount', async () => {
+    let resolveProbe: (results: AddressReachabilityResults) => void = () => {};
+    const onCheckAddressReachability = vi.fn(
+      () =>
+        new Promise<AddressReachabilityResults>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+
+    const { unmount } = render(
+      <DeviceDetailsPanel
+        device={mockDevice()}
+        detailMetrics={mockDeviceMetrics()}
+        onCheckAddressReachability={onCheckAddressReachability}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check address reachability' }));
+    unmount();
+
+    await act(async () => {
+      resolveProbe([
+        {
+          address_id: 'addr-1',
+          address: '10.0.0.1',
+          role: 'primary',
+          label: 'Primary',
+          is_primary: true,
+          probe_ports: [22],
+          reachable_ports: [{ port: 22, reachable: true, error: '' }],
+          reachable: true,
+          error: '',
+        },
+      ]);
+    });
+
+    expect(onCheckAddressReachability).toHaveBeenCalledTimes(1);
+  });
 });

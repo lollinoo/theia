@@ -2,7 +2,7 @@
  * Renders device polling section controls within the device configuration workflow.
  * Keeps this section focused on one editable device responsibility.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { updateDevice } from '../../api/client';
 import { ServerError, ValidationError } from '../../api/errors';
 import type { Device, DevicePollClass } from '../../types/api';
@@ -62,19 +62,23 @@ export function DevicePollingSection({
   const [pollingValue, setPollingValue] = useState(initialPollingState.pollingValue);
   const [customPolling, setCustomPolling] = useState(initialPollingState.customPolling);
   const [pollingEnabled, setPollingEnabled] = useState(device.polling_enabled !== false);
+  const [pollingTogglePending, setPollingTogglePending] = useState(false);
   const [savedPolling, setSavedPolling] = useState(false);
   const [pollingError, setPollingError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
   const pollingTimerRef = useRef<number | null>(null);
   const savedPollingTimerRef = useRef<number | null>(null);
   const pollingSaveGenerationRef = useRef(0);
-  const pollingContextKey = JSON.stringify({
-    deviceId: device.id,
-    readOnly,
-    resetKey: resetKey ?? '',
-  });
+  const pollingToggleGenerationRef = useRef(0);
+  const pollingToggleInFlightRef = useRef(false);
+
+  const pollingContextKey = `${device.id}\u0000${readOnly ? '1' : '0'}\u0000${resetKey ?? ''}`;
   const pollingContextKeyRef = useRef(pollingContextKey);
-  pollingContextKeyRef.current = pollingContextKey;
+
+  useLayoutEffect(() => {
+    pollingContextKeyRef.current = pollingContextKey;
+  }, [pollingContextKey]);
 
   function beginPollingSave() {
     pollingSaveGenerationRef.current += 1;
@@ -88,9 +92,30 @@ export function DevicePollingSection({
     pollingSaveGenerationRef.current += 1;
   }
 
+  function beginPollingToggleSave() {
+    pollingToggleGenerationRef.current += 1;
+    return {
+      generation: pollingToggleGenerationRef.current,
+      contextKey: pollingContextKey,
+    };
+  }
+
+  function invalidatePollingToggleSave() {
+    pollingToggleGenerationRef.current += 1;
+  }
+
   function isCurrentPollingSave(save: { generation: number; contextKey: string }): boolean {
     return (
+      mountedRef.current &&
       pollingSaveGenerationRef.current === save.generation &&
+      pollingContextKeyRef.current === save.contextKey
+    );
+  }
+
+  function isCurrentPollingToggleSave(save: { generation: number; contextKey: string }): boolean {
+    return (
+      mountedRef.current &&
+      pollingToggleGenerationRef.current === save.generation &&
       pollingContextKeyRef.current === save.contextKey
     );
   }
@@ -102,6 +127,25 @@ export function DevicePollingSection({
     }
   }
 
+  function clearSavedPollingTimer() {
+    if (savedPollingTimerRef.current !== null) {
+      window.clearTimeout(savedPollingTimerRef.current);
+      savedPollingTimerRef.current = null;
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pollingToggleInFlightRef.current = false;
+      clearPendingPollingUpdate();
+      clearSavedPollingTimer();
+      invalidatePollingSave();
+      invalidatePollingToggleSave();
+    };
+  }, []);
+
   useEffect(() => {
     const nextPollingState = pollingStateFromOverride(device.poll_interval_override);
     setPollingValue(nextPollingState.pollingValue);
@@ -111,13 +155,25 @@ export function DevicePollingSection({
   }, [device.id, device.poll_interval_override, device.polling_enabled, resetKey]);
 
   useEffect(() => {
-    return () => clearPendingPollingUpdate();
+    pollingToggleInFlightRef.current = false;
+    setPollingTogglePending(false);
+    return () => {
+      clearPendingPollingUpdate();
+      clearSavedPollingTimer();
+      invalidatePollingSave();
+      invalidatePollingToggleSave();
+    };
   }, [device.id, readOnly, resetKey]);
 
   function showSaved() {
     setSavedPolling(true);
-    if (savedPollingTimerRef.current !== null) window.clearTimeout(savedPollingTimerRef.current);
-    savedPollingTimerRef.current = window.setTimeout(() => setSavedPolling(false), 2000);
+    clearSavedPollingTimer();
+    savedPollingTimerRef.current = window.setTimeout(() => {
+      savedPollingTimerRef.current = null;
+      if (mountedRef.current) {
+        setSavedPolling(false);
+      }
+    }, 2000);
   }
 
   function schedulePollingUpdate(rawValue: string, isDelete = false) {
@@ -125,10 +181,12 @@ export function DevicePollingSection({
     if (!pollingEnabled) return;
     clearPendingPollingUpdate();
     invalidatePollingSave();
+    const targetDeviceId = device.id;
     pollingTimerRef.current = window.setTimeout(() => {
+      pollingTimerRef.current = null;
       const save = beginPollingSave();
       const pollIntervalOverride = isDelete ? null : Number.parseInt(rawValue, 10);
-      void updateDevice(device.id, { poll_interval_override: pollIntervalOverride })
+      void updateDevice(targetDeviceId, { poll_interval_override: pollIntervalOverride })
         .then((updated) => {
           if (!isCurrentPollingSave(save)) return;
           setPollingError(null);
@@ -149,30 +207,39 @@ export function DevicePollingSection({
   }
 
   async function handlePollingEnabledChange(enabled: boolean) {
-    if (readOnly) return;
+    if (readOnly || pollingToggleInFlightRef.current) return;
     clearPendingPollingUpdate();
+    invalidatePollingSave();
     const previous = pollingEnabled;
+    const targetDeviceId = device.id;
+    pollingToggleInFlightRef.current = true;
+    setPollingTogglePending(true);
     setPollingEnabled(enabled);
     setPollingError(null);
-    const save = beginPollingSave();
+    const save = beginPollingToggleSave();
     try {
-      const updated = await updateDevice(device.id, { polling_enabled: enabled });
-      if (!isCurrentPollingSave(save)) return;
+      const updated = await updateDevice(targetDeviceId, { polling_enabled: enabled });
+      if (!isCurrentPollingToggleSave(save)) return;
       showSaved();
       onDeviceUpdated(updated);
     } catch (error) {
-      if (!isCurrentPollingSave(save)) return;
+      if (!isCurrentPollingToggleSave(save)) return;
       setPollingEnabled(previous);
       if (error instanceof ValidationError || error instanceof ServerError) {
         setPollingError(error.message);
         return;
       }
       setPollingError(error instanceof Error ? error.message : 'Failed to update polling state');
+    } finally {
+      if (isCurrentPollingToggleSave(save)) {
+        pollingToggleInFlightRef.current = false;
+        setPollingTogglePending(false);
+      }
     }
   }
 
   function handlePollingChange(value: string) {
-    if (readOnly) return;
+    if (readOnly || pollingToggleInFlightRef.current) return;
     setPollingValue(value);
     setPollingError(null);
     if (value === 'default') {
@@ -188,7 +255,7 @@ export function DevicePollingSection({
   }
 
   function handleCustomPollingChange(rawValue: string) {
-    if (readOnly) return;
+    if (readOnly || pollingToggleInFlightRef.current) return;
     setCustomPolling(rawValue);
 
     if (!/^\d+$/.test(rawValue)) {
@@ -245,7 +312,7 @@ export function DevicePollingSection({
           aria-label="Continuous Polling"
           aria-checked={pollingEnabled}
           checked={pollingEnabled}
-          disabled={readOnly}
+          disabled={readOnly || pollingTogglePending}
           onChange={(e) => {
             void handlePollingEnabledChange(e.target.checked);
           }}
@@ -254,7 +321,7 @@ export function DevicePollingSection({
       </label>
       <select
         value={pollingValue}
-        disabled={readOnly || !pollingEnabled}
+        disabled={readOnly || !pollingEnabled || pollingTogglePending}
         onChange={(e) => handlePollingChange(e.target.value)}
         className="w-full rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-sm text-on-bg focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
       >
@@ -271,7 +338,7 @@ export function DevicePollingSection({
           max={3600}
           value={customPolling}
           placeholder="Seconds (5-3600)"
-          disabled={readOnly || !pollingEnabled}
+          disabled={readOnly || !pollingEnabled || pollingTogglePending}
           onChange={(e) => handleCustomPollingChange(e.target.value)}
           className="w-full rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-sm text-on-bg focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
         />

@@ -17,6 +17,19 @@ interface DeviceDetailsPanelProps {
   addressReachabilityState?: DeviceAddressReachabilityPanelState;
 }
 
+const percentFormatter = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const utcTimestampFormatter = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+  timeZone: 'UTC',
+  timeZoneName: 'short',
+});
+
 function formatEmpty(value: string | number | null | undefined): string {
   if (value === null || value === undefined || value === '') return '-';
   return String(value);
@@ -24,7 +37,7 @@ function formatEmpty(value: string | number | null | undefined): string {
 
 function formatPercent(value: number | null | undefined): string {
   if (value === null || value === undefined) return '-';
-  return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(value)}%`;
+  return `${percentFormatter.format(value)}%`;
 }
 
 function formatTemperature(value: number | null | undefined): string {
@@ -41,17 +54,7 @@ function formatTimestamp(value: string | null | undefined): string {
   if (!value) return '-';
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return value;
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-    timeZone: 'UTC',
-    timeZoneName: 'short',
-  }).format(parsed);
+  return utcTimestampFormatter.format(parsed);
 }
 
 function formatProbePorts(ports: number[] | null | undefined): string {
@@ -119,12 +122,7 @@ function portStatusClass(reachable: boolean): string {
   return reachable ? 'text-status-up' : 'text-status-down';
 }
 
-function portRowsForAddress(result: DeviceAddressReachabilityResult | undefined) {
-  const rows = portReachabilityRows(result);
-  if (rows.length === 0) {
-    return null;
-  }
-
+function renderPortRows(rows: Array<{ port: number; status: string; reachable: boolean }>) {
   return rows.map((row) => (
     <div
       key={`${row.port}`}
@@ -215,7 +213,25 @@ export function DeviceDetailsPanel({
   const [internalAddressActionError, setInternalAddressActionError] = useState<string | null>(null);
   const addressReachabilityRequestRef = useRef(0);
   const addressPromotionRequestRef = useRef(0);
+  const promotingRef = useRef(false);
+  const mountedRef = useRef(true);
   const isAddressReachabilityControlled = addressReachabilityState !== undefined;
+  const isAddressReachabilityControlledRef = useRef(isAddressReachabilityControlled);
+
+  useEffect(() => {
+    isAddressReachabilityControlledRef.current = isAddressReachabilityControlled;
+  }, [isAddressReachabilityControlled]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      addressReachabilityRequestRef.current += 1;
+      addressPromotionRequestRef.current += 1;
+      promotingRef.current = false;
+    };
+  }, []);
+
   const addressReachability = isAddressReachabilityControlled
     ? addressReachabilityState.results
     : internalAddressReachability;
@@ -239,6 +255,7 @@ export function DeviceDetailsPanel({
   useEffect(() => {
     addressReachabilityRequestRef.current += 1;
     addressPromotionRequestRef.current += 1;
+    promotingRef.current = false;
     if (!isAddressReachabilityControlled) {
       setInternalAddressReachability([]);
       setInternalAddressReachabilityLoading(false);
@@ -252,26 +269,26 @@ export function DeviceDetailsPanel({
     const requestId = addressReachabilityRequestRef.current + 1;
     addressReachabilityRequestRef.current = requestId;
     setInternalAddressActionError(null);
-    if (!isAddressReachabilityControlled) {
+    if (!isAddressReachabilityControlledRef.current) {
       setInternalAddressReachabilityLoading(true);
       setInternalAddressReachability([]);
     }
     try {
       const results = await onCheckAddressReachability(device.id);
-      if (addressReachabilityRequestRef.current === requestId) {
-        if (!isAddressReachabilityControlled) {
+      if (mountedRef.current && addressReachabilityRequestRef.current === requestId) {
+        if (!isAddressReachabilityControlledRef.current) {
           setInternalAddressReachability(results);
         }
       }
     } catch (error) {
-      if (addressReachabilityRequestRef.current === requestId) {
-        if (!isAddressReachabilityControlled) {
+      if (mountedRef.current && addressReachabilityRequestRef.current === requestId) {
+        if (!isAddressReachabilityControlledRef.current) {
           setInternalAddressActionError(actionErrorMessage(error));
         }
       }
     } finally {
-      if (addressReachabilityRequestRef.current === requestId) {
-        if (!isAddressReachabilityControlled) {
+      if (mountedRef.current && addressReachabilityRequestRef.current === requestId) {
+        if (!isAddressReachabilityControlledRef.current) {
           setInternalAddressReachabilityLoading(false);
         }
       }
@@ -279,20 +296,24 @@ export function DeviceDetailsPanel({
   }
 
   async function handlePromoteAddress(addressId: string) {
-    if (!onPromoteAddress) return;
+    if (!onPromoteAddress || promotingRef.current) return;
     const requestId = addressPromotionRequestRef.current + 1;
     addressPromotionRequestRef.current = requestId;
+    promotingRef.current = true;
     setInternalAddressActionError(null);
     setPromotingAddressId(addressId);
     try {
       await onPromoteAddress(addressId);
     } catch (error) {
-      if (addressPromotionRequestRef.current === requestId) {
+      if (mountedRef.current && addressPromotionRequestRef.current === requestId) {
         setInternalAddressActionError(actionErrorMessage(error));
       }
     } finally {
       if (addressPromotionRequestRef.current === requestId) {
-        setPromotingAddressId(null);
+        promotingRef.current = false;
+        if (mountedRef.current) {
+          setPromotingAddressId(null);
+        }
       }
     }
   }
@@ -351,7 +372,7 @@ export function DeviceDetailsPanel({
               const key = address.id || address.address;
               const result = reachabilityByKey.get(key) ?? reachabilityByKey.get(address.address);
               const status = reachabilityStatus(result, addressReachabilityLoading);
-              const addressId = address.id || address.address;
+              const portRows = addressReachabilityLoading ? [] : portReachabilityRows(result);
               return (
                 <div
                   key={key}
@@ -374,8 +395,8 @@ export function DeviceDetailsPanel({
                       {formatProbePorts(result?.probe_ports ?? address.probe_ports)}
                     </span>
                   </div>
-                  {!addressReachabilityLoading && portReachabilityRows(result).length > 0 && (
-                    <div className="mt-2 space-y-1 text-xs">{portRowsForAddress(result)}</div>
+                  {portRows.length > 0 && (
+                    <div className="mt-2 space-y-1 text-xs">{renderPortRows(portRows)}</div>
                   )}
                   {result?.error && (
                     <p className="mt-2 break-words text-xs text-status-down">{result.error}</p>
@@ -385,7 +406,7 @@ export function DeviceDetailsPanel({
                       type="button"
                       aria-label={`Use ${address.address} as primary`}
                       onClick={() => void handlePromoteAddress(address.id)}
-                      disabled={promotingAddressId === addressId}
+                      disabled={promotingAddressId !== null}
                       className="mt-2 rounded-md border border-outline-subtle px-2 py-1 text-xs text-on-bg-secondary transition-colors hover:bg-surface-high disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       Use as primary

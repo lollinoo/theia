@@ -177,9 +177,10 @@ describe('DeviceDestructiveActionsSection', () => {
 
     await waitFor(() => expect(screen.queryByText('Confirm Delete')).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Delete device everywhere' })).toBeEnabled();
+    expect(screen.getByRole('alert')).toHaveTextContent('delete failed');
   });
 
-  it('handles onRemoveFromMap rejection gracefully', async () => {
+  it('handles onRemoveFromMap rejection gracefully and displays inline error', async () => {
     const onRemoveFromMap = vi.fn().mockRejectedValueOnce(new Error('map removal failed'));
 
     renderSection({
@@ -193,5 +194,44 @@ describe('DeviceDestructiveActionsSection', () => {
       expect(onRemoveFromMap).toHaveBeenCalledWith('dev-1');
       expect(screen.getByRole('button', { name: 'Remove from this map' })).toBeEnabled();
     });
+    expect(screen.getByRole('alert')).toHaveTextContent('map removal failed');
+  });
+
+  it('does not invoke onDeviceDeleted if deviceId changes or component unmounts mid-delete', async () => {
+    let resolveFirstDelete: (() => void) | undefined;
+    vi.mocked(deleteDevice).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirstDelete = resolve;
+        }),
+    );
+    const onDeviceDeleted = vi.fn();
+
+    const view = renderSection({ deviceId: 'dev-1', onDeviceDeleted });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete device everywhere' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+
+    view.rerender(
+      <DeviceDestructiveActionsSection deviceId="dev-2" onDeviceDeleted={onDeviceDeleted} />,
+    );
+
+    resolveFirstDelete?.();
+    await Promise.resolve();
+    expect(onDeviceDeleted).not.toHaveBeenCalled();
+
+    let resolveSecondDelete: (() => void) | undefined;
+    vi.mocked(deleteDevice).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSecondDelete = resolve;
+        }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Delete device everywhere' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+    view.unmount();
+
+    resolveSecondDelete?.();
+    await Promise.resolve();
+    expect(onDeviceDeleted).not.toHaveBeenCalled();
   });
 });

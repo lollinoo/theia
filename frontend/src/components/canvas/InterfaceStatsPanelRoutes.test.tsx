@@ -1,12 +1,14 @@
 /**
  * Exercises interface stats panel routes topology canvas behavior so refactors preserve the documented contract.
  */
-import { render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchDeviceInterfaces } from '../../api/client';
 import type { Device, InterfaceInfo, Link } from '../../types/api';
+import { runSessionResetHandlers } from '../../utils/sessionReset';
 import {
+  clearDeviceInterfacesCache,
   DeviceInterfaceStatsPanelRoute,
   LinkInterfaceStatsPanelRoute,
 } from './InterfaceStatsPanelRoutes';
@@ -16,10 +18,25 @@ vi.mock('../../api/client', () => ({
   fetchDeviceInterfaces: vi.fn(),
 }));
 
+const devicePanelRenderSpy = vi.hoisted(() => vi.fn());
+
 vi.mock('../InterfaceStatsPanel', () => ({
-  DeviceInterfaceStatsPanel: (props: { model: { sections: Array<{ ifName: string }> } }) => (
-    <div>{props.model.sections.map((section) => section.ifName).join(',') || 'empty'}</div>
-  ),
+  DeviceInterfaceStatsPanel: (props: {
+    model: { sections: Array<{ ifName: string }> };
+    onRefresh?: () => void;
+  }) => {
+    devicePanelRenderSpy(props.model);
+    return (
+      <div>
+        <div>{props.model.sections.map((section) => section.ifName).join(',') || 'empty'}</div>
+        {props.onRefresh && (
+          <button type="button" onClick={props.onRefresh}>
+            Refresh interfaces
+          </button>
+        )}
+      </div>
+    );
+  },
   InterfaceStatsPanel: () => <div>link route</div>,
 }));
 
@@ -86,6 +103,11 @@ function mockLink(overrides: Partial<Link> = {}): Link {
 }
 
 describe('DeviceInterfaceStatsPanelRoute', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearDeviceInterfacesCache();
+  });
+
   it('clears loaded interfaces immediately when device polling is disabled', async () => {
     const enabledDevice = mockDevice({ polling_enabled: true });
     const disabledDevice = mockDevice({ polling_enabled: false });
@@ -170,7 +192,7 @@ describe('DeviceInterfaceStatsPanelRoute', () => {
     expect(await screen.findByText('Unable to load interface details.')).toBeInTheDocument();
   });
 
-  it('renders an explicit error state for link routes when either endpoint fetch fails', async () => {
+  it('degrades gracefully for link routes when one endpoint fetch fails', async () => {
     const dev1 = mockDevice();
     const dev2 = mockDevice({
       id: 'dev-2',
@@ -199,7 +221,178 @@ describe('DeviceInterfaceStatsPanelRoute', () => {
       />,
     );
 
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Unable to load interface details for router-01/i,
+    );
+    expect(screen.getByText('link route')).toBeInTheDocument();
+  });
+
+  it('renders an explicit error state for link routes when all enabled endpoints fail', async () => {
+    const dev1 = mockDevice();
+    const dev2 = mockDevice({
+      id: 'dev-2',
+      hostname: 'router-02',
+      ip: '10.0.0.2',
+      sys_name: 'router-02',
+    });
+    const link = mockLink();
+    const runtimeState = buildRuntimeState({
+      devices: [dev1, dev2],
+      links: [link],
+      snapshot: null,
+      alerts: [],
+      prometheusStatus: null,
+    });
+    vi.mocked(fetchDeviceInterfaces)
+      .mockRejectedValueOnce(new Error('boom-1'))
+      .mockRejectedValueOnce(new Error('boom-2'));
+
+    render(
+      <LinkInterfaceStatsPanelRoute
+        link={link}
+        sourceDevice={dev1}
+        targetDevice={dev2}
+        runtimeState={runtimeState}
+      />,
+    );
+
     expect(await screen.findByText('Unable to load interface details.')).toBeInTheDocument();
+    expect(screen.queryByText('link route')).not.toBeInTheDocument();
+  });
+
+  it('skips fetching interfaces for virtual endpoints on link routes', async () => {
+    const physical = mockDevice();
+    const virtual = mockDevice({
+      id: 'dev-virtual',
+      hostname: 'cloud-gw',
+      ip: '',
+      device_type: 'virtual',
+      sys_name: 'cloud-gw',
+    });
+    const link = mockLink({ target_device_id: 'dev-virtual', target_if_name: '' });
+    const runtimeState = buildRuntimeState({
+      devices: [physical, virtual],
+      links: [link],
+      snapshot: null,
+      alerts: [],
+      prometheusStatus: null,
+    });
+    vi.mocked(fetchDeviceInterfaces).mockResolvedValueOnce([mockInterface({ if_name: 'ether1' })]);
+
+    render(
+      <LinkInterfaceStatsPanelRoute
+        link={link}
+        sourceDevice={physical}
+        targetDevice={virtual}
+        runtimeState={runtimeState}
+      />,
+    );
+
+    expect(await screen.findByText('link route')).toBeInTheDocument();
+    expect(fetchDeviceInterfaces).toHaveBeenCalledTimes(1);
+    expect(fetchDeviceInterfaces).toHaveBeenCalledWith('dev-1', expect.any(AbortSignal));
+  });
+
+  it('caches per-device interfaces across unmount/remount, supports refresh, and clears on session reset', async () => {
+    const dev1 = mockDevice();
+    const runtimeState = buildRuntimeState({
+      devices: [dev1],
+      links: [],
+      snapshot: null,
+      alerts: [],
+      prometheusStatus: null,
+    });
+    vi.mocked(fetchDeviceInterfaces)
+      .mockResolvedValueOnce([mockInterface({ if_name: 'ether1' })])
+      .mockResolvedValueOnce([mockInterface({ if_name: 'ether2' })])
+      .mockResolvedValueOnce([mockInterface({ if_name: 'ether3' })]);
+
+    const first = render(
+      <DeviceInterfaceStatsPanelRoute device={dev1} runtimeState={runtimeState} />,
+    );
+    await screen.findByText('ether1');
+    expect(fetchDeviceInterfaces).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    // Remounting (accordion toggle) hits cache without refetching.
+    const second = render(
+      <DeviceInterfaceStatsPanelRoute device={dev1} runtimeState={runtimeState} />,
+    );
+    expect(screen.getByText('ether1')).toBeInTheDocument();
+    expect(fetchDeviceInterfaces).toHaveBeenCalledTimes(1);
+
+    // Explicit refresh bypasses cache.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh interfaces' }));
+    });
+    await screen.findByText('ether2');
+    expect(fetchDeviceInterfaces).toHaveBeenCalledTimes(2);
+    second.unmount();
+
+    // Auth session reset clears cached entries.
+    runSessionResetHandlers();
+    render(<DeviceInterfaceStatsPanelRoute device={dev1} runtimeState={runtimeState} />);
+    await screen.findByText('ether3');
+    expect(fetchDeviceInterfaces).toHaveBeenCalledTimes(3);
+  });
+
+  it('aborts in-flight fetchDeviceInterfaces requests on unmount', () => {
+    const dev1 = mockDevice();
+    const runtimeState = buildRuntimeState({
+      devices: [dev1],
+      links: [],
+      snapshot: null,
+      alerts: [],
+      prometheusStatus: null,
+    });
+    let capturedSignal: AbortSignal | undefined;
+    vi.mocked(fetchDeviceInterfaces).mockImplementationOnce((_deviceId, signal) => {
+      capturedSignal = signal;
+      return new Promise<InterfaceInfo[]>(() => {});
+    });
+
+    const { unmount } = render(
+      <DeviceInterfaceStatsPanelRoute device={dev1} runtimeState={runtimeState} />,
+    );
+
+    expect(capturedSignal?.aborted).toBe(false);
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it('memoizes the device interface panel model when unrelated devices update in runtimeState', async () => {
+    const dev1 = mockDevice();
+    const dev2 = mockDevice({ id: 'dev-2', hostname: 'router-02', ip: '10.0.0.2' });
+    const baseRuntime = buildRuntimeState({
+      devices: [dev1, dev2],
+      links: [],
+      snapshot: null,
+      alerts: [],
+      prometheusStatus: null,
+    });
+    vi.mocked(fetchDeviceInterfaces).mockResolvedValueOnce([mockInterface({ if_name: 'ether1' })]);
+
+    const { rerender } = render(
+      <DeviceInterfaceStatsPanelRoute device={dev1} runtimeState={baseRuntime} />,
+    );
+    await screen.findByText('ether1');
+    const firstModel = devicePanelRenderSpy.mock.calls.at(-1)?.[0];
+
+    // New runtimeState reference where dev-1 entry is unchanged and only dev-2 changed.
+    const nextDevicesById = new Map(baseRuntime.devicesById);
+    nextDevicesById.set('dev-2', {
+      ...baseRuntime.devicesById.get('dev-2')!,
+      alertStatus: 'degraded',
+    });
+    const updatedRuntime = {
+      ...baseRuntime,
+      devicesById: nextDevicesById,
+    };
+
+    rerender(<DeviceInterfaceStatsPanelRoute device={dev1} runtimeState={updatedRuntime} />);
+    const secondModel = devicePanelRenderSpy.mock.calls.at(-1)?.[0];
+
+    expect(secondModel).toBe(firstModel);
   });
 
   it('renders a loading placeholder for link routes while endpoint interfaces are still loading', () => {
