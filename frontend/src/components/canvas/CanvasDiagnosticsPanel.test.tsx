@@ -228,4 +228,33 @@ describe('CanvasDiagnosticsPanel', () => {
       expect(screen.getByText('Copied')).toBeInTheDocument();
     });
   });
+
+  it('initializes diagnostics snapshot lazily only when open becomes true', () => {
+    const metricsExportSpy = vi.spyOn(window, '__THEIA_CANVAS_METRICS_EXPORT__' as keyof Window);
+    const { rerender } = render(
+      <CanvasDiagnosticsPanel
+        open={false}
+        onClose={vi.fn()}
+        onForceRefresh={vi.fn()}
+        onFitView={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText('Canvas Diagnostics')).not.toBeInTheDocument();
+    expect(metricsExportSpy).not.toHaveBeenCalled();
+
+    updateCanvasDiagnosticsState({ topology: { topologyVersion: 'lazy-topo-1' } });
+    rerender(
+      <CanvasDiagnosticsPanel
+        open
+        onClose={vi.fn()}
+        onForceRefresh={vi.fn()}
+        onFitView={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Canvas Diagnostics')).toBeInTheDocument();
+    expect(screen.getByText('lazy-topo-1')).toBeInTheDocument();
+    metricsExportSpy.mockRestore();
+  });
 });

@@ -169,4 +169,113 @@ describe('linkLabelRegistry', () => {
     const snap = getRegisteredLinkLabelsSnapshot();
     expect(snap.map((l) => l.edgeId)).toEqual(['edge-a', 'edge-m', 'edge-z']);
   });
+
+  it('coalesces burst registrations and unregistrations into a single microtask notification', async () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeLinkLabels(listener);
+
+    registerLinkLabel(createMockLabel('edge-3'));
+    registerLinkLabel(createMockLabel('edge-1'));
+    registerLinkLabel(createMockLabel('edge-2'));
+    unregisterLinkLabel('edge-2');
+
+    // Notification is deferred to a microtask so burst commits only notify once.
+    expect(listener).not.toHaveBeenCalled();
+
+    await Promise.resolve();
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getRegisteredLinkLabelsSnapshot().map((l) => l.edgeId)).toEqual(['edge-1', 'edge-3']);
+
+    unsubscribe();
+  });
+
+  it('cancels queued microtask notifications when clearRegisteredLinkLabels flushes synchronously', async () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeLinkLabels(listener);
+
+    registerLinkLabel(createMockLabel('edge-1'));
+    expect(listener).not.toHaveBeenCalled();
+
+    clearRegisteredLinkLabels();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getRegisteredLinkLabelsSnapshot()).toEqual([]);
+
+    await Promise.resolve();
+
+    // The cancelled microtask must not trigger a stale second notification.
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+  });
+
+  it('detects structural changes in item title, style, and warning indicator without JSON serialization', async () => {
+    const base = createMockLabel('edge-1');
+    registerLinkLabel(base);
+    await Promise.resolve();
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeLinkLabels(listener);
+
+    const withTitle: RegisteredLinkLabel = {
+      ...base,
+      presentation: {
+        ...base.presentation,
+        items: [
+          { ...base.presentation.items[0]!, title: 'Updated tooltip' },
+          base.presentation.items[1]!,
+        ],
+      },
+    };
+    registerLinkLabel(withTitle);
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    const withStyle: RegisteredLinkLabel = {
+      ...withTitle,
+      presentation: {
+        ...withTitle.presentation,
+        items: [
+          { ...withTitle.presentation.items[0]!, style: { color: 'red' } },
+          withTitle.presentation.items[1]!,
+        ],
+      },
+    };
+    registerLinkLabel(withStyle);
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    const withSameStyle: RegisteredLinkLabel = {
+      ...withStyle,
+      presentation: {
+        ...withStyle.presentation,
+        items: [
+          { ...withStyle.presentation.items[0]!, style: { color: 'red' } },
+          withStyle.presentation.items[1]!,
+        ],
+      },
+    };
+    registerLinkLabel(withSameStyle);
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    const withWarning: RegisteredLinkLabel = {
+      ...withStyle,
+      presentation: {
+        ...withStyle.presentation,
+        items: [
+          {
+            ...withStyle.presentation.items[0]!,
+            warningIndicator: { text: '!', title: 'Mismatch', className: 'text-warning' },
+          },
+          withStyle.presentation.items[1]!,
+        ],
+      },
+    };
+    registerLinkLabel(withWarning);
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    unsubscribe();
+  });
 });

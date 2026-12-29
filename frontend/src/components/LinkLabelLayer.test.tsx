@@ -24,10 +24,10 @@ describe('LinkLabelLayer', () => {
     });
   });
 
-  it('renders registered link telemetry badges through one centralized label renderer', () => {
+  it('renders registered link telemetry badges through one centralized label renderer', async () => {
     render(<LinkLabelLayer />);
 
-    act(() => {
+    await act(async () => {
       registerLinkLabel({
         edgeId: 'edge-1',
         interactive: false,
@@ -68,10 +68,10 @@ describe('LinkLabelLayer', () => {
     expect(screen.getByText('TX: 500M / RX: 300M')).toBeInTheDocument();
   });
 
-  it('keeps badges visible during interactions while disabling per-label transitions', () => {
+  it('keeps badges visible during interactions while disabling per-label transitions', async () => {
     render(<LinkLabelLayer />);
 
-    act(() => {
+    await act(async () => {
       registerLinkLabel({
         edgeId: 'edge-interactive',
         interactive: true,
@@ -110,10 +110,10 @@ describe('LinkLabelLayer', () => {
     expect(screen.getByTestId('edge-interactive-badge-rate-warning')).toHaveTextContent('!');
   });
 
-  it('removes labels when their edge unregisters', () => {
+  it('removes labels when their edge unregisters', async () => {
     render(<LinkLabelLayer />);
 
-    act(() => {
+    await act(async () => {
       registerLinkLabel({
         edgeId: 'edge-removed',
         interactive: false,
@@ -141,17 +141,17 @@ describe('LinkLabelLayer', () => {
 
     expect(screen.getByTestId('edge-removed-badge-stack')).toBeInTheDocument();
 
-    act(() => {
+    await act(async () => {
       unregisterLinkLabel('edge-removed');
     });
 
     expect(screen.queryByTestId('edge-removed-badge-stack')).not.toBeInTheDocument();
   });
 
-  it('renders semantic zoom gating attributes and hideable badge text spans', () => {
+  it('renders semantic zoom gating attributes and hideable badge text spans', async () => {
     render(<LinkLabelLayer />);
 
-    act(() => {
+    await act(async () => {
       registerLinkLabel({
         edgeId: 'edge-semantic',
         interactive: false,
@@ -190,7 +190,7 @@ describe('LinkLabelLayer', () => {
     expect(screen.getByTestId('edge-semantic-badge-rate-warning')).toHaveTextContent('!');
   });
 
-  it('updates badge gating attributes when only semantic priority changes', () => {
+  it('updates badge gating attributes when only semantic priority changes', async () => {
     const presentation = {
       anchor: { x: 8, y: 16 },
       opacity: 0.5,
@@ -213,7 +213,7 @@ describe('LinkLabelLayer', () => {
 
     render(<LinkLabelLayer />);
 
-    act(() => {
+    await act(async () => {
       registerLinkLabel({
         edgeId: 'edge-priority',
         interactive: false,
@@ -226,7 +226,7 @@ describe('LinkLabelLayer', () => {
       'normal',
     );
 
-    act(() => {
+    await act(async () => {
       registerLinkLabel({
         edgeId: 'edge-priority',
         interactive: false,
@@ -240,6 +240,12 @@ describe('LinkLabelLayer', () => {
     expect(screen.getByTestId('edge-priority-badge-stack')).toHaveAttribute(
       'data-link-badge-priority',
       'active',
+    );
+  });
+
+  it('exports a memoized layer component', () => {
+    expect((LinkLabelLayer as unknown as { $$typeof?: symbol }).$$typeof).toBe(
+      Symbol.for('react.memo'),
     );
   });
 });

@@ -13,6 +13,7 @@ const flowState = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   screenToFlowPosition: vi.fn((position: { x: number; y: number }) => position),
   getBezierPath: vi.fn((_options?: unknown) => ['M0 0 C0 0 10 10 10 10', 48, 24] as const),
+  baseEdgeRender: vi.fn(),
 }));
 
 const MAP_A_OWNER = { mapId: 'map-a', generation: 1 } as const;
@@ -26,24 +27,56 @@ const MAP_A_REVISIT_EDIT_TOKEN = {
 } as const;
 
 vi.mock('@xyflow/react', async () => {
-  const { useSyncExternalStore } = await import('react');
+  const { useRef, useSyncExternalStore } = await import('react');
+
+  const getStoreState = () => ({
+    nodeLookup: new Map(Object.entries(flowState.internalNodes)),
+    get transform(): never {
+      throw new Error('LinkEdge must not subscribe to viewport transform');
+    },
+  });
 
   return {
-    BaseEdge: ({ id, path, style }: { id: string; path: string; style?: CSSProperties }) => (
-      <path data-testid={id} d={path} style={style} />
-    ),
+    BaseEdge: ({ id, path, style }: { id: string; path: string; style?: CSSProperties }) => {
+      flowState.baseEdgeRender(id);
+      return <path data-testid={id} d={path} style={style} />;
+    },
     EdgeLabelRenderer: ({ children }: { children: ReactNode }) => <>{children}</>,
     getBezierPath: (options: unknown) => flowState.getBezierPath(options),
     useReactFlow: () => ({ screenToFlowPosition: flowState.screenToFlowPosition }),
-    useInternalNode: (id: string) =>
-      useSyncExternalStore(
+    useStore: <T,>(
+      selector: (state: ReturnType<typeof getStoreState>) => T,
+      equalityFn?: (a: T, b: T) => boolean,
+    ): T => {
+      const sliceRef = useRef<{ initialized: boolean; value: T }>({
+        initialized: false,
+        value: undefined as T,
+      });
+
+      const getSnapshot = () => {
+        const next = selector(getStoreState());
+        if (sliceRef.current.initialized) {
+          const isEqual = equalityFn
+            ? equalityFn(sliceRef.current.value, next)
+            : Object.is(sliceRef.current.value, next);
+          if (isEqual) {
+            return sliceRef.current.value;
+          }
+        }
+        sliceRef.current.initialized = true;
+        sliceRef.current.value = next;
+        return next;
+      };
+
+      return useSyncExternalStore(
         (listener) => {
           flowState.listeners.add(listener);
           return () => flowState.listeners.delete(listener);
         },
-        () => flowState.internalNodes[id],
-        () => flowState.internalNodes[id],
-      ),
+        getSnapshot,
+        getSnapshot,
+      );
+    },
   };
 });
 
@@ -176,6 +209,7 @@ describe('LinkEdge render', () => {
     flowState.screenToFlowPosition.mockReset();
     flowState.screenToFlowPosition.mockImplementation((position) => position);
     flowState.getBezierPath.mockClear();
+    flowState.baseEdgeRender.mockClear();
     flowState.listeners.clear();
     flowState.internalNodes = {
       'dev-1': mockInternalNode('dev-1', 0, 0),
@@ -204,7 +238,7 @@ describe('LinkEdge render', () => {
     });
   });
 
-  it('hides rate and throughput badges for the complete route editing session', () => {
+  it('hides rate and throughput badges for the complete route editing session', async () => {
     const dataOverrides = {
       routeEditable: true,
       onRouteCommit: vi.fn(),
@@ -217,7 +251,9 @@ describe('LinkEdge render', () => {
     expect(screen.queryByText('TX: 500M / RX: 300M')).not.toBeInTheDocument();
     expect(getLinkLabelSnapshot()).toEqual([]);
 
-    rerender(<EdgeFixture overrides={{ selected: false }} dataOverrides={dataOverrides} />);
+    await act(async () => {
+      rerender(<EdgeFixture overrides={{ selected: false }} dataOverrides={dataOverrides} />);
+    });
 
     expect(screen.getByText('1 Gbps')).toBeInTheDocument();
     expect(screen.getByText('TX: 500M / RX: 300M')).toBeInTheDocument();
@@ -343,7 +379,7 @@ describe('LinkEdge render', () => {
     expect(capture.releasePointerCapture).toHaveBeenCalledWith(11);
   });
 
-  it('preserves the next edge click when selection changes after a waypoint drag', () => {
+  it('preserves the next edge click when selection changes after a waypoint drag', async () => {
     const onClick = vi.fn();
     const onRouteCommit = vi.fn();
     const view = render(
@@ -363,13 +399,15 @@ describe('LinkEdge render', () => {
     });
     expect(onRouteCommit).toHaveBeenCalledOnce();
 
-    view.rerender(
-      <EdgeFixture
-        overrides={{ selected: false }}
-        dataOverrides={{ routeEditable: true, onRouteCommit }}
-        onClick={onClick}
-      />,
-    );
+    await act(async () => {
+      view.rerender(
+        <EdgeFixture
+          overrides={{ selected: false }}
+          dataOverrides={{ routeEditable: true, onRouteCommit }}
+          onClick={onClick}
+        />,
+      );
+    });
     const unselectedHitTarget = view.container.querySelector(
       'path.cursor-pointer',
     ) as SVGPathElement;
@@ -1162,5 +1200,309 @@ describe('LinkEdge render', () => {
     expect(screen.getByText('TX: 500M / RX: 300M')).toBeInTheDocument();
     expect(screen.getByTestId('edge-interactive-badge-rate')).not.toHaveClass('shadow-pill');
     expect(screen.getByTestId('edge-interactive')).toHaveStyle({ transition: 'none' });
+  });
+
+  it('passes parallelIndex into computeLinkBadgeAnchor so parallel automatic links do not overlap', () => {
+    const proto = SVGElement.prototype as unknown as {
+      getTotalLength?: () => number;
+      getPointAtLength?: (length: number) => { x: number; y: number };
+    };
+    const originalGetTotalLength = proto.getTotalLength;
+    const originalGetPointAtLength = proto.getPointAtLength;
+    proto.getTotalLength = () => 240;
+    proto.getPointAtLength = (length: number) => ({ x: length, y: 120 });
+
+    try {
+      render(
+        <>
+          <svg>
+            <LinkEdge
+              {...({
+                id: 'edge-p0',
+                source: 'dev-1',
+                target: 'dev-2',
+                sourceX: 0,
+                sourceY: 0,
+                targetX: 240,
+                targetY: 0,
+                sourcePosition: 'right',
+                targetPosition: 'left',
+                selected: false,
+                data: {
+                  bandwidthLabel: '1 Gbps',
+                  parallelIndex: 0,
+                  sourceDeviceStatus: 'up',
+                  targetDeviceStatus: 'up',
+                },
+              } as never)}
+            />
+            <LinkEdge
+              {...({
+                id: 'edge-p1',
+                source: 'dev-1',
+                target: 'dev-2',
+                sourceX: 0,
+                sourceY: 0,
+                targetX: 240,
+                targetY: 0,
+                sourcePosition: 'right',
+                targetPosition: 'left',
+                selected: false,
+                data: {
+                  bandwidthLabel: '1 Gbps',
+                  parallelIndex: 1,
+                  sourceDeviceStatus: 'up',
+                  targetDeviceStatus: 'up',
+                },
+              } as never)}
+            />
+          </svg>
+          <LinkLabelLayer />
+        </>,
+      );
+
+      const p0Transform = screen.getByTestId('edge-p0-badge-stack').style.transform;
+      const p1Transform = screen.getByTestId('edge-p1-badge-stack').style.transform;
+      expect(p0Transform).toContain('translate(120px, 120px)');
+      expect(p1Transform).not.toBe(p0Transform);
+    } finally {
+      if (originalGetTotalLength === undefined) {
+        delete proto.getTotalLength;
+      } else {
+        proto.getTotalLength = originalGetTotalLength;
+      }
+      if (originalGetPointAtLength === undefined) {
+        delete proto.getPointAtLength;
+      } else {
+        proto.getPointAtLength = originalGetPointAtLength;
+      }
+    }
+  });
+
+  it('skips SVG path badge measurement while editing a route', () => {
+    const getTotalLength = vi.fn(() => 240);
+    const proto = SVGElement.prototype as unknown as {
+      getTotalLength?: () => number;
+      getPointAtLength?: (length: number) => { x: number; y: number };
+    };
+    const originalGetTotalLength = proto.getTotalLength;
+    const originalGetPointAtLength = proto.getPointAtLength;
+    proto.getTotalLength = getTotalLength;
+    proto.getPointAtLength = (length: number) => ({ x: length, y: 120 });
+
+    try {
+      const frames = installAnimationFrameQueue();
+      renderEdge(
+        { selected: true },
+        {
+          routeEditable: true,
+          onRouteCommit: vi.fn(),
+          route: { version: 1, waypoints: [{ x: 170, y: 90 }] },
+        },
+      );
+      const handle = screen.getByRole('button', { name: 'Move waypoint 1 for link edge-1' });
+      mockPointerCapture(handle);
+
+      act(() => {
+        fireEvent.pointerDown(handle, { pointerId: 50, clientX: 170, clientY: 90 });
+        fireEvent.pointerMove(handle, { pointerId: 50, clientX: 190, clientY: 110 });
+      });
+      frames.flush();
+
+      expect(getTotalLength).not.toHaveBeenCalled();
+    } finally {
+      if (originalGetTotalLength === undefined) {
+        delete proto.getTotalLength;
+      } else {
+        proto.getTotalLength = originalGetTotalLength;
+      }
+      if (originalGetPointAtLength === undefined) {
+        delete proto.getPointAtLength;
+      } else {
+        proto.getPointAtLength = originalGetPointAtLength;
+      }
+    }
+  });
+
+  it('ignores endpoint node telemetry updates without re-rendering automatic or manual routes', async () => {
+    const autoView = renderEdge();
+    expect(flowState.getBezierPath).toHaveBeenCalledTimes(1);
+    const autoRendersBefore = flowState.baseEdgeRender.mock.calls.length;
+
+    // Non-geometric node updates on automatic route must not trigger LinkEdge re-renders.
+    updateInternalNode(
+      'dev-1',
+      mockInternalNode('dev-1', 0, 0, 100, 60, {
+        runtime: { metrics: { cpu_percent: 88, uptime_secs: 9999 } },
+        editMode: true,
+        highlighted: true,
+      }),
+    );
+    expect(flowState.baseEdgeRender.mock.calls.length).toBe(autoRendersBefore);
+    expect(flowState.getBezierPath).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      autoView.unmount();
+    });
+
+    // Manual route must also ignore telemetry/metadata updates while keeping geometry reactive.
+    const manualView = render(
+      <EdgeFixture
+        overrides={{ id: 'edge-manual', selected: false }}
+        dataOverrides={{
+          route: { version: 1, waypoints: [{ x: 170, y: 90 }] },
+        }}
+      />,
+    );
+    const pathBefore = manualView.getByTestId('edge-manual').getAttribute('d');
+    const manualRendersBefore = flowState.baseEdgeRender.mock.calls.length;
+    const callsBefore = flowState.getBezierPath.mock.calls.length;
+
+    updateInternalNode(
+      'dev-2',
+      mockInternalNode('dev-2', 300, 0, 100, 60, {
+        runtime: { metrics: { cpu_percent: 91, uptime_secs: 12345 } },
+        selected: true,
+        highlighted: true,
+      }),
+    );
+    expect(flowState.baseEdgeRender.mock.calls.length).toBe(manualRendersBefore);
+    expect(manualView.getByTestId('edge-manual').getAttribute('d')).toBe(pathBefore);
+    // Automatic getBezierPath is skipped completely for manual routes.
+    expect(flowState.getBezierPath.mock.calls.length).toBe(callsBefore);
+  });
+
+  it.each(['editModeExit', 'deselect'] as const)(
+    'cancels a pending keyboard route commit when %s disables route editing within 180ms',
+    async (exitReason) => {
+      vi.useFakeTimers();
+      const onRouteCommit = vi.fn();
+      const route = { version: 1 as const, waypoints: [{ x: 170, y: 90 }] };
+      const { rerender } = renderEdge(
+        { selected: true },
+        { routeEditable: true, route, routeEditToken: MAP_A_EDIT_TOKEN, onRouteCommit },
+      );
+
+      act(() => {
+        fireEvent.keyDown(screen.getByRole('button', { name: 'Move waypoint 1 for link edge-1' }), {
+          key: 'ArrowRight',
+        });
+      });
+
+      await act(async () => {
+        rerender(
+          <EdgeFixture
+            overrides={{ selected: exitReason !== 'deselect' }}
+            dataOverrides={{
+              routeEditable: exitReason !== 'editModeExit',
+              route,
+              routeEditToken: MAP_A_EDIT_TOKEN,
+              onRouteCommit,
+            }}
+          />,
+        );
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(180);
+      });
+
+      expect(onRouteCommit).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retains the committed waypoint route visually until async parent route prop reconciles', () => {
+    const frames = installAnimationFrameQueue();
+    const onRouteCommit = vi.fn();
+    const initialRoute = { version: 1 as const, waypoints: [{ x: 170, y: 90 }] };
+    const { rerender } = renderEdge(
+      { selected: true },
+      { routeEditable: true, onRouteCommit, route: initialRoute },
+    );
+    const initialPath = screen.getByTestId('edge-1').getAttribute('d');
+    const handle = screen.getByRole('button', { name: 'Move waypoint 1 for link edge-1' });
+    mockPointerCapture(handle);
+
+    act(() => {
+      fireEvent.pointerDown(handle, { pointerId: 61, clientX: 170, clientY: 90 });
+      fireEvent.pointerMove(handle, { pointerId: 61, clientX: 200, clientY: 120 });
+    });
+    frames.flush();
+
+    act(() => {
+      fireEvent.pointerUp(handle, { pointerId: 61, clientX: 200, clientY: 120 });
+    });
+
+    // Parent has not updated data.route yet (async commit), so handle must NOT snap back to (170, 90).
+    expect(onRouteCommit).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('edge-1').getAttribute('d')).not.toBe(initialPath);
+    expect(handle).toHaveStyle({
+      transform: 'translate(-50%, -50%) translate(200px, 120px)',
+    });
+
+    // Once parent reconciles data.route (e.g. rollback or confirmed route), draft clears cleanly.
+    const confirmedRoute = { version: 1 as const, waypoints: [{ x: 205, y: 125 }] };
+    rerender(
+      <EdgeFixture
+        overrides={{ selected: true }}
+        dataOverrides={{ routeEditable: true, onRouteCommit, route: confirmedRoute }}
+      />,
+    );
+    expect(handle).toHaveStyle({
+      transform: 'translate(-50%, -50%) translate(205px, 125px)',
+    });
+  });
+
+  it('updates badge tooltip when negotiationTitle changes with unchanged bandwidthLabel and tone', async () => {
+    const { rerender } = renderEdge(
+      { id: 'edge-title' },
+      {
+        bandwidthLabel: '1 Gbps',
+        negotiationState: 'mismatch',
+        speedMismatch: true,
+        negotiationTitle: 'Negotiation mismatch: 10 Gbps vs 1 Gbps.',
+      },
+    );
+
+    expect(screen.getByTestId('edge-title-badge-rate')).toHaveAttribute(
+      'title',
+      'Negotiation mismatch: 10 Gbps vs 1 Gbps.',
+    );
+
+    await act(async () => {
+      rerender(
+        <EdgeFixture
+          overrides={{ id: 'edge-title' }}
+          dataOverrides={{
+            bandwidthLabel: '1 Gbps',
+            negotiationState: 'mismatch',
+            speedMismatch: true,
+            negotiationTitle: 'Negotiation mismatch: 25 Gbps vs 1 Gbps.',
+          }}
+        />,
+      );
+    });
+
+    expect(screen.getByTestId('edge-title-badge-rate')).toHaveAttribute(
+      'title',
+      'Negotiation mismatch: 25 Gbps vs 1 Gbps.',
+    );
+  });
+
+  it('updates context menu handler when onContextMenu prop changes', () => {
+    const firstHandler = vi.fn();
+    const secondHandler = vi.fn();
+    const { container, rerender } = renderEdge({ id: 'edge-ctx' }, { onContextMenu: firstHandler });
+
+    rerender(
+      <EdgeFixture
+        overrides={{ id: 'edge-ctx' }}
+        dataOverrides={{ onContextMenu: secondHandler }}
+      />,
+    );
+
+    fireEvent.contextMenu(container.querySelector('path.cursor-pointer') as SVGPathElement);
+    expect(firstHandler).not.toHaveBeenCalled();
+    expect(secondHandler).toHaveBeenCalledWith(expect.anything(), 'edge-ctx');
   });
 });

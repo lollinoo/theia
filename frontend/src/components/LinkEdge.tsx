@@ -7,13 +7,16 @@ import {
   type Edge,
   type EdgeProps,
   getBezierPath,
-  useInternalNode,
+  type InternalNode,
+  type ReactFlowState,
   useReactFlow,
+  useStore,
 } from '@xyflow/react';
 import {
   memo,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -36,6 +39,7 @@ import {
 } from './linkRouteEditing';
 import {
   computeLinkBadgeAnchor,
+  type LinkBadgePresentation,
   type LinkEdgeData,
   type LinkRouteEditToken,
   resolveEdgeTone,
@@ -58,6 +62,56 @@ interface RoutePointerGesture {
   dragging: boolean;
   captureTarget: RoutePointerTarget | null;
   editToken: LinkRouteEditToken;
+}
+
+interface EndpointNodeGeometry {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius: number;
+}
+
+function sameEndpointNodeGeometry(
+  prev: EndpointNodeGeometry | null,
+  next: EndpointNodeGeometry | null,
+): boolean {
+  if (prev === next) {
+    return true;
+  }
+  if (prev === null || next === null) {
+    return false;
+  }
+  return (
+    prev.x === next.x &&
+    prev.y === next.y &&
+    prev.width === next.width &&
+    prev.height === next.height &&
+    prev.radius === next.radius
+  );
+}
+
+// Subscribe only to geometric bounds + border radius, and only while manual routing needs them.
+function selectEndpointNodeGeometry(
+  state: ReactFlowState,
+  nodeId: string,
+  enabled: boolean,
+): EndpointNodeGeometry | null {
+  if (!enabled) {
+    return null;
+  }
+  const internalNode = state.nodeLookup.get(nodeId) as InternalNode<DeviceNode> | undefined;
+  const rect = nodeRect(internalNode);
+  if (rect === null) {
+    return null;
+  }
+  return {
+    x: rect.x,
+    y: rect.y,
+    width: rect.width,
+    height: rect.height,
+    radius: deviceNodeBorderRadius(internalNode),
+  };
 }
 
 function routeInsertion(
@@ -83,8 +137,6 @@ function LinkEdgeInner({
   selected,
   data,
 }: EdgeProps<LinkEdgeType>) {
-  const sourceNode = useInternalNode<DeviceNode>(source);
-  const targetNode = useInternalNode<DeviceNode>(target);
   const { screenToFlowPosition } = useReactFlow();
   const [hovered, setHovered] = useState(false);
   const [draftRoute, setDraftRoute] = useState<LinkRoute | null>(null);
@@ -97,17 +149,27 @@ function LinkEdgeInner({
   const keyboardCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const edgeHitTargetRef = useRef<SVGPathElement | null>(null);
   const suppressNextClickRef = useRef(false);
-  const draftBadgePresentationRef = useRef<ReturnType<typeof resolveLinkBadgePresentation>>(null);
+  const draftBadgePresentationRef = useRef<LinkBadgePresentation | null>(null);
   const hasFrozenBadgePresentationRef = useRef(false);
+  const route = data?.route;
   const routeEditToken = data?.routeEditToken;
+  const previousRouteRef = useRef(route);
   const previousRouteEditTokenRef = useRef(routeEditToken);
-  const activeRoute = draftRoute ?? data?.route ?? null;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const activeRoute = draftRoute ?? route ?? null;
   const renderedRoute = draftIsAutomatic ? null : activeRoute;
   const routeEditable =
     data?.routeEditable === true &&
     routeEditToken !== undefined &&
     typeof data.onRouteCommit === 'function';
   const canEditRoute = selected === true && routeEditable;
+  const previousCanEditRouteRef = useRef(canEditRoute);
   const interactionMode = data?.interactionMode ?? 'idle';
   const isInteractive = interactionMode === 'interactive';
   const isActive = selected || hovered;
@@ -117,50 +179,22 @@ function LinkEdgeInner({
   const laneOrientation = source <= target ? 1 : -1;
   const isSelfLoop =
     source === target || data?.link?.source_device_id === data?.link?.target_device_id;
-  const sourceBounds = nodeRect(sourceNode);
-  const targetBounds = nodeRect(targetNode);
-  const sourceBoundsX = sourceBounds?.x ?? null;
-  const sourceBoundsY = sourceBounds?.y ?? null;
-  const sourceBoundsWidth = sourceBounds?.width ?? null;
-  const sourceBoundsHeight = sourceBounds?.height ?? null;
-  const targetBoundsX = targetBounds?.x ?? null;
-  const targetBoundsY = targetBounds?.y ?? null;
-  const targetBoundsWidth = targetBounds?.width ?? null;
-  const targetBoundsHeight = targetBounds?.height ?? null;
-  const sourceRadius = deviceNodeBorderRadius(sourceNode);
-  const targetRadius = deviceNodeBorderRadius(targetNode);
-  const sourceRect = useMemo(
-    () =>
-      sourceBoundsX === null ||
-      sourceBoundsY === null ||
-      sourceBoundsWidth === null ||
-      sourceBoundsHeight === null
-        ? null
-        : {
-            x: sourceBoundsX,
-            y: sourceBoundsY,
-            width: sourceBoundsWidth,
-            height: sourceBoundsHeight,
-          },
-    [sourceBoundsHeight, sourceBoundsWidth, sourceBoundsX, sourceBoundsY],
-  );
-  const targetRect = useMemo(
-    () =>
-      targetBoundsX === null ||
-      targetBoundsY === null ||
-      targetBoundsWidth === null ||
-      targetBoundsHeight === null
-        ? null
-        : {
-            x: targetBoundsX,
-            y: targetBoundsY,
-            width: targetBoundsWidth,
-            height: targetBoundsHeight,
-          },
-    [targetBoundsHeight, targetBoundsWidth, targetBoundsX, targetBoundsY],
-  );
   const isAutomaticRoute = renderedRoute === null || renderedRoute.waypoints.length === 0;
+  const needsEndpointGeometry = !isAutomaticRoute;
+  const selectSourceGeometry = useCallback(
+    (state: ReactFlowState) => selectEndpointNodeGeometry(state, source, needsEndpointGeometry),
+    [needsEndpointGeometry, source],
+  );
+  const selectTargetGeometry = useCallback(
+    (state: ReactFlowState) => selectEndpointNodeGeometry(state, target, needsEndpointGeometry),
+    [needsEndpointGeometry, target],
+  );
+  const sourceGeometry = useStore(selectSourceGeometry, sameEndpointNodeGeometry);
+  const targetGeometry = useStore(selectTargetGeometry, sameEndpointNodeGeometry);
   const automaticPath = useMemo(() => {
+    if (!isAutomaticRoute || isSelfLoop) {
+      return null;
+    }
     const [edgePath, labelX, labelY] = getBezierPath({
       sourceX,
       sourceY,
@@ -170,79 +204,74 @@ function LinkEdgeInner({
       targetPosition,
     });
     return { edgePath, labelX, labelY, segments: [], waypoints: [] };
-  }, [sourcePosition, sourceX, sourceY, targetPosition, targetX, targetY]);
+  }, [
+    isAutomaticRoute,
+    isSelfLoop,
+    sourcePosition,
+    sourceX,
+    sourceY,
+    targetPosition,
+    targetX,
+    targetY,
+  ]);
   const manualPath = useMemo(() => {
-    if (renderedRoute === null || renderedRoute.waypoints.length === 0) {
+    if (isAutomaticRoute || renderedRoute === null) {
       return null;
     }
     return buildEditableLinkPath({
-      sourceRect,
-      targetRect,
+      sourceRect: sourceGeometry,
+      targetRect: targetGeometry,
       fallbackSource: { x: sourceX, y: sourceY },
       fallbackTarget: { x: targetX, y: targetY },
       route: renderedRoute,
       parallelIndex: index,
       laneOrientation,
-      sourceRadius,
-      targetRadius,
+      sourceRadius: sourceGeometry?.radius,
+      targetRadius: targetGeometry?.radius,
     });
   }, [
     index,
     laneOrientation,
+    isAutomaticRoute,
     renderedRoute,
-    sourceRect,
-    sourceRadius,
+    sourceGeometry,
     sourceX,
     sourceY,
-    targetRect,
-    targetRadius,
+    targetGeometry,
     targetX,
     targetY,
   ]);
-  const selfLoopPath = useMemo(
-    () =>
-      buildSelfLoopPathModel({
+  const selfLoopPath = useMemo(() => {
+    if (!isAutomaticRoute || !isSelfLoop) {
+      return null;
+    }
+    return {
+      ...buildSelfLoopPathModel({
         sourceX,
         sourceY,
         targetX,
         targetY,
         parallelIndex: index,
       }),
-    [index, sourceX, sourceY, targetX, targetY],
-  );
-  const routePath = isAutomaticRoute
-    ? isSelfLoop
-      ? { ...automaticPath, ...selfLoopPath }
-      : automaticPath
-    : manualPath!;
+      segments: [],
+      waypoints: [],
+    };
+  }, [index, isAutomaticRoute, isSelfLoop, sourceX, sourceY, targetX, targetY]);
+  const routePath = isAutomaticRoute ? (isSelfLoop ? selfLoopPath! : automaticPath!) : manualPath!;
   const { edgePath, labelX, labelY } = routePath;
 
   const sign = index % 2 === 0 ? 1 : -1;
   const magnitude = Math.ceil(index / 2) * 20;
   const labelOffsetY = sign * magnitude;
-  const operStatus = data?.operStatus;
   const alertStatus = data?.alertStatus;
-  const discoveryProtocol = data?.link?.discovery_protocol;
   const utilization = data?.utilization;
+  const metricsUtilization = data?.metrics?.utilization;
   const tone = useMemo(
-    () =>
-      resolveEdgeTone(
-        data
-          ? {
-              ...data,
-              operStatus,
-              alertStatus,
-              link: data.link,
-              utilization,
-            }
-          : undefined,
-      ),
+    () => resolveEdgeTone(data),
     [
-      operStatus,
       alertStatus,
-      discoveryProtocol,
       utilization,
-      data?.link,
+      metricsUtilization,
       data?.sourceIfStatus,
       data?.targetIfStatus,
       data?.sourceDeviceStatus,
@@ -288,40 +317,63 @@ function LinkEdgeInner({
   const labelYOffset = labelY + labelOffsetY;
   const bandwidthLabel = data?.bandwidthLabel;
   const throughputLabel = data?.throughputLabel;
+  const negotiationState = data?.negotiationState;
+  const negotiationTitle = data?.negotiationTitle;
+  const autonegTitle = data?.autonegTitle;
   const badgeZoom = 1;
-  const badgeAnchor = useMemo(
-    () => computeLinkBadgeAnchor(edgePath, { x: labelX, y: labelYOffset }),
-    [edgePath, labelX, labelYOffset],
-  );
-  const badgePresentation = useMemo(
-    () =>
-      resolveLinkBadgePresentation({
-        data,
-        zoom: badgeZoom,
-        path: edgePath,
-        fallbackX: labelX,
-        fallbackY: labelYOffset,
-        edgeTone: tone,
-        parallelIndex: data?.parallelIndex,
-        isActive,
-        isConnected,
-        isMuted,
-        anchor: badgeAnchor,
-      }),
-    [
-      badgeAnchor,
-      badgeZoom,
-      bandwidthLabel,
-      throughputLabel,
-      tone,
+  const skipBadgeComputation = canEditRoute || (!bandwidthLabel && !throughputLabel);
+  const badgeAnchor = useMemo(() => {
+    if (skipBadgeComputation) {
+      return null;
+    }
+    if (isInteractive || (!isAutomaticRoute && index === 0)) {
+      return { x: labelX, y: labelYOffset };
+    }
+    return computeLinkBadgeAnchor(edgePath, { x: labelX, y: labelYOffset }, index);
+  }, [
+    edgePath,
+    index,
+    isAutomaticRoute,
+    isInteractive,
+    labelX,
+    labelYOffset,
+    skipBadgeComputation,
+  ]);
+  const badgePresentation = useMemo(() => {
+    if (skipBadgeComputation || badgeAnchor === null) {
+      return null;
+    }
+    return resolveLinkBadgePresentation({
+      data,
+      zoom: badgeZoom,
+      path: edgePath,
+      fallbackX: labelX,
+      fallbackY: labelYOffset,
+      edgeTone: tone,
+      parallelIndex: index,
       isActive,
       isConnected,
       isMuted,
-      edgePath,
-      labelX,
-      labelYOffset,
-    ],
-  );
+      anchor: badgeAnchor,
+    });
+  }, [
+    autonegTitle,
+    badgeAnchor,
+    badgeZoom,
+    bandwidthLabel,
+    edgePath,
+    index,
+    isActive,
+    isConnected,
+    isMuted,
+    labelX,
+    labelYOffset,
+    negotiationState,
+    negotiationTitle,
+    skipBadgeComputation,
+    throughputLabel,
+    tone,
+  ]);
   const registeredBadgePresentation = canEditRoute
     ? null
     : (draftRoute !== null || draftIsAutomatic) && hasFrozenBadgePresentationRef.current
@@ -526,6 +578,29 @@ function LinkEdgeInner({
     };
   };
 
+  const commitRoute = (nextRoute: LinkRoute | null, editToken: LinkRouteEditToken) => {
+    const result = data?.onRouteCommit?.(id, nextRoute, editToken);
+    if (result && typeof (result as Promise<boolean | undefined>).then === 'function') {
+      void (result as Promise<boolean | undefined>)
+        .then((accepted) => {
+          if (
+            accepted === false &&
+            mountedRef.current &&
+            previousRouteEditTokenRef.current === editToken
+          ) {
+            setDraftRoute(null);
+            setDraftIsAutomatic(false);
+          }
+        })
+        .catch(() => {
+          if (mountedRef.current && previousRouteEditTokenRef.current === editToken) {
+            setDraftRoute(null);
+            setDraftIsAutomatic(false);
+          }
+        });
+    }
+  };
+
   const finishPointerGesture = (
     event: ReactPointerEvent<RoutePointerTarget>,
     includeEventPoint: boolean,
@@ -551,16 +626,20 @@ function LinkEdgeInner({
           : pointerFlowPosition(event.clientX, event.clientY);
     }
     const nextRoute = flushPointerPoint();
-    if (nextRoute) {
-      data?.onRouteCommit?.(id, nextRoute, gesture.editToken);
-    }
     pointerGestureRef.current = null;
     latestPointerPointRef.current = null;
     draftRouteRef.current = null;
     clearFrozenBadgePresentation();
-    setDraftRoute(null);
-    setDraftIsAutomatic(false);
     releasePointer(gesture);
+    if (nextRoute) {
+      // Retain committed draft until parent route reconciles to avoid async snap-back flicker.
+      setDraftIsAutomatic(false);
+      setDraftRoute(nextRoute);
+      commitRoute(nextRoute, gesture.editToken);
+    } else {
+      setDraftRoute(null);
+      setDraftIsAutomatic(false);
+    }
   };
 
   const handleWaypointPointerDown = (
@@ -637,27 +716,25 @@ function LinkEdgeInner({
     }
     clearKeyboardCommitTimer();
     setSelectedWaypointIndex(insertion.insertIndex);
-    data?.onRouteCommit?.(id, nextRoute, routeEditToken!);
     draftRouteRef.current = null;
     clearFrozenBadgePresentation();
-    setDraftRoute(null);
     setDraftIsAutomatic(false);
+    setDraftRoute(nextRoute);
+    commitRoute(nextRoute, routeEditToken!);
   };
 
   const scheduleKeyboardCommit = (nextRoute: LinkRoute | null, editToken: LinkRouteEditToken) => {
     clearKeyboardCommitTimer();
     keyboardCommitTimerRef.current = window.setTimeout(() => {
       keyboardCommitTimerRef.current = null;
-      data?.onRouteCommit?.(id, nextRoute, editToken);
       draftRouteRef.current = null;
       clearFrozenBadgePresentation();
-      setDraftRoute(null);
-      setDraftIsAutomatic(false);
+      commitRoute(nextRoute, editToken);
     }, LINK_ROUTE_KEYBOARD_COMMIT_DELAY_MS);
   };
 
   const handleWaypointNudge = (waypointIndex: number, dx: number, dy: number) => {
-    if (routeEditToken === undefined) {
+    if (!canEditRoute || routeEditToken === undefined) {
       return;
     }
     const currentRoute = draftRouteRef.current ?? renderedRoute;
@@ -674,7 +751,7 @@ function LinkEdgeInner({
   };
 
   const handleWaypointRemove = (waypointIndex: number) => {
-    if (routeEditToken === undefined) {
+    if (!canEditRoute || routeEditToken === undefined) {
       return;
     }
     const currentRoute = draftRouteRef.current ?? renderedRoute;
@@ -698,10 +775,13 @@ function LinkEdgeInner({
   };
 
   useLayoutEffect(() => {
-    if (previousRouteEditTokenRef.current === routeEditToken) {
+    const tokenChanged = previousRouteEditTokenRef.current !== routeEditToken;
+    const exitedEditMode = previousCanEditRouteRef.current && !canEditRoute;
+    previousRouteEditTokenRef.current = routeEditToken;
+    previousCanEditRouteRef.current = canEditRoute;
+    if (!tokenChanged && !exitedEditMode) {
       return;
     }
-    previousRouteEditTokenRef.current = routeEditToken;
     const gesture = pointerGestureRef.current;
     pointerGestureRef.current = null;
     if (gesture !== null) {
@@ -716,7 +796,21 @@ function LinkEdgeInner({
     setDraftRoute(null);
     setDraftIsAutomatic(false);
     setSelectedWaypointIndex(null);
-  }, [routeEditToken]);
+  }, [canEditRoute, routeEditToken]);
+
+  useLayoutEffect(() => {
+    if (previousRouteRef.current === route) {
+      return;
+    }
+    previousRouteRef.current = route;
+    if (pointerGestureRef.current !== null || keyboardCommitTimerRef.current !== null) {
+      return;
+    }
+    draftRouteRef.current = null;
+    clearFrozenBadgePresentation();
+    setDraftRoute(null);
+    setDraftIsAutomatic(false);
+  }, [route]);
 
   useLayoutEffect(() => {
     if (registeredBadgePresentation === null || registeredBadgePresentation.items.length === 0) {
@@ -844,6 +938,7 @@ const LinkEdge = memo(LinkEdgeInner, (prev, next) => {
     prev.selected === next.selected &&
     prev.data?.inertVirtualLink === next.data?.inertVirtualLink &&
     prev.data?.utilization === next.data?.utilization &&
+    prev.data?.metrics?.utilization === next.data?.metrics?.utilization &&
     prev.data?.alertStatus === next.data?.alertStatus &&
     prev.data?.bandwidthLabel === next.data?.bandwidthLabel &&
     prev.data?.speedLabel === next.data?.speedLabel &&
@@ -868,6 +963,11 @@ const LinkEdge = memo(LinkEdgeInner, (prev, next) => {
     prev.data?.targetDeviceNetworkReachable === next.data?.targetDeviceNetworkReachable &&
     prev.data?.sourceDeviceSnmpReachable === next.data?.sourceDeviceSnmpReachable &&
     prev.data?.targetDeviceSnmpReachable === next.data?.targetDeviceSnmpReachable &&
+    prev.data?.sourceIsVirtual === next.data?.sourceIsVirtual &&
+    prev.data?.targetIsVirtual === next.data?.targetIsVirtual &&
+    prev.data?.link?.source_device_id === next.data?.link?.source_device_id &&
+    prev.data?.link?.target_device_id === next.data?.link?.target_device_id &&
+    prev.data?.onContextMenu === next.data?.onContextMenu &&
     prev.data?.interactionMode === next.data?.interactionMode &&
     prev.data?.areaColor === next.data?.areaColor &&
     prev.data?.emphasis === next.data?.emphasis &&

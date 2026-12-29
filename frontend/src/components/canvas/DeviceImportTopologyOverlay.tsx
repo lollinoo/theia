@@ -1,3 +1,5 @@
+import { memo } from 'react';
+
 import type { DeviceImportTopologyRunSnapshot } from '../../api/deviceImport';
 import type {
   DeviceImportTopologyPhase,
@@ -44,7 +46,7 @@ function phaseTitle(
 }
 
 /** Shows durable Bootstrap-Once progress without preventing use of the map. */
-export function DeviceImportTopologyOverlay({
+export const DeviceImportTopologyOverlay = memo(function DeviceImportTopologyOverlay({
   snapshot,
   phase,
   progress,
@@ -100,7 +102,10 @@ export function DeviceImportTopologyOverlay({
         role="status"
         className="pointer-events-none absolute top-20 left-1/2 z-[55] flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-primary/30 bg-surface-container-high/95 px-4 py-2.5 text-sm text-on-bg-secondary shadow-floating backdrop-blur-sm"
       >
-        <span className="h-2 w-2 animate-pulse rounded-full bg-primary" aria-hidden="true" />
+        <span
+          className="h-2 w-2 animate-pulse motion-reduce:animate-none rounded-full bg-primary"
+          aria-hidden="true"
+        />
         <span>Topology discovery continues in the background</span>
         <span className="font-medium text-primary">
           {progress.completed}/{progress.total}
@@ -150,7 +155,7 @@ export function DeviceImportTopologyOverlay({
                 ? 'h-5 w-5 rounded-full border-2 border-warning bg-warning/20'
                 : awaitingLayoutDecision
                   ? 'h-5 w-5 rounded-full border-2 border-warning bg-warning/20'
-                  : 'h-5 w-5 animate-spin rounded-full border-2 border-primary/20 border-t-primary'
+                  : 'h-5 w-5 animate-spin motion-reduce:animate-none rounded-full border-2 border-primary/20 border-t-primary'
             }
           />
         </div>
@@ -317,4 +322,4 @@ export function DeviceImportTopologyOverlay({
       </div>
     </section>
   );
-}
+});

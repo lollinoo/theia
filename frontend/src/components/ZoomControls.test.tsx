@@ -18,4 +18,10 @@ describe('ZoomControls', () => {
     expect(wrapper.className).toContain('left-4');
     expect(wrapper.className).not.toContain('fixed');
   });
+
+  it('exports a memoized component to avoid parent chrome churn', () => {
+    expect((ZoomControls as unknown as { $$typeof?: symbol }).$$typeof).toBe(
+      Symbol.for('react.memo'),
+    );
+  });
 });

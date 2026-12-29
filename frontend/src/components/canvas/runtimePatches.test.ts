@@ -396,7 +396,7 @@ describe('runtime canvas patching', () => {
     expect(patchedNodes[1].data.runtime.metrics?.cpu_percent).toBe(88);
   });
 
-  it('ignores node patch ids missing from a supplied sparse index', () => {
+  it('falls back to linear scan when nodeIndexById is stale or incomplete', () => {
     const devices = [mockDevice('dev-1'), mockDevice('dev-2')];
     const nodes = devices.map(nodeFor);
     const runtimeState = buildRuntimeState({
@@ -426,9 +426,11 @@ describe('runtime canvas patching', () => {
       nodeIndexById: new Map([['dev-1', 0]]),
     });
 
-    expect(patchedNodes).toBe(nodes);
+    expect(patchedNodes).not.toBe(nodes);
     expect(patchedNodes[0]).toBe(nodes[0]);
-    expect(patchedNodes[1]).toBe(nodes[1]);
+    expect(patchedNodes[1]).not.toBe(nodes[1]);
+    expect(patchedNodes[1].data.runtime.status).toBe('down');
+    expect(patchedNodes[1].data.runtime.metrics?.cpu_percent).toBe(88);
   });
 
   it('patches only impacted edge data with link and endpoint runtime', () => {
@@ -624,7 +626,7 @@ describe('runtime canvas patching', () => {
     ).not.toThrow();
   });
 
-  it('ignores edge patch ids missing from a supplied sparse index', () => {
+  it('falls back to linear scan when edgeIndexById is stale or incomplete', () => {
     const devices = [mockDevice('dev-1'), mockDevice('dev-2'), mockDevice('dev-3')];
     const links = [mockLink('link-1', 'dev-1', 'dev-2'), mockLink('link-2', 'dev-2', 'dev-3')];
     const devicesById = new Map(devices.map((device) => [device.id, device]));
@@ -663,9 +665,10 @@ describe('runtime canvas patching', () => {
       edgeIndexById: new Map([['link-1', 0]]),
     });
 
-    expect(patchedEdges).toBe(edges);
+    expect(patchedEdges).not.toBe(edges);
     expect(patchedEdges[0]).toBe(edges[0]);
-    expect(patchedEdges[1]).toBe(edges[1]);
+    expect(patchedEdges[1]).not.toBe(edges[1]);
+    expect(patchedEdges[1].data?.utilization).toBe(0.82);
   });
 
   it('returns exact original arrays for empty sparse runtime patch plans', () => {
@@ -719,5 +722,81 @@ describe('runtime canvas patching', () => {
         edgeIndexById: new Map([['link-1', 0]]),
       }),
     ).toBe(edges);
+  });
+
+  it('skips edge updates when only non-edge-visible device telemetry changes', () => {
+    const links = [mockLink('link-1', 'dev-1', 'dev-2'), mockLink('link-2', 'dev-2', 'dev-3')];
+    const previous = snapshot({
+      'dev-1': mockDeviceRuntime('dev-1', { cpu_percent: 10, mem_percent: 20, uptime_secs: 100 }),
+      'dev-2': mockDeviceRuntime('dev-2'),
+    });
+    const next = snapshot({
+      'dev-1': mockDeviceRuntime('dev-1', {
+        cpu_percent: 85,
+        mem_percent: 72,
+        uptime_secs: 160,
+        last_collected_at: '2026-04-30T10:01:00Z',
+      }),
+      'dev-2': mockDeviceRuntime('dev-2'),
+    });
+
+    const plan = buildRuntimePatchPlan({
+      previousSnapshot: previous,
+      nextSnapshot: next,
+      links,
+    });
+
+    expect([...plan.deviceIds]).toEqual(['dev-1']);
+    expect([...(plan.edgeRelevantDeviceIds ?? [])]).toEqual([]);
+    expect([...plan.edgeIds]).toEqual([]);
+  });
+
+  it('preserves edge references when recomputed runtime edge data is structurally unchanged', () => {
+    const devices = [mockDevice('dev-1'), mockDevice('dev-2')];
+    const links = [mockLink('link-1', 'dev-1', 'dev-2')];
+    const devicesById = new Map(devices.map((device) => [device.id, device]));
+    const onEdgeContextMenu = vi.fn();
+    const initialEdge = edgeFor(links[0], devicesById);
+    initialEdge.data = { ...initialEdge.data!, onContextMenu: onEdgeContextMenu };
+    const runtimeState = buildRuntimeState({
+      devices,
+      links,
+      snapshot: snapshot(
+        {
+          'dev-1': mockDeviceRuntime('dev-1'),
+          'dev-2': mockDeviceRuntime('dev-2'),
+        },
+        {
+          'link-1': mockLinkRuntime('link-1', 'dev-1', 'dev-2', { utilization: 0.4 }),
+        },
+      ),
+      alerts: [],
+      prometheusStatus: null,
+    });
+    const plan = {
+      deviceIds: new Set<string>(),
+      directLinkIds: new Set(['link-1']),
+      edgeIds: new Set(['link-1']),
+    };
+
+    const hydratedEdges = patchRuntimeEdges({
+      edges: [initialEdge],
+      links,
+      runtimeState,
+      alerts: [],
+      onEdgeContextMenu,
+      plan,
+    });
+    const secondPass = patchRuntimeEdges({
+      edges: hydratedEdges,
+      links,
+      runtimeState,
+      alerts: [],
+      onEdgeContextMenu,
+      plan,
+    });
+
+    expect(secondPass).toBe(hydratedEdges);
+    expect(secondPass[0]).toBe(hydratedEdges[0]);
   });
 });

@@ -457,6 +457,41 @@ describe('buildCanvasTopologyCompositionCacheKey', () => {
       { runtimeIdentity: undefined, runtimeVersion: undefined, runtimeSnapshot: secondSnapshot },
     );
   });
+
+  it('invalidates when linkRoutes change even with unchanged server topology identifiers', () => {
+    expectCacheInvalidates(
+      {
+        topologyVersion: 'topo-1',
+        topologyEtag: '"canvas-topology-1"',
+        linkRoutes: { 'link-1': { version: 1, waypoints: [{ x: 10, y: 20 }] } },
+      },
+      {
+        topologyVersion: 'topo-1',
+        topologyEtag: '"canvas-topology-1"',
+        linkRoutes: { 'link-1': { version: 1, waypoints: [{ x: 15, y: 25 }] } },
+      },
+    );
+  });
+
+  it('invalidates when fallback runtimeSnapshot changes despite identical runtime identity and version', () => {
+    const firstSnapshot = { devices: {}, links: {} } as SnapshotPayload;
+    const secondSnapshot = { devices: {}, links: {} } as SnapshotPayload;
+
+    expectCacheInvalidates(
+      {
+        runtimeIdentity: 'rt-sha256:abc',
+        runtimeVersion: 7,
+        runtimeSnapshot: firstSnapshot,
+        runtimeSnapshotAuthoritative: false,
+      },
+      {
+        runtimeIdentity: 'rt-sha256:abc',
+        runtimeVersion: 7,
+        runtimeSnapshot: secondSnapshot,
+        runtimeSnapshotAuthoritative: false,
+      },
+    );
+  });
 });
 
 describe('composeCanvasTopology saved routes', () => {

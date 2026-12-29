@@ -360,7 +360,12 @@ describe('useCanvasLinkRoutes', () => {
     expect(result.current.reconcileLinkRouteEdges(staleRefresh)[0]?.data?.route).toEqual(
       FIRST_ROUTE,
     );
-    const caughtUpRefresh = [mockEdge('link-a', FIRST_ROUTE)];
+    const caughtUpEdge = mockEdge('link-a', FIRST_ROUTE);
+    caughtUpEdge.data = {
+      ...caughtUpEdge.data,
+      routeEditToken: result.current.getLinkRouteEditToken('link-a'),
+    };
+    const caughtUpRefresh = [caughtUpEdge];
     const acceptedEdges = result.current.reconcileLinkRouteEdges(caughtUpRefresh);
     expect(acceptedEdges).toBe(caughtUpRefresh);
     expect(acceptedEdges[0]).toBe(caughtUpRefresh[0]);
@@ -384,7 +389,12 @@ describe('useCanvasLinkRoutes', () => {
     const absentRefresh: LinkEdgeType[] = [];
     expect(result.current.reconcileLinkRouteEdges(absentRefresh)).toBe(absentRefresh);
 
-    const readdedWithAutomaticRouting = [mockEdge('link-a')];
+    const readdedEdge = mockEdge('link-a');
+    readdedEdge.data = {
+      ...readdedEdge.data,
+      routeEditToken: result.current.getLinkRouteEditToken('link-a'),
+    };
+    const readdedWithAutomaticRouting = [readdedEdge];
     const reconciledReaddedEdges = result.current.reconcileLinkRouteEdges(
       readdedWithAutomaticRouting,
     );
@@ -445,7 +455,12 @@ describe('useCanvasLinkRoutes', () => {
       result.current.replaceEdges(absentRefresh);
     });
 
-    const readdedWithAutomaticRouting = [mockEdge('link-a')];
+    const readdedEdge = mockEdge('link-a');
+    readdedEdge.data = {
+      ...readdedEdge.data,
+      routeEditToken: result.current.getLinkRouteEditToken('link-a'),
+    };
+    const readdedWithAutomaticRouting = [readdedEdge];
     expect(result.current.reconcileLinkRouteEdges(readdedWithAutomaticRouting)).toBe(
       readdedWithAutomaticRouting,
     );
@@ -507,7 +522,12 @@ describe('useCanvasLinkRoutes', () => {
     expect(result.current.reconcileLinkRouteEdges(staleRefresh)[0]?.data).not.toHaveProperty(
       'route',
     );
-    const caughtUpRefresh = [mockEdge('link-a')];
+    const caughtUpEdge = mockEdge('link-a');
+    caughtUpEdge.data = {
+      ...caughtUpEdge.data,
+      routeEditToken: result.current.getLinkRouteEditToken('link-a'),
+    };
+    const caughtUpRefresh = [caughtUpEdge];
     expect(result.current.reconcileLinkRouteEdges(caughtUpRefresh)).toBe(caughtUpRefresh);
   });
 
@@ -673,7 +693,12 @@ describe('useCanvasLinkRoutes', () => {
     expect(result.current.linkRouteError).toBeNull();
 
     rerender({ mapId: 'map-a' });
-    const refreshedMapAEdges = [mockEdge('link-a', ORIGINAL_ROUTE)];
+    const refreshedEdge = mockEdge('link-a', ORIGINAL_ROUTE);
+    refreshedEdge.data = {
+      ...refreshedEdge.data,
+      routeEditToken: result.current.getLinkRouteEditToken('link-a'),
+    };
+    const refreshedMapAEdges = [refreshedEdge];
     expect(result.current.reconcileLinkRouteEdges(refreshedMapAEdges)).toBe(refreshedMapAEdges);
   });
 
@@ -776,5 +801,73 @@ describe('useCanvasLinkRoutes', () => {
     expect(apiMocks.saveCanvasMapLinkRoute).not.toHaveBeenCalled();
     expect(apiMocks.deleteCanvasMapLinkRoute).not.toHaveBeenCalled();
     expect(result.current.linkRouteError).toBeNull();
+  });
+
+  it('restamps stale cached routeEditToken after reset so subsequent edits are accepted', async () => {
+    apiMocks.saveCanvasMapLinkRoute.mockImplementation(async (_mapId, _edgeId, route) => route);
+    apiMocks.deleteCanvasMapLinkRoute.mockResolvedValueOnce(undefined);
+    const { result } = renderHook(() => useLinkRouteHarness('map-a', [mockEdge('link-a')]));
+
+    const staleToken = result.current.getLinkRouteEditToken('link-a');
+    expect(staleToken?.actionEpoch).toBe(0);
+
+    // Initial topology reconciliation with no route (simulating cached edge with actionEpoch 0).
+    const cachedEdge = mockEdge('link-a');
+    cachedEdge.data = { ...cachedEdge.data, routeEditToken: staleToken };
+    expect(result.current.reconcileLinkRouteEdges([cachedEdge])).toEqual([cachedEdge]);
+
+    // User adds a route and resets it to automatic (actionEpoch increments to 1).
+    await act(async () => {
+      result.current.commitOwnedLinkRoute('link-a', FIRST_ROUTE, staleToken);
+      await flushAsyncWork();
+    });
+    await act(async () => {
+      result.current.resetLinkRoute('link-a');
+      await flushAsyncWork();
+    });
+
+    // Silent refresh hits topologyCompositionCache returning cachedEdge with stale actionEpoch 0.
+    const reconciledAfterReset = result.current.reconcileLinkRouteEdges([cachedEdge]);
+    const currentToken = result.current.getLinkRouteEditToken('link-a');
+    expect(currentToken?.actionEpoch).toBe(1);
+    expect(reconciledAfterReset[0]?.data?.routeEditToken).toBe(currentToken);
+
+    // Subsequent edit with the reconciled token must succeed instead of being silently dropped.
+    await act(async () => {
+      result.current.commitOwnedLinkRoute(
+        'link-a',
+        SECOND_ROUTE,
+        reconciledAfterReset[0]?.data?.routeEditToken,
+      );
+      await flushAsyncWork();
+    });
+
+    expect(apiMocks.saveCanvasMapLinkRoute).toHaveBeenLastCalledWith(
+      'map-a',
+      'link-a',
+      SECOND_ROUTE,
+    );
+  });
+
+  it('falls back to scanning currentEdges when edgeIndexByIdRef is stale', async () => {
+    apiMocks.saveCanvasMapLinkRoute.mockImplementation(async (_mapId, _edgeId, route) => route);
+    const staleIndexRef = { current: new Map<string, number>() };
+    const { result } = renderHook(() => {
+      const [edges, setEdges] = useState([mockEdge('link-a', ORIGINAL_ROUTE)]);
+      const controller = useCanvasLinkRoutes({
+        mapId: 'map-a',
+        setEdges,
+        edgeIndexByIdRef: staleIndexRef,
+      });
+      return { ...controller, edges };
+    });
+
+    await act(async () => {
+      result.current.commitLinkRoute('link-a', FIRST_ROUTE);
+      await flushAsyncWork();
+    });
+
+    expect(result.current.edges[0]?.data?.route).toEqual(FIRST_ROUTE);
+    expect(apiMocks.saveCanvasMapLinkRoute).toHaveBeenCalledWith('map-a', 'link-a', FIRST_ROUTE);
   });
 });

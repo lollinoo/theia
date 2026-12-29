@@ -57,8 +57,7 @@ function LinkLabelStack({ label }: { label: RegisteredLinkLabel }) {
 
 const MemoizedLinkLabelStack = memo(LinkLabelStack);
 
-/** Renders the LinkLabelLayer component within the UI component boundary. */
-export function LinkLabelLayer() {
+function LinkLabelLayerInner() {
   const labels = useSyncExternalStore(
     subscribeLinkLabels,
     getLinkLabelSnapshot,
@@ -77,3 +76,6 @@ export function LinkLabelLayer() {
     </EdgeLabelRenderer>
   );
 }
+
+/** Renders the LinkLabelLayer component within the UI component boundary. */
+export const LinkLabelLayer = memo(LinkLabelLayerInner);

@@ -5,7 +5,12 @@
 import type { SnapGrid } from '@xyflow/react';
 
 import type { Device, Link } from '../../types/api';
-import { type AlertDTO, alertStatusForDevice, type SnapshotPayload } from '../../types/metrics';
+import {
+  type AlertDTO,
+  type AlertStatus,
+  buildAlertStatusByDeviceMap,
+  type SnapshotPayload,
+} from '../../types/metrics';
 import type { DeviceNode, DeviceNodeRuntimeData } from '../DeviceCard';
 import {
   resolveDeviceMonitoringState,
@@ -39,6 +44,7 @@ export interface BuildTopologyNodesInput {
   snapshot?: SnapshotPayload | null;
   alerts?: AlertDTO[];
   links?: Link[];
+  linksAlreadyFiltered?: boolean;
   onSelfLinkClick?: (link: Link) => void;
   currentPositions?: Map<string, { x: number; y: number; pinned?: boolean }>;
   placementDeviceIds?: Set<string>;
@@ -125,7 +131,10 @@ export function buildTopologyNodes(
     });
 
   const selfLinksByDeviceId = new Map<string, Link[]>();
-  for (const link of preferVisibleLinks(resolvedLinks)) {
+  const visibleLinks = input.linksAlreadyFiltered
+    ? resolvedLinks
+    : preferVisibleLinks(resolvedLinks);
+  for (const link of visibleLinks) {
     if (link.source_device_id !== link.target_device_id) continue;
     const deviceLinks = selfLinksByDeviceId.get(link.source_device_id) ?? [];
     deviceLinks.push(link);
@@ -139,6 +148,8 @@ export function buildTopologyNodes(
       return left.id.localeCompare(right.id);
     });
   }
+
+  let fallbackAlertStatusByDevice: Map<string, AlertStatus> | null = null;
 
   return devices.map((device) => {
     const current = resolvedCurrentPositions.get(device.id);
@@ -166,19 +177,25 @@ export function buildTopologyNodes(
 
     const runtimeDevice = resolvedRuntimeState.devicesById.get(device.id);
     const monitoringState = runtimeDevice?.monitoringState ?? resolveDeviceMonitoringState(device);
-    const runtime: DeviceNodeRuntimeData = runtimeDevice
-      ? {
-          status: runtimeDevice.device.status,
-          metrics: runtimeDevice.metrics,
-          alertStatus: runtimeDevice.alertStatus,
-          monitoringState: runtimeDevice.monitoringState,
-        }
-      : {
-          status: device.status,
-          metrics: sanitizeDeviceMetricsForDisplay(device, null, monitoringState),
-          alertStatus: alertStatusForDevice(device.id, resolvedAlerts),
-          monitoringState,
-        };
+    let runtime: DeviceNodeRuntimeData;
+    if (runtimeDevice) {
+      runtime = {
+        status: runtimeDevice.device.status,
+        metrics: runtimeDevice.metrics,
+        alertStatus: runtimeDevice.alertStatus,
+        monitoringState: runtimeDevice.monitoringState,
+      };
+    } else {
+      if (fallbackAlertStatusByDevice === null) {
+        fallbackAlertStatusByDevice = buildAlertStatusByDeviceMap(resolvedAlerts);
+      }
+      runtime = {
+        status: device.status,
+        metrics: sanitizeDeviceMetricsForDisplay(device, null, monitoringState),
+        alertStatus: fallbackAlertStatusByDevice.get(device.id) ?? 'normal',
+        monitoringState,
+      };
+    }
 
     // Virtual devices have no SNMP metrics; detect and propagate flags
     const isVirtual = device.device_type === 'virtual';

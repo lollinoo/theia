@@ -82,12 +82,15 @@ export interface LinkRouteEditToken {
   readonly actionEpoch: number;
 }
 
-/** Commits a route only for the edge action and map generation that created it. */
+/**
+ * Commits a route only for the edge action and map generation that created it.
+ * May optionally return a Promise resolving to `false` (or rejecting) to revert optimistic drafts.
+ */
 export type LinkRouteCommit = (
   edgeId: string,
   route: LinkRoute | null,
   editToken: LinkRouteEditToken,
-) => void;
+) => unknown;
 
 interface DeviceEndpointRuntimeState {
   health?: DeviceEndpointHealth;

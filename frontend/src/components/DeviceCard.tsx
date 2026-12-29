@@ -113,31 +113,51 @@ function formatSelfLinkSummary(link: Link): string {
 }
 
 function sameSelfLinks(previous: Link[] | undefined, next: Link[] | undefined): boolean {
-  if (previous?.length !== next?.length) {
+  if (previous === next) {
+    return true;
+  }
+  const prevLen = previous?.length ?? 0;
+  const nextLen = next?.length ?? 0;
+  if (prevLen !== nextLen) {
     return false;
   }
 
-  return (previous ?? []).every((link, index) => {
-    const candidate = next?.[index];
-    return (
-      !!candidate &&
-      link.id === candidate.id &&
-      link.source_if_name === candidate.source_if_name &&
-      link.target_if_name === candidate.target_if_name &&
-      link.discovery_protocol === candidate.discovery_protocol
-    );
-  });
+  for (let index = 0; index < prevLen; index += 1) {
+    const link = previous![index];
+    const candidate = next![index];
+    if (
+      !link ||
+      !candidate ||
+      link.id !== candidate.id ||
+      link.source_if_name !== candidate.source_if_name ||
+      link.target_if_name !== candidate.target_if_name ||
+      link.discovery_protocol !== candidate.discovery_protocol
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sameRuntimeFlags(
   previous: RuntimeFlag[] | undefined,
   next: RuntimeFlag[] | undefined,
 ): boolean {
-  if (previous?.length !== next?.length) {
+  if (previous === next) {
+    return true;
+  }
+  const prevLen = previous?.length ?? 0;
+  const nextLen = next?.length ?? 0;
+  if (prevLen !== nextLen) {
     return false;
   }
 
-  return (previous ?? []).every((flag, index) => flag === next?.[index]);
+  for (let index = 0; index < prevLen; index += 1) {
+    if (previous![index] !== next![index]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function freshnessTone(tier: 'Fresh' | 'Stale' | 'Dead'): ReadoutTone {
@@ -239,12 +259,19 @@ function readableHeightStyle(basePx: number): CSSProperties {
   };
 }
 
+const READABLE_FONT_9_STYLE: CSSProperties = readableFontStyle(9);
+const READABLE_FONT_10_STYLE: CSSProperties = readableFontStyle(10);
+const READABLE_FONT_11_STYLE: CSSProperties = readableFontStyle(11);
+const READABLE_FONT_12_STYLE: CSSProperties = readableFontStyle(12);
+const READABLE_IDENTITY_FONT_14_STYLE: CSSProperties = readableIdentityFontStyle(14);
+const READABLE_IDENTITY_FONT_15_STYLE: CSSProperties = readableIdentityFontStyle(15);
+const READABLE_IDENTITY_FONT_17_STYLE: CSSProperties = readableIdentityFontStyle(17);
+const READABLE_HEIGHT_40_STYLE: CSSProperties = readableHeightStyle(40);
+
 function mergeReadableFontStyle(
   baseStyle: CSSProperties | undefined,
-  basePx: number,
-): CSSProperties | undefined {
-  const fontStyle = readableFontStyle(basePx);
-
+  fontStyle: CSSProperties,
+): CSSProperties {
   if (!baseStyle) {
     return fontStyle;
   }
@@ -311,6 +338,8 @@ const virtualAreaToneSurface: RgbColor = { red: 17, green: 26, blue: 38 };
 const whiteRgb: RgbColor = { red: 255, green: 255, blue: 255 };
 const blackRgb: RgbColor = { red: 0, green: 0, blue: 0 };
 const minimumVirtualAreaToneContrast = 4.5;
+const MAX_VIRTUAL_AREA_TONE_CACHE_SIZE = 128;
+const virtualAreaToneCache = new Map<string, CSSCustomProperties | null>();
 
 function hexToRgb(color: string): RgbColor | null {
   const normalized = color.trim().replace(/^#/, '');
@@ -359,9 +388,14 @@ function relativeLuminance({ red, green, blue }: RgbColor): number {
   );
 }
 
-function contrastRatio(foreground: RgbColor, background: RgbColor): number {
+const virtualAreaToneSurfaceLuminance = relativeLuminance(virtualAreaToneSurface);
+const whiteRgbLuminance = relativeLuminance(whiteRgb);
+
+function contrastRatioWithBackgroundLuminance(
+  foreground: RgbColor,
+  backgroundLuminance: number,
+): number {
   const foregroundLuminance = relativeLuminance(foreground);
-  const backgroundLuminance = relativeLuminance(background);
   const lighter = Math.max(foregroundLuminance, backgroundLuminance);
   const darker = Math.min(foregroundLuminance, backgroundLuminance);
   return (lighter + 0.05) / (darker + 0.05);
@@ -376,16 +410,16 @@ function mixRgb(start: RgbColor, end: RgbColor, amount: number): RgbColor {
 }
 
 function readableVirtualAreaTone(
-  color: string,
-  background: RgbColor,
+  rgb: RgbColor,
+  backgroundLuminance: number,
   mixTarget: RgbColor,
-): string | null {
-  const rgb = hexToRgb(color);
-  if (!rgb) return null;
-
+): string {
   for (let mixAmount = 0; mixAmount <= 1; mixAmount += 0.04) {
     const candidate = mixRgb(rgb, mixTarget, mixAmount);
-    if (contrastRatio(candidate, background) >= minimumVirtualAreaToneContrast) {
+    if (
+      contrastRatioWithBackgroundLuminance(candidate, backgroundLuminance) >=
+      minimumVirtualAreaToneContrast
+    ) {
       return rgbToCss(candidate);
     }
   }
@@ -393,17 +427,40 @@ function readableVirtualAreaTone(
   return rgbToCss(mixTarget);
 }
 
-function virtualAreaToneStyle(color?: string): CSSCustomProperties | undefined {
+/** Resolves and caches readable dark/light virtual-node tone CSS variables for a hex color. */
+export function virtualAreaToneStyle(color?: string): CSSCustomProperties | undefined {
   if (!color) return undefined;
 
-  const darkTone = readableVirtualAreaTone(color, virtualAreaToneSurface, whiteRgb);
-  const lightTone = readableVirtualAreaTone(color, whiteRgb, blackRgb);
-  if (!darkTone || !lightTone) return undefined;
+  const cacheKey = color.trim().toLowerCase();
+  const cached = virtualAreaToneCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached ?? undefined;
+  }
 
-  return {
-    '--theia-virtual-node-tone-dark': darkTone,
-    '--theia-virtual-node-tone-light': lightTone,
-  };
+  const rgb = hexToRgb(cacheKey);
+  const toneStyle: CSSCustomProperties | null = rgb
+    ? {
+        '--theia-virtual-node-tone-dark': readableVirtualAreaTone(
+          rgb,
+          virtualAreaToneSurfaceLuminance,
+          whiteRgb,
+        ),
+        '--theia-virtual-node-tone-light': readableVirtualAreaTone(
+          rgb,
+          whiteRgbLuminance,
+          blackRgb,
+        ),
+      }
+    : null;
+
+  if (virtualAreaToneCache.size >= MAX_VIRTUAL_AREA_TONE_CACHE_SIZE) {
+    const oldestKey = virtualAreaToneCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      virtualAreaToneCache.delete(oldestKey);
+    }
+  }
+  virtualAreaToneCache.set(cacheKey, toneStyle);
+  return toneStyle ?? undefined;
 }
 
 function areaTintStyle(colors: string[] | undefined, alpha = 0.1): CSSProperties | undefined {
@@ -424,22 +481,20 @@ function areaTintStyle(colors: string[] | undefined, alpha = 0.1): CSSProperties
   };
 }
 
-function virtualAreaMarkerStyle(color?: string): CSSProperties | undefined {
-  if (!color) return undefined;
+function virtualAreaMarkerStyle(
+  color?: string,
+  toneStyle?: CSSCustomProperties,
+): CSSProperties | undefined {
+  if (!color || !toneStyle) return undefined;
 
   const rgb = hexToRgb(color);
-  const toneStyle = virtualAreaToneStyle(color);
-  if (!rgb || !toneStyle) return undefined;
+  if (!rgb) return undefined;
 
   return {
     ...toneStyle,
     backgroundColor: rgbToRgba(rgb, 0.14),
     borderColor: rgbToRgba(rgb, 0.32),
   };
-}
-
-function virtualAreaTextStyle(color?: string): CSSProperties | undefined {
-  return virtualAreaToneStyle(color);
 }
 
 function virtualPrimaryStatusTone(status: DeviceVisualStatus): VirtualStatusTone | null {
@@ -513,6 +568,41 @@ function PollingDisabledNotice({ className = '' }: { className?: string }) {
       Continuous polling disabled
     </div>
   );
+}
+
+interface DeviceCardRenderMetricsProbeProps {
+  renderStartedAt: number;
+  deviceId: string;
+  kind: 'device' | 'ghost-device';
+  hasMetrics: boolean;
+  selected: boolean;
+  variant?: string;
+}
+
+// Mounts only when render diagnostics are enabled so normal renders register zero layout effects.
+function DeviceCardRenderMetricsProbe({
+  renderStartedAt,
+  deviceId,
+  kind,
+  hasMetrics,
+  selected,
+  variant,
+}: DeviceCardRenderMetricsProbeProps) {
+  useLayoutEffect(() => {
+    recordCanvasComponentRenderMetric(
+      'DeviceCard',
+      Math.max(0, performance.now() - renderStartedAt),
+      {
+        deviceId,
+        kind,
+        hasMetrics,
+        selected,
+        ...(variant ? { variant } : {}),
+      },
+    );
+  });
+
+  return null;
 }
 
 function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
@@ -596,30 +686,26 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
   const virtualCapsulePaddingClass = isVirtualMonitorable
     ? 'py-3 pl-3.5 pr-4'
     : 'py-2.5 pl-3.5 pr-3.5';
-
-  useLayoutEffect(() => {
-    if (renderStartedAt === null) {
-      return;
-    }
-
-    recordCanvasComponentRenderMetric(
-      'DeviceCard',
-      Math.max(0, performance.now() - renderStartedAt),
-      {
-        deviceId: data.device.id,
-        kind: renderKind,
-        hasMetrics: metrics !== null,
-        selected,
-        ...(renderVariant ? { variant: renderVariant } : {}),
-      },
-    );
-  });
+  const virtualToneStyle =
+    isVirtual && !virtualStatusTone ? virtualAreaToneStyle(virtualToneColor) : undefined;
+  const metricsProbe =
+    renderStartedAt !== null ? (
+      <DeviceCardRenderMetricsProbe
+        renderStartedAt={renderStartedAt}
+        deviceId={data.device.id}
+        kind={renderKind}
+        hasMetrics={metrics !== null}
+        selected={selected}
+        variant={renderVariant}
+      />
+    ) : null;
 
   if (data.kind === 'ghost-device' || data.isGhost) {
     const ghostLabel =
       data.device.sys_name || data.device.tags?.display_name || data.device.ip || 'Ghost';
     return (
       <>
+        {metricsProbe}
         <NodeBorderHandles isConnectable={false} />
         <div
           data-testid="device-node-card"
@@ -641,7 +727,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
             </p>
             <p
               className="topology-semantic-identity mt-1 text-sm font-semibold text-on-bg"
-              style={readableIdentityFontStyle(14)}
+              style={READABLE_IDENTITY_FONT_14_STYLE}
             >
               <span className="topology-semantic-identity-text block truncate">{ghostLabel}</span>
             </p>
@@ -718,7 +804,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                 <div
                   data-testid="physical-node-hostname"
                   className="topology-semantic-identity min-w-0 text-[15px] font-semibold leading-snug text-on-bg"
-                  style={readableIdentityFontStyle(15)}
+                  style={READABLE_IDENTITY_FONT_15_STYLE}
                 >
                   <span className="topology-semantic-identity-text line-clamp-2 break-words">
                     {label}
@@ -729,7 +815,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
               <div
                 data-testid="physical-node-status-badge"
                 className={`topology-semantic-status-badge inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${statusStyles.badgeClass}`}
-                style={mergeReadableFontStyle(statusStyles.badgeStyle, 11)}
+                style={mergeReadableFontStyle(statusStyles.badgeStyle, READABLE_FONT_11_STYLE)}
               >
                 <StatusDot status={headerState.dotStatus} />
                 <span className="topology-semantic-status-label">{headerState.label}</span>
@@ -741,7 +827,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                 <span
                   data-testid="physical-node-address"
                   className="topology-semantic-summary-field min-w-0 truncate rounded-full border border-outline bg-surface-container px-2.5 py-1 font-mono text-[11px] font-medium text-on-bg"
-                  style={readableFontStyle(11)}
+                  style={READABLE_FONT_11_STYLE}
                 >
                   {addressLabel} {data.device.ip}
                 </span>
@@ -749,7 +835,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                 <span
                   data-testid="physical-node-address"
                   className="topology-semantic-summary-field rounded-full border border-outline bg-surface-container px-2.5 py-1 text-[11px] font-semibold text-on-bg-secondary"
-                  style={readableFontStyle(11)}
+                  style={READABLE_FONT_11_STYLE}
                 >
                   No IP
                 </span>
@@ -760,7 +846,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                   <div
                     data-testid="physical-node-freshness"
                     className={`topology-semantic-detail-only truncate text-[11px] font-semibold ${readoutToneClass(freshness!.tone)}`}
-                    style={readableFontStyle(11)}
+                    style={READABLE_FONT_11_STYLE}
                   >
                     {freshness!.text}
                   </div>
@@ -772,18 +858,18 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
               <div
                 className="topology-semantic-detail-only mt-2 grid h-[40px] grid-cols-3 overflow-hidden rounded-xl border border-outline-subtle bg-surface-container/55"
                 data-testid="physical-runtime-readouts"
-                style={readableHeightStyle(40)}
+                style={READABLE_HEIGHT_40_STYLE}
               >
                 <div className="flex min-w-0 flex-col justify-center border-outline-subtle border-r px-2.5">
                   <span
                     className="truncate text-[11px] font-semibold uppercase leading-none text-on-bg-secondary"
-                    style={readableFontStyle(9)}
+                    style={READABLE_FONT_9_STYLE}
                   >
                     CPU
                   </span>
                   <span
                     className={`mt-1 truncate font-mono text-[12px] font-semibold leading-none ${runtimeMetricValueClass(physicalReadouts.cpuPercent)}`}
-                    style={readableFontStyle(12)}
+                    style={READABLE_FONT_12_STYLE}
                   >
                     {formatRuntimePercent(physicalReadouts.cpuPercent)}
                   </span>
@@ -791,13 +877,13 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                 <div className="flex min-w-0 flex-col justify-center border-outline-subtle border-r px-2.5">
                   <span
                     className="truncate text-[11px] font-semibold uppercase leading-none text-on-bg-secondary"
-                    style={readableFontStyle(9)}
+                    style={READABLE_FONT_9_STYLE}
                   >
                     MEM
                   </span>
                   <span
                     className={`mt-1 truncate font-mono text-[12px] font-semibold leading-none ${runtimeMetricValueClass(physicalReadouts.memPercent)}`}
-                    style={readableFontStyle(12)}
+                    style={READABLE_FONT_12_STYLE}
                   >
                     {formatRuntimePercent(physicalReadouts.memPercent)}
                   </span>
@@ -805,13 +891,13 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                 <div className="flex min-w-0 flex-col justify-center px-2.5">
                   <span
                     className="truncate text-[11px] font-semibold uppercase leading-none text-on-bg-secondary"
-                    style={readableFontStyle(9)}
+                    style={READABLE_FONT_9_STYLE}
                   >
                     Uptime
                   </span>
                   <span
                     className="mt-1 truncate font-mono text-[12px] font-semibold leading-none text-on-bg"
-                    style={readableFontStyle(12)}
+                    style={READABLE_FONT_12_STYLE}
                   >
                     {formatRuntimeUptime(physicalReadouts.uptimeSecs)}
                   </span>
@@ -839,7 +925,10 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
             <div
               data-testid="virtual-node-icon-shell"
               className="topology-virtual-node-icon-shell relative z-10 flex h-[50px] w-[50px] shrink-0 items-center justify-center rounded-[18px] border border-primary/25 bg-primary/10"
-              style={virtualStatusTone?.markerStyle ?? virtualAreaMarkerStyle(virtualToneColor)}
+              style={
+                virtualStatusTone?.markerStyle ??
+                virtualAreaMarkerStyle(virtualToneColor, virtualToneStyle)
+              }
             >
               <MaterialIcon name="hub" size={24} />
             </div>
@@ -850,17 +939,17 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                   <div
                     data-testid="virtual-node-type-label"
                     className="topology-virtual-node-type-label truncate text-[11px] font-semibold uppercase"
-                    style={{
-                      ...readableFontStyle(10),
-                      ...(virtualStatusTone?.textStyle ?? virtualAreaTextStyle(virtualToneColor)),
-                    }}
+                    style={mergeReadableFontStyle(
+                      virtualStatusTone?.textStyle ?? virtualToneStyle,
+                      READABLE_FONT_10_STYLE,
+                    )}
                   >
                     {deviceTypeLabel(data.device, isVirtual, data.subtype)}
                   </div>
                   <div
                     data-testid="virtual-node-hostname"
                     className="topology-semantic-identity mt-1 text-[17px] font-semibold leading-tight text-on-bg"
-                    style={readableIdentityFontStyle(17)}
+                    style={READABLE_IDENTITY_FONT_17_STYLE}
                   >
                     <span className="topology-semantic-identity-text block truncate">{label}</span>
                   </div>
@@ -870,7 +959,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                   <div
                     data-testid="virtual-node-status-badge"
                     className={`topology-semantic-status-badge inline-flex max-w-[82px] shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusStyles.badgeClass}`}
-                    style={mergeReadableFontStyle(statusStyles.badgeStyle, 10)}
+                    style={mergeReadableFontStyle(statusStyles.badgeStyle, READABLE_FONT_10_STYLE)}
                   >
                     <StatusDot status={headerState.dotStatus} />
                     <span className="topology-semantic-status-label truncate">
@@ -884,7 +973,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                 <span
                   data-testid="virtual-node-address"
                   className="topology-semantic-summary-field mt-1.5 inline-block max-w-full truncate rounded-full border border-outline bg-surface-container-high px-2.5 py-0.5 font-mono text-[11px] text-on-bg"
-                  style={readableFontStyle(11)}
+                  style={READABLE_FONT_11_STYLE}
                 >
                   {addressLabel} {data.device.ip}
                 </span>
@@ -897,14 +986,14 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                 >
                   <div
                     className={`min-w-0 truncate font-medium ${readoutToneClass(freshness!.tone)}`}
-                    style={readableFontStyle(10)}
+                    style={READABLE_FONT_10_STYLE}
                   >
                     {freshness!.text}
                   </div>
                   <div
                     data-testid="virtual-node-polling-meta"
                     className="min-w-0 shrink-0 truncate text-right text-on-bg-secondary"
-                    style={readableFontStyle(10)}
+                    style={READABLE_FONT_10_STYLE}
                   >
                     {pollingEvery}
                   </div>
@@ -939,6 +1028,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
 
   return (
     <>
+      {metricsProbe}
       <NodeBorderHandles isConnectable={data.editMode === true} />
       {card}
     </>
@@ -957,6 +1047,10 @@ export function getDeviceRenderSignature(props: NodeProps<DeviceNode>) {
     runtimeStatus: runtime.status,
     vendor: data.device.vendor,
     sysName: data.device.sys_name,
+    hostname: data.device.hostname,
+    deviceType: data.device.device_type,
+    pollClass: data.device.poll_class,
+    pollIntervalOverride: data.device.poll_interval_override,
     hardwareModel: data.device.hardware_model,
     displayName: data.device.tags?.display_name,
     ip: data.device.ip,
@@ -971,10 +1065,12 @@ export function getDeviceRenderSignature(props: NodeProps<DeviceNode>) {
     isVirtual: data.isVirtual,
     monitoringState: runtime.monitoringState,
     subtype: data.subtype,
+    onGhostClick: data.onGhostClick,
     selfLinks: data.selfLinks,
     cpuPercent: metrics?.cpu_percent,
     memPercent: metrics?.mem_percent,
     uptimeSecs: metrics?.uptime_secs,
+    operationalStatus: metrics?.operational_status,
     health: metrics?.health,
     primaryHealth: metrics?.primary_health,
     reachability: metrics?.reachability,
@@ -988,61 +1084,82 @@ export function getDeviceRenderSignature(props: NodeProps<DeviceNode>) {
   };
 }
 
-type DeviceRenderSignature = ReturnType<typeof getDeviceRenderSignature>;
-
 function sameStringArray(previous: string[] | undefined, next: string[] | undefined): boolean {
-  if (previous?.length !== next?.length) {
+  if (previous === next) {
+    return true;
+  }
+  const prevLen = previous?.length ?? 0;
+  const nextLen = next?.length ?? 0;
+  if (prevLen !== nextLen) {
     return false;
   }
 
-  return (previous ?? []).every((value, index) => value === next?.[index]);
+  for (let index = 0; index < prevLen; index += 1) {
+    if (previous![index] !== next![index]) {
+      return false;
+    }
+  }
+  return true;
 }
 
-function sameDeviceRenderSignature(
-  previous: DeviceRenderSignature,
-  next: DeviceRenderSignature,
+function areDeviceCardPropsEqual(
+  prev: NodeProps<DeviceNode>,
+  next: NodeProps<DeviceNode>,
 ): boolean {
+  const prevData = prev.data;
+  const nextData = next.data;
+  const prevDevice = prevData.device;
+  const nextDevice = nextData.device;
+  const prevRuntime = prevData.runtime;
+  const nextRuntime = nextData.runtime;
+  const prevMetrics = prevRuntime.metrics;
+  const nextMetrics = nextRuntime.metrics;
+
   return (
-    previous.deviceId === next.deviceId &&
-    previous.staticStatus === next.staticStatus &&
-    previous.runtimeStatus === next.runtimeStatus &&
-    previous.vendor === next.vendor &&
-    previous.sysName === next.sysName &&
-    previous.hardwareModel === next.hardwareModel &&
-    previous.displayName === next.displayName &&
-    previous.ip === next.ip &&
-    previous.pollingEnabled === next.pollingEnabled &&
-    sameStringArray(previous.areaIds, next.areaIds) &&
-    previous.highlighted === next.highlighted &&
-    previous.alertStatus === next.alertStatus &&
-    sameStringArray(previous.areaColors, next.areaColors) &&
-    previous.visualColor === next.visualColor &&
-    previous.kind === next.kind &&
-    previous.isGhost === next.isGhost &&
-    previous.isVirtual === next.isVirtual &&
-    previous.monitoringState === next.monitoringState &&
-    previous.subtype === next.subtype &&
-    sameSelfLinks(previous.selfLinks, next.selfLinks) &&
-    previous.cpuPercent === next.cpuPercent &&
-    previous.memPercent === next.memPercent &&
-    previous.uptimeSecs === next.uptimeSecs &&
-    previous.health === next.health &&
-    previous.primaryHealth === next.primaryHealth &&
-    previous.reachability === next.reachability &&
-    previous.networkReachable === next.networkReachable &&
-    previous.snmpReachable === next.snmpReachable &&
-    sameRuntimeFlags(previous.runtimeFlags, next.runtimeFlags) &&
-    previous.freshness === next.freshness &&
-    previous.expectedPollIntervalSeconds === next.expectedPollIntervalSeconds &&
-    previous.editMode === next.editMode &&
-    previous.selected === next.selected
+    prev.selected === next.selected &&
+    prevDevice.id === nextDevice.id &&
+    prevDevice.status === nextDevice.status &&
+    prevRuntime.status === nextRuntime.status &&
+    prevDevice.vendor === nextDevice.vendor &&
+    prevDevice.sys_name === nextDevice.sys_name &&
+    prevDevice.hostname === nextDevice.hostname &&
+    prevDevice.device_type === nextDevice.device_type &&
+    prevDevice.poll_class === nextDevice.poll_class &&
+    prevDevice.poll_interval_override === nextDevice.poll_interval_override &&
+    prevDevice.hardware_model === nextDevice.hardware_model &&
+    prevDevice.tags?.display_name === nextDevice.tags?.display_name &&
+    prevDevice.ip === nextDevice.ip &&
+    prevDevice.polling_enabled === nextDevice.polling_enabled &&
+    sameStringArray(prevDevice.area_ids, nextDevice.area_ids) &&
+    prevData.highlighted === nextData.highlighted &&
+    prevRuntime.alertStatus === nextRuntime.alertStatus &&
+    sameStringArray(prevData.areaColors, nextData.areaColors) &&
+    prevData.visualColor === nextData.visualColor &&
+    prevData.kind === nextData.kind &&
+    prevData.isGhost === nextData.isGhost &&
+    prevData.isVirtual === nextData.isVirtual &&
+    prevRuntime.monitoringState === nextRuntime.monitoringState &&
+    prevData.subtype === nextData.subtype &&
+    prevData.onGhostClick === nextData.onGhostClick &&
+    prevData.onContextMenu === nextData.onContextMenu &&
+    prevData.onSelfLinkClick === nextData.onSelfLinkClick &&
+    sameSelfLinks(prevData.selfLinks, nextData.selfLinks) &&
+    prevMetrics?.cpu_percent === nextMetrics?.cpu_percent &&
+    prevMetrics?.mem_percent === nextMetrics?.mem_percent &&
+    prevMetrics?.uptime_secs === nextMetrics?.uptime_secs &&
+    prevMetrics?.operational_status === nextMetrics?.operational_status &&
+    prevMetrics?.health === nextMetrics?.health &&
+    prevMetrics?.primary_health === nextMetrics?.primary_health &&
+    prevMetrics?.reachability === nextMetrics?.reachability &&
+    prevMetrics?.network_reachable === nextMetrics?.network_reachable &&
+    prevMetrics?.snmp_reachable === nextMetrics?.snmp_reachable &&
+    sameRuntimeFlags(prevMetrics?.runtime_flags, nextMetrics?.runtime_flags) &&
+    prevMetrics?.freshness === nextMetrics?.freshness &&
+    prevMetrics?.expected_poll_interval_seconds === nextMetrics?.expected_poll_interval_seconds &&
+    prevData.editMode === nextData.editMode
   );
 }
 
-const DeviceCard = memo(
-  DeviceCardInner,
-  (prev: NodeProps<DeviceNode>, next: NodeProps<DeviceNode>) =>
-    sameDeviceRenderSignature(getDeviceRenderSignature(prev), getDeviceRenderSignature(next)),
-);
+const DeviceCard = memo(DeviceCardInner, areDeviceCardPropsEqual);
 
 export default DeviceCard;

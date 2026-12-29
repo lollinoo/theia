@@ -95,16 +95,22 @@ vi.mock('../../hooks/useAutoLayout', () => ({
   computeForceLayout: vi.fn(() => new Map([['dev-1', { x: 120, y: 180 }]])),
 }));
 
-vi.mock('./edgeBuilder', () => ({
-  alertStatusForLink: vi.fn(() => 'normal'),
-  buildEdgeData: vi.fn((link, _devicesById, existingData, onContextMenu) => ({
-    link,
-    ...existingData,
-    onContextMenu,
-  })),
-  buildTopologyEdges: vi.fn(() => []),
-  preferVisibleLinks: vi.fn((links) => links),
-}));
+vi.mock('./edgeBuilder', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./edgeBuilder')>();
+  return {
+    ...actual,
+    alertStatusForLink: vi.fn(() => 'normal'),
+    alertStatusForLinkIndexed: vi.fn(() => 'normal'),
+    buildLinkAlertsByDeviceMap: vi.fn(() => new Map()),
+    buildEdgeData: vi.fn((link, _devicesById, existingData, onContextMenu) => ({
+      link,
+      ...existingData,
+      onContextMenu,
+    })),
+    buildTopologyEdges: vi.fn(() => []),
+    preferVisibleLinks: vi.fn((links) => links),
+  };
+});
 
 function mockArea(overrides: Partial<Area> = {}): Area {
   return {
@@ -446,8 +452,11 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(positionMocks.usePositions).toHaveBeenCalledWith(null);
-    expect(fetchCanvasBootstrap).toHaveBeenCalledWith({ force: false });
+    expect(positionMocks.usePositions).toHaveBeenCalledWith(null, { trackState: false });
+    expect(fetchCanvasBootstrap).toHaveBeenCalledWith({
+      force: false,
+      signal: expect.any(AbortSignal),
+    });
     expect(fetchCanvasMapBootstrap).not.toHaveBeenCalled();
   });
 
@@ -486,8 +495,11 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(positionMocks.usePositions).toHaveBeenCalledWith('map-1');
-    expect(fetchCanvasMapBootstrap).toHaveBeenCalledWith('map-1', { force: false });
+    expect(positionMocks.usePositions).toHaveBeenCalledWith('map-1', { trackState: false });
+    expect(fetchCanvasMapBootstrap).toHaveBeenCalledWith('map-1', {
+      force: false,
+      signal: expect.any(AbortSignal),
+    });
     expect(fetchCanvasBootstrap).not.toHaveBeenCalled();
   });
 
@@ -737,7 +749,11 @@ describe('useCanvasData', () => {
       await result.current.loadTopology(true);
     });
 
-    expect(fetchCanvasMapTopology).toHaveBeenCalledWith('map-1', '"topo-abc123"');
+    expect(fetchCanvasMapTopology).toHaveBeenCalledWith(
+      'map-1',
+      '"topo-abc123"',
+      expect.any(AbortSignal),
+    );
     expect(fetchCanvasTopology).not.toHaveBeenCalled();
     expect(buildTopologyEdges).toHaveBeenCalledTimes(edgeBuildCallsAfterBootstrap);
   });
@@ -835,7 +851,11 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasMapTopology).toHaveBeenCalledWith('__default__', undefined);
+    expect(fetchCanvasMapTopology).toHaveBeenCalledWith(
+      '__default__',
+      undefined,
+      expect.any(AbortSignal),
+    );
     expect(result.current.nodes.map((node) => node.id)).toEqual(['saved-default-dev']);
   });
 
@@ -918,9 +938,19 @@ describe('useCanvasData', () => {
       await result.current.loadTopology(true);
     });
 
-    expect(fetchCanvasTopology).toHaveBeenCalledWith('"topo-abc123"');
-    expect(fetchCanvasMapTopology).toHaveBeenNthCalledWith(1, 'map-1', undefined);
-    expect(fetchCanvasMapTopology).toHaveBeenNthCalledWith(2, 'map-1', '"map-etag"');
+    expect(fetchCanvasTopology).toHaveBeenCalledWith('"topo-abc123"', expect.any(AbortSignal));
+    expect(fetchCanvasMapTopology).toHaveBeenNthCalledWith(
+      1,
+      'map-1',
+      undefined,
+      expect.any(AbortSignal),
+    );
+    expect(fetchCanvasMapTopology).toHaveBeenNthCalledWith(
+      2,
+      'map-1',
+      '"map-etag"',
+      expect.any(AbortSignal),
+    );
   });
 
   it('does not reuse a cached ETag when switching back to a map whose nodes are not rendered', async () => {
@@ -1002,7 +1032,7 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(undefined);
+    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal));
     expect(result.current.nodes.map((node) => node.id)).toEqual(['default-dev']);
   });
 
@@ -1092,7 +1122,11 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasMapTopology).toHaveBeenCalledWith('map-1', undefined);
+    expect(fetchCanvasMapTopology).toHaveBeenCalledWith(
+      'map-1',
+      undefined,
+      expect.any(AbortSignal),
+    );
   });
 
   it('does not reload topology when only the map name changes', async () => {
@@ -1215,7 +1249,11 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasMapTopology).toHaveBeenCalledWith('map-1', undefined);
+    expect(fetchCanvasMapTopology).toHaveBeenCalledWith(
+      'map-1',
+      undefined,
+      expect.any(AbortSignal),
+    );
     expect(result.current.nodes).toHaveLength(1);
     expect(result.current.nodes[0].position).toEqual({ x: 300, y: 400 });
     expect(positionMocks.savePositions).not.toHaveBeenCalled();
@@ -2031,7 +2069,7 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(undefined);
+    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal));
     expect(createLink).toHaveBeenCalledTimes(1);
     expect(window.localStorage.getItem(manualEdgeStorageKey)).toBe(JSON.stringify(storedEdges));
 
@@ -2039,7 +2077,7 @@ describe('useCanvasData', () => {
       await result.current.loadTopology(true);
     });
 
-    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(undefined);
+    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal));
     expect(createLink).toHaveBeenCalledTimes(2);
     expect(window.localStorage.getItem(manualEdgeStorageKey)).toBeNull();
     expect(exportCanvasDiagnostics().diagnostics.manualEdgeMigration).toMatchObject({
@@ -2085,7 +2123,7 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(undefined);
+    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal));
     expect(createLink).toHaveBeenCalledTimes(1);
     expect(window.localStorage.getItem(manualEdgeStorageKey)).toBeNull();
     expect(exportCanvasDiagnostics().diagnostics.manualEdgeMigration).toMatchObject({
@@ -2100,7 +2138,10 @@ describe('useCanvasData', () => {
       await result.current.loadTopology(true);
     });
 
-    expect(fetchCanvasTopology).toHaveBeenLastCalledWith('"canvas-topology-1"');
+    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(
+      '"canvas-topology-1"',
+      expect.any(AbortSignal),
+    );
     expect(createLink).toHaveBeenCalledTimes(1);
   });
 
@@ -2282,7 +2323,7 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasTopology).toHaveBeenCalledWith(undefined);
+    expect(fetchCanvasTopology).toHaveBeenCalledWith(undefined, expect.any(AbortSignal));
     expect(fetchDevices).not.toHaveBeenCalled();
     expect(fetchLinks).not.toHaveBeenCalled();
     expect(positionMocks.fetchPositions).not.toHaveBeenCalled();
@@ -2405,7 +2446,11 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasMapTopology).toHaveBeenCalledWith('primary-map', undefined);
+    expect(fetchCanvasMapTopology).toHaveBeenCalledWith(
+      'primary-map',
+      undefined,
+      expect.any(AbortSignal),
+    );
 
     await act(async () => {
       await result.current.loadTopology(true);
@@ -2469,7 +2514,10 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasBootstrap).toHaveBeenNthCalledWith(1, { force: false });
+    expect(fetchCanvasBootstrap).toHaveBeenNthCalledWith(1, {
+      force: false,
+      signal: expect.any(AbortSignal),
+    });
     expect(createLink).toHaveBeenCalledTimes(1);
     expect(window.localStorage.getItem(manualEdgeStorageKey)).toBeNull();
     expect(getCanvasRuntimeBootstrap()).toMatchObject({
@@ -2486,7 +2534,10 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasBootstrap).toHaveBeenNthCalledWith(2, { force: true });
+    expect(fetchCanvasBootstrap).toHaveBeenNthCalledWith(2, {
+      force: true,
+      signal: expect.any(AbortSignal),
+    });
     expect(createLink).toHaveBeenCalledTimes(1);
     expect(getCanvasRuntimeBootstrap()).toMatchObject({
       runtimeVersion: 2,
@@ -2536,7 +2587,10 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasBootstrap).toHaveBeenNthCalledWith(1, { force: false });
+    expect(fetchCanvasBootstrap).toHaveBeenNthCalledWith(1, {
+      force: false,
+      signal: expect.any(AbortSignal),
+    });
     expect(getCanvasRuntimeBootstrap()).toMatchObject({
       runtimeVersion: 1,
       runtimeIdentity: 'rt-sha256:before-restart',
@@ -2552,7 +2606,10 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasBootstrap).toHaveBeenNthCalledWith(2, { force: true });
+    expect(fetchCanvasBootstrap).toHaveBeenNthCalledWith(2, {
+      force: true,
+      signal: expect.any(AbortSignal),
+    });
     expect(getCanvasRuntimeBootstrap()).toMatchObject({
       runtimeVersion: 1,
       runtimeIdentity: 'rt-sha256:after-restart',
@@ -2601,7 +2658,10 @@ describe('useCanvasData', () => {
       await result.current.loadTopology(true);
     });
 
-    expect(fetchCanvasTopology).toHaveBeenLastCalledWith('"canvas-topology-1"');
+    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(
+      '"canvas-topology-1"',
+      expect.any(AbortSignal),
+    );
     expect(buildTopologyEdges).not.toHaveBeenCalled();
     expect(result.current.nodes).toHaveLength(1);
   });
@@ -3000,7 +3060,7 @@ describe('useCanvasData', () => {
         }),
       ]),
     );
-    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(undefined);
+    expect(fetchCanvasTopology).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal));
     expect(reactFlow.fitView).toHaveBeenCalledTimes(fitViewCallCount);
   });
 
@@ -3261,8 +3321,8 @@ describe('useCanvasData', () => {
       await result.current.loadTopology(true);
     });
 
-    expect.soft(fetchCanvasTopology).toHaveBeenNthCalledWith(1, undefined);
-    expect.soft(fetchCanvasTopology).toHaveBeenNthCalledWith(2, undefined);
+    expect.soft(fetchCanvasTopology).toHaveBeenNthCalledWith(1, undefined, expect.any(AbortSignal));
+    expect.soft(fetchCanvasTopology).toHaveBeenNthCalledWith(2, undefined, expect.any(AbortSignal));
     expect.soft(result.current.nodes.find((node) => node.id === newDevice.id)).toBeDefined();
     expect(reactFlow.screenToFlowPosition).toHaveBeenCalledTimes(1);
   });
@@ -3401,7 +3461,7 @@ describe('useCanvasData', () => {
       await Promise.resolve();
     });
 
-    expect(fetchCanvasTopology).toHaveBeenNthCalledWith(2, undefined);
+    expect(fetchCanvasTopology).toHaveBeenNthCalledWith(2, undefined, expect.any(AbortSignal));
     const winningPosition = result.current.nodes.find(
       (node) => node.id === winningTargetDevice.id,
     )?.position;
@@ -3425,7 +3485,11 @@ describe('useCanvasData', () => {
       await result.current.loadTopology(true);
     });
 
-    expect(fetchCanvasTopology).toHaveBeenNthCalledWith(3, winningResponse.etag);
+    expect(fetchCanvasTopology).toHaveBeenNthCalledWith(
+      3,
+      winningResponse.etag,
+      expect.any(AbortSignal),
+    );
     expect(
       result.current.nodes.find((node) => node.id === winningTargetDevice.id)?.position,
     ).toEqual(winningPosition);
@@ -4078,5 +4142,143 @@ describe('useCanvasData', () => {
     expect(canvasMetrics().every((measurement) => typeof measurement.durationMs === 'number')).toBe(
       true,
     );
+  });
+
+  it('aborts in-flight topology loads on unmount and does not schedule fitView', async () => {
+    const pendingBootstrap = deferred<{
+      topology: ReturnType<typeof canvasBootstrapResponse>['topology'];
+    }>();
+    let capturedSignal: AbortSignal | undefined;
+    vi.mocked(fetchCanvasBootstrap).mockImplementationOnce((options) => {
+      capturedSignal = options?.signal;
+      return pendingBootstrap.promise;
+    });
+
+    const { unmount, reactFlow } = renderUseCanvasData(null);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      pendingBootstrap.resolve(canvasBootstrapResponse());
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(reactFlow.fitView).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a newer WebSocket snapshot that arrives while loadTopology awaits async saves', async () => {
+    const saveGate = deferred<boolean>();
+    positionMocks.savePositionsImmediately.mockReturnValueOnce(saveGate.promise);
+    const initialSnapshot = mockSnapshot({
+      devices: {
+        'dev-1': {
+          ...mockSnapshot().devices['dev-1'],
+          operational_status: 'up',
+          cpu_percent: 25,
+        },
+      },
+    });
+    const newerSnapshot = mockSnapshot({
+      devices: {
+        'dev-1': {
+          ...mockSnapshot().devices['dev-1'],
+          operational_status: 'down',
+          cpu_percent: 95,
+        },
+      },
+    });
+    vi.mocked(fetchCanvasBootstrap).mockResolvedValueOnce(
+      canvasBootstrapResponse({
+        devices: [mockDevice({ id: 'dev-1' })],
+        positions: {},
+        runtime_snapshot: initialSnapshot,
+      }),
+    );
+    vi.mocked(fetchCanvasTopology).mockResolvedValueOnce(
+      canvasTopologyOkResponse({
+        devices: [mockDevice({ id: 'dev-1' })],
+        positions: {},
+        runtime_snapshot: initialSnapshot,
+      }),
+    );
+
+    const { result, rerender } = renderUseCanvasData(initialSnapshot);
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let placementPromise: Promise<'applied' | 'pending' | 'failed'> | undefined;
+    await act(async () => {
+      placementPromise = result.current.requestImportedNodePlacement(['dev-1']);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Newer WS snapshot arrives while savePositionsImmediately is still awaiting.
+    rerender({ currentSnapshot: newerSnapshot });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      saveGate.resolve(true);
+      await placementPromise;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.nodes[0]?.data.runtime.status).toBe('down');
+    expect(result.current.nodes[0]?.data.runtime.metrics?.cpu_percent).toBe(95);
+  });
+
+  it('pins multiple dragged nodes in one updateNodePositions batch without dropping concurrent data', async () => {
+    vi.mocked(fetchCanvasBootstrap).mockResolvedValueOnce(
+      canvasBootstrapResponse({
+        devices: [mockDevice({ id: 'dev-1' }), mockDevice({ id: 'dev-2' })],
+        positions: {
+          'dev-1': { device_id: 'dev-1', x: 10, y: 20, pinned: false },
+          'dev-2': { device_id: 'dev-2', x: 100, y: 200, pinned: false },
+        },
+      }),
+    );
+
+    const { result } = renderUseCanvasData(mockSnapshot());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    positionMocks.savePositions.mockClear();
+
+    await act(async () => {
+      result.current.updateNodePositions([
+        { deviceId: 'dev-1', position: { x: 50, y: 60 } },
+        { deviceId: 'dev-2', position: { x: 150, y: 260 } },
+      ]);
+    });
+
+    expect(result.current.nodes[0]).toMatchObject({
+      id: 'dev-1',
+      position: { x: 50, y: 60 },
+      data: { pinned: true },
+    });
+    expect(result.current.nodes[1]).toMatchObject({
+      id: 'dev-2',
+      position: { x: 150, y: 260 },
+      data: { pinned: true },
+    });
+    expect(positionMocks.savePositions).toHaveBeenCalledWith([
+      { device_id: 'dev-1', x: 50, y: 60, pinned: true },
+      { device_id: 'dev-2', x: 150, y: 260, pinned: true },
+    ]);
   });
 });

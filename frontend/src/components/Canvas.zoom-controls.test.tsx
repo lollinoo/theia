@@ -140,7 +140,7 @@ describe('Canvas zoom controls', () => {
     );
   });
 
-  it('opens diagnostics with the physical D key even when Ctrl+Alt changes event.key', () => {
+  it('opens diagnostics with the physical D key even when Ctrl+Alt changes event.key', async () => {
     render(
       <Canvas
         {...defaultCanvasProps}
@@ -161,7 +161,7 @@ describe('Canvas zoom controls', () => {
       altKey: true,
     });
 
-    expect(screen.getByLabelText('Canvas Diagnostics')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Canvas Diagnostics')).toBeInTheDocument();
   });
 
   it('refreshes topology when the external topology revision changes', () => {
@@ -267,7 +267,7 @@ describe('Canvas zoom controls', () => {
     );
   });
 
-  it('keeps a search button next to the hidden-chrome controls', () => {
+  it('keeps a search button next to the hidden-chrome controls', async () => {
     render(
       <Canvas
         {...defaultCanvasProps}
@@ -284,6 +284,6 @@ describe('Canvas zoom controls', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Search devices' }));
 
-    expect(screen.getByTestId('search-overlay')).toBeInTheDocument();
+    expect(await screen.findByTestId('search-overlay')).toBeInTheDocument();
   });
 });

@@ -3,7 +3,7 @@
  * Keeps canvas lifecycle, projected graph state, and cleanup behavior explicit for callers.
  */
 import type { FitViewOptions } from '@xyflow/react';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { recordCanvasDiagnosticEvent } from './canvasDiagnostics';
 
@@ -38,8 +38,19 @@ export function useCanvasChrome({
   handleToggleChrome: () => void;
 } {
   const [internalChromeHidden, setInternalChromeHidden] = useState(false);
+  const fitViewRafRef = useRef<number | null>(null);
   const effectiveChromeHidden = chromeHidden ?? internalChromeHidden;
   const currentTopologyFitViewPadding = effectiveChromeHidden ? hiddenPadding : normalPadding;
+
+  useEffect(
+    () => () => {
+      if (fitViewRafRef.current !== null) {
+        window.cancelAnimationFrame(fitViewRafRef.current);
+        fitViewRafRef.current = null;
+      }
+    },
+    [],
+  );
 
   const handleToggleChrome = useCallback(() => {
     const nextHidden = !effectiveChromeHidden;
@@ -50,7 +61,13 @@ export function useCanvasChrome({
       closeCanvasOverlays();
     }
 
+    if (fitViewRafRef.current !== null) {
+      window.cancelAnimationFrame(fitViewRafRef.current);
+      fitViewRafRef.current = null;
+    }
+
     const fitAfterLayout = () => {
+      fitViewRafRef.current = null;
       fitTopologyView(nextHidden ? hiddenPadding : normalPadding);
       recordCanvasDiagnosticEvent({
         level: 'debug',
@@ -65,7 +82,7 @@ export function useCanvasChrome({
     };
 
     if (typeof window.requestAnimationFrame === 'function') {
-      window.requestAnimationFrame(fitAfterLayout);
+      fitViewRafRef.current = window.requestAnimationFrame(fitAfterLayout);
     } else {
       fitAfterLayout();
     }

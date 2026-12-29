@@ -15,6 +15,7 @@ export function useWinboxFlow(): {
   bridgeChecked: boolean;
   bridgeRunning: boolean;
   deviceWinboxState: Record<string, boolean>;
+  deviceWinboxErrors: Record<string, string>;
   winboxError: string | null;
   openDeviceMenu: (deviceId: string) => Promise<void>;
   launchWinbox: (deviceId: string) => Promise<void>;
@@ -31,8 +32,12 @@ export function useWinboxFlow(): {
   const settingsLoadPromiseRef = useRef<Promise<void> | null>(null);
   const { bridgeRunning, bridgeChecked, bridgeError, checkBridgeHealth } =
     useBridgeHealth(bridgePort);
-  const { deviceWinboxState, refreshDeviceWinboxAvailability, setDeviceWinboxAvailability } =
-    useDeviceWinboxAvailability();
+  const {
+    deviceWinboxState,
+    deviceWinboxErrors,
+    refreshDeviceWinboxAvailability,
+    setDeviceWinboxAvailability,
+  } = useDeviceWinboxAvailability();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -156,6 +161,7 @@ export function useWinboxFlow(): {
     bridgeChecked,
     bridgeRunning,
     deviceWinboxState,
+    deviceWinboxErrors,
     winboxError,
     openDeviceMenu,
     launchWinbox,

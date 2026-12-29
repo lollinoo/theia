@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchCanvasMapTopology } from '../../api/client';
 import {
@@ -52,7 +52,8 @@ interface UseDeviceImportTopologyRunInput {
   mapId: string | null;
   request: ImportedNodePlacementRequest | null | undefined;
   renderedMapKey: string | null;
-  nodePositions: Map<string, TopologyImportLayoutPosition>;
+  nodePositions?: Map<string, TopologyImportLayoutPosition>;
+  getNodePositions?: () => Map<string, TopologyImportLayoutPosition>;
   reloadTopology: (
     force?: boolean,
     trigger?: CanvasMeasurementTrigger,
@@ -72,6 +73,7 @@ export interface DeviceImportTopologyRunController {
   retry: (deviceIDs?: string[]) => Promise<void>;
   continuePartial: () => Promise<void>;
   markManualEdit: () => Promise<void>;
+  hasPendingManualEdit: () => boolean;
   refresh: () => Promise<void>;
 }
 
@@ -152,6 +154,7 @@ export function useDeviceImportTopologyRun({
   request,
   renderedMapKey,
   nodePositions,
+  getNodePositions,
   reloadTopology,
   withPositionSaveFence,
   onConsumed,
@@ -179,10 +182,24 @@ export function useDeviceImportTopologyRun({
   const withPositionSaveFenceRef = useRef(withPositionSaveFence);
   const onConsumedRef = useRef(onConsumed);
   const nodePositionsRef = useRef(nodePositions);
-  reloadTopologyRef.current = reloadTopology;
-  withPositionSaveFenceRef.current = withPositionSaveFence;
-  onConsumedRef.current = onConsumed;
-  nodePositionsRef.current = nodePositions;
+  const getNodePositionsRef = useRef(getNodePositions);
+  const lookupPendingRef = useRef(lookupPending);
+
+  useLayoutEffect(() => {
+    reloadTopologyRef.current = reloadTopology;
+    withPositionSaveFenceRef.current = withPositionSaveFence;
+    onConsumedRef.current = onConsumed;
+    nodePositionsRef.current = nodePositions;
+    getNodePositionsRef.current = getNodePositions;
+    lookupPendingRef.current = lookupPending;
+  }, [
+    getNodePositions,
+    lookupPending,
+    nodePositions,
+    onConsumed,
+    reloadTopology,
+    withPositionSaveFence,
+  ]);
 
   const retainSnapshot = useCallback((next: DeviceImportTopologyRunSnapshot | null) => {
     snapshotRef.current = next;
@@ -315,7 +332,12 @@ export function useDeviceImportTopologyRun({
     setLoadedScopeKey(null);
     appliedTokensRef.current.clear();
     manualEditRunIDsRef.current.clear();
-    if (!mapId) return;
+    manualEditPromisesRef.current.clear();
+    if (!mapId) {
+      return () => {
+        scopeRevisionRef.current += 1;
+      };
+    }
 
     void (
       requestedRunID
@@ -336,6 +358,10 @@ export function useDeviceImportTopologyRun({
         if (scopeRevisionRef.current !== scopeRevision) return;
         setError(errorMessage(loadError));
       });
+
+    return () => {
+      scopeRevisionRef.current += 1;
+    };
   }, [lookupScopeKey, mapId, requestedRunID, retainSnapshot]);
 
   useEffect(() => {
@@ -344,33 +370,71 @@ export function useDeviceImportTopologyRun({
     const scopeRevision = scopeRevisionRef.current;
     const operationRevision = operationRevisionRef.current;
     const scopedMapID = mapId;
-    const timer = window.setInterval(() => {
-      void fetchDeviceImportTopologyRun(run.id)
-        .then((next) => {
-          if (
-            scopeRevisionRef.current !== scopeRevision ||
-            operationRevisionRef.current !== operationRevision ||
-            snapshotRef.current?.run.id !== run.id ||
-            next.run.id !== run.id ||
-            next.run.map_id !== scopedMapID
-          ) {
-            return;
-          }
-          retainSnapshot(next);
-          if (pendingAuthoritativeReloadRef.current === null) {
-            setError(null);
-          }
-        })
-        .catch((pollError) => {
-          if (
-            scopeRevisionRef.current === scopeRevision &&
-            operationRevisionRef.current === operationRevision
-          ) {
-            setError(errorMessage(pollError));
-          }
-        });
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    let timerId: number | null = null;
+    let activeController: AbortController | null = null;
+
+    const scheduleNextPoll = () => {
+      if (cancelled) return;
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        if (cancelled) return;
+        const controller = new AbortController();
+        activeController = controller;
+        void fetchDeviceImportTopologyRun(run.id, controller.signal)
+          .then((next) => {
+            if (
+              cancelled ||
+              controller.signal.aborted ||
+              scopeRevisionRef.current !== scopeRevision ||
+              operationRevisionRef.current !== operationRevision ||
+              snapshotRef.current?.run.id !== run.id ||
+              next.run.id !== run.id ||
+              next.run.map_id !== scopedMapID
+            ) {
+              return;
+            }
+            retainSnapshot(next);
+            if (pendingAuthoritativeReloadRef.current === null) {
+              setError(null);
+            }
+          })
+          .catch((pollError) => {
+            if (
+              !cancelled &&
+              !controller.signal.aborted &&
+              scopeRevisionRef.current === scopeRevision &&
+              operationRevisionRef.current === operationRevision
+            ) {
+              setError(errorMessage(pollError));
+            }
+          })
+          .finally(() => {
+            if (activeController === controller) {
+              activeController = null;
+            }
+            if (
+              !cancelled &&
+              scopeRevisionRef.current === scopeRevision &&
+              operationRevisionRef.current === operationRevision &&
+              snapshotRef.current?.run.id === run.id &&
+              snapshotRef.current.run.state !== 'completed' &&
+              snapshotRef.current.run.state !== 'superseded'
+            ) {
+              scheduleNextPoll();
+            }
+          });
+      }, POLL_INTERVAL_MS);
+    };
+
+    scheduleNextPoll();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+      activeController?.abort();
+    };
   }, [mapId, retainSnapshot, snapshot?.run.id, snapshot?.run.state]);
 
   useEffect(() => {
@@ -448,8 +512,13 @@ export function useDeviceImportTopologyRun({
         for (const [deviceID, position] of Object.entries(result.topology.positions)) {
           positions.set(deviceID, position);
         }
-        for (const [deviceID, position] of nodePositionsRef.current) {
-          if (!positions.has(deviceID)) positions.set(deviceID, position);
+        const currentNodePositions = getNodePositionsRef.current
+          ? getNodePositionsRef.current()
+          : nodePositionsRef.current;
+        if (currentNodePositions) {
+          for (const [deviceID, position] of currentNodePositions) {
+            if (!positions.has(deviceID)) positions.set(deviceID, position);
+          }
         }
         const attentionDeviceIds = new Set(
           currentSnapshot.items
@@ -647,6 +716,16 @@ export function useDeviceImportTopologyRun({
     return operation;
   }, [lookupPending, retainSnapshot]);
 
+  const hasPendingManualEdit = useCallback((): boolean => {
+    if (lookupPendingRef.current) {
+      return true;
+    }
+    const current = snapshotRef.current;
+    return Boolean(
+      current?.run.auto_layout_allowed && !manualEditRunIDsRef.current.has(current.run.id),
+    );
+  }, []);
+
   const mutationBlocked =
     lookupPending ||
     applyingLayout ||
@@ -668,12 +747,14 @@ export function useDeviceImportTopologyRun({
       retry,
       continuePartial,
       markManualEdit,
+      hasPendingManualEdit,
       refresh,
     }),
     [
       applyingLayout,
       continuePartial,
       error,
+      hasPendingManualEdit,
       markManualEdit,
       mutationBlocked,
       refresh,

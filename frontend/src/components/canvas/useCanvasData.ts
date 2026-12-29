@@ -3,7 +3,7 @@
  * Keeps canvas lifecycle, projected graph state, and cleanup behavior explicit for callers.
  */
 import type { ReactFlowInstance, SnapGrid } from '@xyflow/react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { createLink, fetchGrafanaDashboardConfig, fetchSettings } from '../../api/client';
 import { publishCanvasRuntimeBootstrap } from '../../hooks/canvasRuntimeBootstrap';
@@ -46,9 +46,11 @@ import {
 } from './manualEdgeMigrationOrchestrator';
 import { type ScreenRect } from './newNodePlacement';
 import { buildExplicitNodePlacements } from './newNodePlacementAdapter';
-import { buildManualNodePositionUpdate } from './nodePositionUpdate';
-import { buildAlertsPanelModel } from './panelAdapters';
-import { buildRuntimeState, type RuntimeState } from './runtimeAdapters';
+import {
+  buildManualNodePositionsUpdate,
+  type ManualNodePositionChange,
+} from './nodePositionUpdate';
+import { buildRuntimeState, countCanvasActiveAlerts, type RuntimeState } from './runtimeAdapters';
 import { applyRuntimeSnapshotPatch } from './runtimeSnapshotPatch';
 import {
   createStructuralRefreshQueue,
@@ -133,6 +135,7 @@ interface UseCanvasDataReturn {
   dismissTopologyRecoveryNotice: () => void;
   retryTopologyRefresh: () => void;
   updateNodePosition: (deviceId: string, position: { x: number; y: number }) => void;
+  updateNodePositions: (updates: ManualNodePositionChange[]) => void;
 }
 
 interface RuntimeSummary {
@@ -150,7 +153,21 @@ interface LoadTopologyOptions {
 type LoadTopologyResult = 'applied' | 'pending' | 'stale' | 'failed';
 
 const structuralRefreshDebounceMs = 250;
+const maxCachedMapEntries = 16;
 const emptyAlerts: AlertDTO[] = [];
+const noopStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+  getItem: () => null,
+  setItem: () => undefined,
+  removeItem: () => undefined,
+};
+
+function getSafeBrowserStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
+  try {
+    return window.localStorage;
+  } catch {
+    return noopStorage;
+  }
+}
 
 // nowMs prefers high-resolution browser timing for topology diagnostics.
 function nowMs(): number {
@@ -161,6 +178,42 @@ function nowMs(): number {
 
 function importedPlacementSignature(deviceIds: Iterable<string>): string {
   return JSON.stringify([...new Set(deviceIds)].sort((left, right) => left.localeCompare(right)));
+}
+
+function setBoundedMapEntry<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  map.set(key, value);
+  while (map.size > maxCachedMapEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    map.delete(oldestKey);
+  }
+}
+
+function nodePositionsMatchMap(
+  nodes: DeviceNode[],
+  existing: Map<string, PositionState> | undefined,
+): boolean {
+  if (!existing || existing.size !== nodes.length) {
+    return false;
+  }
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index];
+    const entry = existing.get(node.id);
+    if (
+      !entry ||
+      entry.x !== node.position.x ||
+      entry.y !== node.position.y ||
+      entry.pinned !== (node.data.pinned ?? false)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // useCanvasData orchestrates topology loading, runtime patches, position saves, and recovery notices.
@@ -202,6 +255,7 @@ export function useCanvasData({
   const snapshotRef = useRef<SnapshotPayload | null>(null);
   const lastAppliedRuntimeSnapshotRef = useRef<SnapshotPayload | null>(null);
   const alertsRef = useRef<AlertDTO[]>(alerts);
+  const prometheusStatusRef = useRef<PrometheusStatusPayload | null>(prometheusStatus);
   const devicesRef = useRef<Device[]>([]);
   const topologyLinksRef = useRef<Link[]>([]);
   const nodesRef = useRef<DeviceNode[]>(nodes);
@@ -210,6 +264,8 @@ export function useCanvasData({
   const activeMapKeyRef = useRef<string>(mapKey);
   const mountedMapKeyRef = useRef<string | null>(null);
   const topologyLoadSequenceRef = useRef(0);
+  const topologyLoadAbortControllerRef = useRef<AbortController | null>(null);
+  const fitViewRafIdRef = useRef<number | null>(null);
   const nodesOwnerMapKeyRef = useRef<string>(mapKey);
   const lastTopologyIdentityByMapRef = useRef<Map<string, string | null>>(new Map());
   const lastCanvasTopologyEtagByMapRef = useRef<Map<string, string | null>>(new Map());
@@ -223,25 +279,42 @@ export function useCanvasData({
   const grafanaUrlRef = useRef<string>('');
   const grafanaDashboardConfigRef = useRef<GrafanaDashboardConfig | null>(null);
   const { fetchPositions, savePositions, savePositionsImmediately, withPositionSaveFence } =
-    usePositions(mapId);
+    usePositions(mapId, { trackState: false });
 
-  const runtimeState = useMemo<RuntimeState>(
-    () =>
-      buildRuntimeState({
-        devices,
-        links: topologyLinks,
-        snapshot,
-        alerts,
-        prometheusStatus,
-      }),
-    [alerts, devices, prometheusStatus, snapshot, topologyLinks],
-  );
+  const lastBuiltRuntimeStateRef = useRef<{
+    devices: Device[];
+    links: Link[];
+    snapshot: SnapshotPayload | null;
+    alerts: AlertDTO[];
+    prometheusStatus: PrometheusStatusPayload | null;
+    result: RuntimeState;
+  } | null>(null);
+
+  const runtimeState = useMemo<RuntimeState>(() => {
+    const cached = lastBuiltRuntimeStateRef.current;
+    if (
+      cached &&
+      cached.devices === devices &&
+      cached.links === topologyLinks &&
+      cached.snapshot === snapshot &&
+      cached.alerts === alerts &&
+      cached.prometheusStatus === prometheusStatus
+    ) {
+      return cached.result;
+    }
+    return buildRuntimeState({
+      devices,
+      links: topologyLinks,
+      snapshot,
+      alerts,
+      prometheusStatus,
+    });
+  }, [alerts, devices, prometheusStatus, snapshot, topologyLinks]);
   const runtimeStateRef = useRef<RuntimeState>(runtimeState);
-  runtimeStateRef.current = runtimeState;
 
   const runtimeSummary = useMemo<RuntimeSummary>(() => {
     return {
-      alertCount: buildAlertsPanelModel({ alerts, runtimeState }).activeAlertCount,
+      alertCount: countCanvasActiveAlerts(runtimeState, alerts),
       prometheusDiagnosticsVisible: isPrometheusUnavailable(prometheusStatus),
     };
   }, [alerts, prometheusStatus, runtimeState]);
@@ -254,6 +327,18 @@ export function useCanvasData({
   const structuralRefreshQueueRef = useRef<StructuralRefreshQueue | null>(null);
   const lastStructuralRefreshCausesRef = useRef<Set<StructuralRefreshCause>>(new Set());
 
+  // Sync committed state into refs in useLayoutEffect for React 19 concurrent safety.
+  useLayoutEffect(() => {
+    runtimeStateRef.current = runtimeState;
+    prometheusStatusRef.current = prometheusStatus;
+    devicesRef.current = devices;
+    topologyLinksRef.current = topologyLinks;
+    nodesRef.current = nodes;
+    snapGridRef.current = snapGrid;
+    editModeRef.current = editMode;
+    activeMapKeyRef.current = mapKey;
+  }, [devices, editMode, mapKey, nodes, prometheusStatus, runtimeState, snapGrid, topologyLinks]);
+
   // Keep refs in sync so async loadTopology and snapshot effect can read the latest state
   useEffect(() => {
     snapshotRef.current = snapshot;
@@ -261,19 +346,31 @@ export function useCanvasData({
   useEffect(() => {
     alertsRef.current = alerts;
   }, [alerts]);
-  devicesRef.current = devices;
-  topologyLinksRef.current = topologyLinks;
-  nodesRef.current = nodes;
-  snapGridRef.current = snapGrid;
-  editModeRef.current = editMode;
-  activeMapKeyRef.current = mapKey;
 
   useEffect(() => {
-    currentNodePositionsByMapRef.current.set(
-      nodesOwnerMapKeyRef.current,
+    const ownerMapKey = nodesOwnerMapKeyRef.current;
+    const existingPositions = currentNodePositionsByMapRef.current.get(ownerMapKey);
+    if (nodePositionsMatchMap(nodes, existingPositions)) {
+      return;
+    }
+    setBoundedMapEntry(
+      currentNodePositionsByMapRef.current,
+      ownerMapKey,
       nodePositionsToPositionMap(nodes),
     );
   }, [nodes]);
+
+  useEffect(() => {
+    return () => {
+      topologyLoadSequenceRef.current += 1;
+      topologyLoadAbortControllerRef.current?.abort();
+      topologyLoadAbortControllerRef.current = null;
+      if (fitViewRafIdRef.current !== null) {
+        window.cancelAnimationFrame(fitViewRafIdRef.current);
+        fitViewRafIdRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -312,11 +409,18 @@ export function useCanvasData({
           (pendingImportedNodePlacementIdsByMapRef.current.get(requestMapKey)?.size ?? 0) > 0;
         const requestSequence = topologyLoadSequenceRef.current + 1;
         topologyLoadSequenceRef.current = requestSequence;
+        topologyLoadAbortControllerRef.current?.abort();
+        const abortController = new AbortController();
+        topologyLoadAbortControllerRef.current = abortController;
         const isCurrentTopologyLoad = () =>
           topologyLoadSequenceRef.current === requestSequence &&
           activeMapKeyRef.current === requestMapKey;
         const requestFitViewAfterLoad = (duration = 320) => {
-          window.requestAnimationFrame(() => {
+          if (fitViewRafIdRef.current !== null) {
+            window.cancelAnimationFrame(fitViewRafIdRef.current);
+          }
+          fitViewRafIdRef.current = window.requestAnimationFrame(() => {
+            fitViewRafIdRef.current = null;
             if (!isCurrentTopologyLoad()) {
               return;
             }
@@ -339,8 +443,9 @@ export function useCanvasData({
         setError(null);
 
         try {
+          const browserStorage = getSafeBrowserStorage();
           const manualEdgeMigrationPlan = prepareManualEdgeMigrationForTopologyLoad({
-            storage: window.localStorage,
+            storage: browserStorage,
             mapId,
           });
           const lastCanvasTopologyEtag =
@@ -359,18 +464,22 @@ export function useCanvasData({
             etag: topologyRequestPlan.etag,
             includeRuntimeBootstrap: topologyRequestPlan.includeRuntimeBootstrap,
             forceRuntimeBootstrap: topologyRequestPlan.forceRuntimeBootstrap,
+            signal: abortController.signal,
           });
           if (!isCurrentTopologyLoad()) {
             return 'stale';
           }
+          let bootstrapAccepted = false;
           if (topologySource.status === 'ok' && topologySource.runtimeSnapshot !== undefined) {
-            publishCanvasRuntimeBootstrap({
+            bootstrapAccepted = publishCanvasRuntimeBootstrap({
               snapshot: topologySource.runtimeSnapshot,
               runtimeStreamId: topologySource.runtimeStreamId,
               runtimeVersion: topologySource.runtimeVersion,
               runtimeIdentity: topologySource.runtimeIdentity,
             });
-            snapshotRef.current = topologySource.runtimeSnapshot;
+            if (bootstrapAccepted || snapshotRef.current === null) {
+              snapshotRef.current = topologySource.runtimeSnapshot;
+            }
           }
           recordSavedMapManualEdgeMigrationSkip({
             plan: manualEdgeMigrationPlan,
@@ -385,7 +494,11 @@ export function useCanvasData({
               lastCanvasTopologyEtag,
               forceFitView: options.forceFitView === true,
             });
-            lastCanvasTopologyEtagByMapRef.current.set(requestMapKey, notModifiedPlan.etag);
+            setBoundedMapEntry(
+              lastCanvasTopologyEtagByMapRef.current,
+              requestMapKey,
+              notModifiedPlan.etag,
+            );
             if (notModifiedPlan.shouldFitView && !importedPlacementRequested) {
               requestFitViewAfterLoad();
             }
@@ -402,7 +515,12 @@ export function useCanvasData({
           const fetchedLinkRoutes = topologySource.linkRoutes ?? {};
           const fetchedAreas = topologySource.areas;
           const savedPositions = topologySource.positions;
-          const runtimeSnapshot = topologySource.runtimeSnapshot ?? snapshotRef.current;
+          const useBootstrapSnapshot =
+            topologySource.runtimeSnapshot !== undefined &&
+            (bootstrapAccepted || snapshotRef.current === null);
+          const runtimeSnapshot = useBootstrapSnapshot
+            ? topologySource.runtimeSnapshot!
+            : snapshotRef.current;
           updateCanvasDiagnosticsState({
             topology: {
               topologyVersion: topologySource.topologyVersion,
@@ -420,7 +538,7 @@ export function useCanvasData({
 
           const manualEdgeMigrationResult = await runDefaultMapManualEdgeMigrationForTopologyLoad({
             plan: manualEdgeMigrationPlan,
-            storage: window.localStorage,
+            storage: browserStorage,
             existingLinks: fetchedLinks,
             createLink,
             isCurrentTopologyLoad,
@@ -455,13 +573,23 @@ export function useCanvasData({
           // initial node/edge data -- eliminates the race where the WS snapshot
           // arrives before loadTopology resolves and the snapshot effect maps over
           // an empty node array.
+          const currentPrometheusStatus = prometheusStatusRef.current;
+          const currentAlerts = alertsRef.current;
           const runtimeState = buildRuntimeState({
             devices: fetchedDevices,
             links: fetchedLinks,
             snapshot: runtimeSnapshot,
-            alerts: alertsRef.current,
-            prometheusStatus,
+            alerts: currentAlerts,
+            prometheusStatus: currentPrometheusStatus,
           });
+          lastBuiltRuntimeStateRef.current = {
+            devices: fetchedDevices,
+            links: fetchedLinks,
+            snapshot: runtimeSnapshot,
+            alerts: currentAlerts,
+            prometheusStatus: currentPrometheusStatus,
+            result: runtimeState,
+          };
           const pendingImportedDeviceIds = new Set(
             pendingImportedNodePlacementIdsByMapRef.current.get(requestMapKey) ?? [],
           );
@@ -469,13 +597,13 @@ export function useCanvasData({
           const pendingDeviceIds = strictImportedPlacement
             ? pendingImportedDeviceIds
             : new Set(pendingNewNodePlacementIdsByMapRef.current.get(requestMapKey) ?? []);
-          if (
-            strictImportedPlacement &&
-            [...pendingImportedDeviceIds].some(
-              (deviceId) => !fetchedDevices.some((device) => device.id === deviceId),
-            )
-          ) {
-            return 'pending';
+          if (strictImportedPlacement) {
+            const fetchedDeviceIds = new Set(fetchedDevices.map((device) => device.id));
+            for (const deviceId of pendingImportedDeviceIds) {
+              if (!fetchedDeviceIds.has(deviceId)) {
+                return 'pending';
+              }
+            }
           }
           const canvasRect = getCanvasClientRect();
           const explicitPlacement =
@@ -513,7 +641,8 @@ export function useCanvasData({
                 completedImportedPlacementSignaturesByMapRef.current.get(requestMapKey) ??
                 new Set<string>();
               completedForMap.add(importedPlacementSignature(pendingImportedDeviceIds));
-              completedImportedPlacementSignaturesByMapRef.current.set(
+              setBoundedMapEntry(
+                completedImportedPlacementSignaturesByMapRef.current,
                 requestMapKey,
                 completedForMap,
               );
@@ -575,8 +704,9 @@ export function useCanvasData({
                 runtimeIdentity: topologySource.runtimeIdentity,
                 runtimeVersion: topologySource.runtimeVersion,
                 runtimeSnapshot,
+                runtimeSnapshotAuthoritative: useBootstrapSnapshot,
                 alerts: alertsRef.current,
-                prometheusStatus,
+                prometheusStatus: currentPrometheusStatus,
                 openDeviceMenu,
                 openEdgeMenu,
                 openSelfLinkDetails,
@@ -590,12 +720,29 @@ export function useCanvasData({
             return { ...composition, edges: reconciledEdges };
           };
 
+          const reconcileLatestSnapshotAfterCommit = () => {
+            const latestSnapshot = snapshotRef.current;
+            if (latestSnapshot !== null && latestSnapshot !== runtimeSnapshot) {
+              lastAppliedRuntimeSnapshotRef.current = applyRuntimeSnapshotPatch({
+                previousSnapshot: runtimeSnapshot,
+                snapshot: latestSnapshot,
+                devices: fetchedDevices,
+                links: fetchedLinks,
+                alerts: alertsRef.current,
+                prometheusStatus: prometheusStatusRef.current,
+                setNodes,
+                setEdges,
+                openEdgeMenu,
+                nodeIndexById: nodeIndexByIdRef?.current,
+                edgeIndexById: edgeIndexByIdRef?.current,
+                setDevices,
+              });
+            }
+          };
+
           const preserveEdgeSelection = nodesOwnerMapKeyRef.current === requestMapKey;
 
           if (!structureChanged) {
-            setDevices(fetchedDevices);
-            setTopologyLinks(fetchedLinks);
-            setTopologyAreas(fetchedAreas);
             const { nodes: nextNodes, edges: nextEdges } = composeTopologyWithCache(
               new Map<string, { x: number; y: number }>(),
               new Set(),
@@ -607,20 +754,36 @@ export function useCanvasData({
                 return 'stale';
               }
             }
+            setDevices(fetchedDevices);
+            setTopologyLinks(fetchedLinks);
+            setTopologyAreas(fetchedAreas);
             nodesOwnerMapKeyRef.current = mapKey;
             setRenderedMapKey(mapKey);
-            currentNodePositionsByMapRef.current.set(mapKey, nodePositionsToPositionMap(nextNodes));
+            setBoundedMapEntry(
+              currentNodePositionsByMapRef.current,
+              mapKey,
+              nodePositionsToPositionMap(nextNodes),
+            );
             setNodes((currentNodes) => mergeNodePresentationState(nextNodes, currentNodes));
             setEdges((currentEdges) =>
               preserveEdgeSelection ? mergeEdgeSelectionState(nextEdges, currentEdges) : nextEdges,
             );
-            lastAppliedRuntimeSnapshotRef.current = snapshotRef.current;
+            lastAppliedRuntimeSnapshotRef.current = runtimeSnapshot;
+            reconcileLatestSnapshotAfterCommit();
             if (!strictImportedPlacement && positionSavePlan.shouldSave) {
               void savePositions(positionSavePlan.payload);
             }
             consumeAppliedExplicitPlacements();
-            lastTopologyIdentityByMapRef.current.set(mapKey, topologyIdentity.signature);
-            lastUsablePositionStateByMapRef.current.set(mapKey, usablePositionState);
+            setBoundedMapEntry(
+              lastTopologyIdentityByMapRef.current,
+              mapKey,
+              topologyIdentity.signature,
+            );
+            setBoundedMapEntry(
+              lastUsablePositionStateByMapRef.current,
+              mapKey,
+              usablePositionState,
+            );
             recordCanvasTopologyLoadSucceeded({
               metadata: topologyLoadMetadata,
               durationMs: nowMs() - loadStartedAt,
@@ -633,7 +796,11 @@ export function useCanvasData({
             if (shouldFitViewAfterLoad) {
               requestFitViewAfterLoad();
             }
-            lastCanvasTopologyEtagByMapRef.current.set(requestMapKey, nextCanvasTopologyEtag);
+            setBoundedMapEntry(
+              lastCanvasTopologyEtagByMapRef.current,
+              requestMapKey,
+              nextCanvasTopologyEtag,
+            );
             return 'applied';
           }
 
@@ -697,7 +864,8 @@ export function useCanvasData({
           setTopologyAreas(fetchedAreas);
           nodesOwnerMapKeyRef.current = mapKey;
           setRenderedMapKey(mapKey);
-          currentNodePositionsByMapRef.current.set(
+          setBoundedMapEntry(
+            currentNodePositionsByMapRef.current,
             mapKey,
             nodePositionsToPositionMap(composedNodes),
           );
@@ -710,6 +878,7 @@ export function useCanvasData({
               : composedEdges,
           );
           lastAppliedRuntimeSnapshotRef.current = runtimeSnapshot;
+          reconcileLatestSnapshotAfterCommit();
 
           if (!strictImportedPlacement && positionSavePlan.shouldSave) {
             void savePositions(positionSavePlan.payload);
@@ -720,8 +889,12 @@ export function useCanvasData({
             requestFitViewAfterLoad();
           }
 
-          lastTopologyIdentityByMapRef.current.set(mapKey, topologyIdentity.signature);
-          lastUsablePositionStateByMapRef.current.set(mapKey, usablePositionState);
+          setBoundedMapEntry(
+            lastTopologyIdentityByMapRef.current,
+            mapKey,
+            topologyIdentity.signature,
+          );
+          setBoundedMapEntry(lastUsablePositionStateByMapRef.current, mapKey, usablePositionState);
           const appliedPlacementDeviceIds = new Set([
             ...placementDeviceIds,
             ...explicitPlacement.placedDeviceIds,
@@ -735,10 +908,14 @@ export function useCanvasData({
             placementDeviceCount: appliedPlacementDeviceIds.size,
             structureChanged,
           });
-          lastCanvasTopologyEtagByMapRef.current.set(requestMapKey, nextCanvasTopologyEtag);
+          setBoundedMapEntry(
+            lastCanvasTopologyEtagByMapRef.current,
+            requestMapKey,
+            nextCanvasTopologyEtag,
+          );
           return 'applied';
         } catch (loadError) {
-          if (!isCurrentTopologyLoad()) {
+          if (!isCurrentTopologyLoad() || abortController.signal.aborted) {
             return 'stale';
           }
           const topologyError =
@@ -758,6 +935,9 @@ export function useCanvasData({
           }
           return 'failed';
         } finally {
+          if (topologyLoadAbortControllerRef.current === abortController) {
+            topologyLoadAbortControllerRef.current = null;
+          }
           // A silent request may supersede a blocking load and inherit its spinner.
           if (isCurrentTopologyLoad()) {
             setLoading(false);
@@ -765,7 +945,6 @@ export function useCanvasData({
         }
       }),
     [
-      editMode,
       openDeviceMenu,
       openEdgeMenu,
       openSelfLinkDetails,
@@ -776,6 +955,8 @@ export function useCanvasData({
       getCanvasClientRect,
       setNodes,
       setEdges,
+      nodeIndexByIdRef,
+      edgeIndexByIdRef,
       fetchPositions,
       savePositions,
       savePositionsImmediately,
@@ -793,9 +974,9 @@ export function useCanvasData({
       const pendingForMap =
         pendingNewNodePlacementIdsByMapRef.current.get(mapKey) ?? new Set<string>();
       pendingForMap.add(deviceId);
-      pendingNewNodePlacementIdsByMapRef.current.set(mapKey, pendingForMap);
+      setBoundedMapEntry(pendingNewNodePlacementIdsByMapRef.current, mapKey, pendingForMap);
 
-      lastCanvasTopologyEtagByMapRef.current.set(mapKey, null);
+      setBoundedMapEntry(lastCanvasTopologyEtagByMapRef.current, mapKey, null);
       await loadTopology(true, 'manual_refresh');
     },
     [loadTopology, mapKey],
@@ -814,8 +995,12 @@ export function useCanvasData({
         return 'applied';
       }
 
-      pendingImportedNodePlacementIdsByMapRef.current.set(mapKey, normalizedDeviceIds);
-      lastCanvasTopologyEtagByMapRef.current.set(mapKey, null);
+      setBoundedMapEntry(
+        pendingImportedNodePlacementIdsByMapRef.current,
+        mapKey,
+        normalizedDeviceIds,
+      );
+      setBoundedMapEntry(lastCanvasTopologyEtagByMapRef.current, mapKey, null);
       const result = await loadTopology(true, 'manual_refresh');
       if (result === 'applied' || result === 'failed' || result === 'pending') return result;
       return 'pending';
@@ -876,16 +1061,18 @@ export function useCanvasData({
     void runStructuralRefresh(retryCauses);
   }, [runStructuralRefresh]);
 
-  const updateNodePosition = useCallback(
-    (deviceId: string, position: { x: number; y: number }) => {
+  const updateNodePositions = useCallback(
+    (updates: ManualNodePositionChange[]) => {
+      if (updates.length === 0) {
+        return;
+      }
       const activeMapKey = activeMapKeyRef.current;
       if (mapKey !== activeMapKey || nodesOwnerMapKeyRef.current !== activeMapKey) {
         return;
       }
 
-      const updatePlan = buildManualNodePositionUpdate({
-        deviceId,
-        position,
+      const updatePlan = buildManualNodePositionsUpdate({
+        updates,
         nodes: nodesRef.current,
         devices: devicesRef.current,
         links: topologyLinksRef.current,
@@ -898,14 +1085,21 @@ export function useCanvasData({
 
       const ownerMapKey = nodesOwnerMapKeyRef.current;
 
-      setNodes(updatePlan.nodes);
-      currentNodePositionsByMapRef.current.set(ownerMapKey, updatePlan.positionMap);
+      setNodes(updatePlan.applyToNodes);
+      setBoundedMapEntry(currentNodePositionsByMapRef.current, ownerMapKey, updatePlan.positionMap);
       setEdges(updatePlan.buildEdges);
       if (ownerMapKey === activeMapKeyRef.current) {
         void savePositions(updatePlan.positionPayload);
       }
     },
     [mapKey, openEdgeMenu, savePositions, setEdges, setNodes],
+  );
+
+  const updateNodePosition = useCallback(
+    (deviceId: string, position: { x: number; y: number }) => {
+      updateNodePositions([{ deviceId, position }]);
+    },
+    [updateNodePositions],
   );
 
   const queueStructuralRefresh = useCallback((cause: StructuralRefreshCause) => {
@@ -1094,5 +1288,6 @@ export function useCanvasData({
     dismissTopologyRecoveryNotice,
     retryTopologyRefresh,
     updateNodePosition,
+    updateNodePositions,
   };
 }

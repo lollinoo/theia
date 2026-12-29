@@ -148,13 +148,15 @@ describe('LinkEdge', () => {
     expect(content).not.toContain('y: labelYOffset + 20');
   });
 
-  it('subscribes only to its two endpoint nodes for floating geometry', () => {
+  it('subscribes only to its two endpoint nodes for manual-route floating geometry', () => {
     const content = readFileSync(LINK_EDGE_PATH, 'utf-8');
 
-    expect(content).toContain('useInternalNode<DeviceNode>(source)');
-    expect(content).toContain('useInternalNode<DeviceNode>(target)');
+    expect(content).toContain('useStore(selectSourceGeometry, sameEndpointNodeGeometry)');
+    expect(content).toContain('useStore(selectTargetGeometry, sameEndpointNodeGeometry)');
+    expect(content).toContain('selectEndpointNodeGeometry');
     expect(content).toContain('getBezierPath({');
     expect(content).toContain('buildEditableLinkPath({');
+    expect(content).not.toContain('useInternalNode');
     expect(content).not.toContain('useNodes(');
     expect(content).not.toContain('getNodes(');
   });
@@ -164,7 +166,9 @@ describe('LinkEdge', () => {
 
     expect(content).toContain('useReactFlow');
     expect(content).toContain('screenToFlowPosition');
-    expect(content).not.toContain('useStore');
+    expect(content).not.toContain('useViewport');
+    expect(content).not.toContain('state.transform');
+    expect(content).not.toContain('operStatus');
   });
 
   it('keeps route editing inputs in the custom edge memo boundary', () => {
@@ -241,9 +245,8 @@ describe('LinkEdge', () => {
     const edgeContent = readFileSync(LINK_EDGE_PATH, 'utf-8');
     expect(edgeContent).toContain('const badgeAnchor = useMemo(');
     expect(edgeContent).toContain(
-      'computeLinkBadgeAnchor(edgePath, { x: labelX, y: labelYOffset })',
+      'computeLinkBadgeAnchor(edgePath, { x: labelX, y: labelYOffset }, index)',
     );
-    expect(edgeContent).toContain('[edgePath, labelX, labelYOffset]');
     expect(edgeContent).toContain('anchor: badgeAnchor');
   });
 });

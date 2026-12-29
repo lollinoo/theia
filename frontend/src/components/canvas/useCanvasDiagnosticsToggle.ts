@@ -4,15 +4,17 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 
+import { safeGetStorageItem, safeSetStorageItem } from '../../utils/storage';
+
 /** Defines canvas diagnostics storage key constants and helper contracts for the topology canvas. */
 export const canvasDiagnosticsStorageKey = 'theia.canvas.diagnostics';
 
 /** Initial canvas diagnostics visible for the topology canvas. */
 export function initialCanvasDiagnosticsVisible(): boolean {
   const queryEnabled = new URLSearchParams(window.location.search).get('canvasDiagnostics') === '1';
-  const storageEnabled = window.localStorage.getItem(canvasDiagnosticsStorageKey) === 'true';
+  const storageEnabled = safeGetStorageItem(canvasDiagnosticsStorageKey) === 'true';
   if (queryEnabled) {
-    window.localStorage.setItem(canvasDiagnosticsStorageKey, 'true');
+    safeSetStorageItem(canvasDiagnosticsStorageKey, 'true');
   }
   return queryEnabled || storageEnabled;
 }
@@ -39,7 +41,7 @@ export function useCanvasDiagnosticsToggle(): {
       event.preventDefault();
       setDiagnosticsVisible((current) => {
         const next = !current;
-        window.localStorage.setItem(canvasDiagnosticsStorageKey, String(next));
+        safeSetStorageItem(canvasDiagnosticsStorageKey, String(next));
         return next;
       });
     };
@@ -51,7 +53,7 @@ export function useCanvasDiagnosticsToggle(): {
   }, []);
 
   const closeDiagnostics = useCallback(() => {
-    window.localStorage.setItem(canvasDiagnosticsStorageKey, 'false');
+    safeSetStorageItem(canvasDiagnosticsStorageKey, 'false');
     setDiagnosticsVisible(false);
   }, []);
 

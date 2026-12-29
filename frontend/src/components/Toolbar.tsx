@@ -2,7 +2,7 @@
  * Renders toolbar UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { type ReactNode, useEffect, useState } from 'react';
+import { memo, type ReactNode, useEffect, useState } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 
 interface ToolbarProps {
@@ -27,8 +27,7 @@ interface ToolbarAction {
   ariaLabel?: string;
 }
 
-/** Renders the Toolbar component within the UI component boundary. */
-export function Toolbar({
+function ToolbarInner({
   onSearch,
   onAddDevice,
   onCreateLink,
@@ -136,3 +135,6 @@ export function Toolbar({
     </div>
   );
 }
+
+/** Renders the Toolbar component within the UI component boundary. */
+export const Toolbar = memo(ToolbarInner);

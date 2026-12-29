@@ -449,7 +449,7 @@ export function useWebSocket(
           currentVersion: currentVersion!,
           runtimeIdentity: bootstrap.runtimeIdentity,
         });
-        return;
+        return false;
       }
 
       hasRuntimeSnapshotRef.current = true;

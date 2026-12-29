@@ -69,5 +69,21 @@ describe('edgeBadgeAnchors', () => {
     expect(Math.round(base.y)).toBe(120);
     expect(Math.round(parallel.y)).toBe(120);
     expect(base.x).not.toBe(parallel.x);
+
+    const parallelTwo = computeLinkBadgeAnchor({
+      path: 'M0 120 C80 120 160 120 240 120',
+      fallbackX: 0,
+      fallbackY: 0,
+      parallelIndex: 2,
+    });
+    const negative = computeLinkBadgeAnchor({
+      path: 'M0 120 C80 120 160 120 240 120',
+      fallbackX: 0,
+      fallbackY: 0,
+      parallelIndex: -1,
+    });
+    expect(parallelTwo.x).not.toBe(base.x);
+    expect(parallelTwo.x).not.toBe(parallel.x);
+    expect(negative.x).toBe(base.x);
   });
 });

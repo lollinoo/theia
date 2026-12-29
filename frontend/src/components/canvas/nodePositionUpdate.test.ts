@@ -6,7 +6,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Device, Link } from '../../types/api';
 import type { DeviceNode } from '../DeviceCard';
 import type { LinkEdgeType } from '../LinkEdge';
-import { buildManualNodePositionUpdate } from './nodePositionUpdate';
+import {
+  buildManualNodePositionsUpdate,
+  buildManualNodePositionUpdate,
+} from './nodePositionUpdate';
 
 function device(id: string): Device {
   return {
@@ -205,7 +208,57 @@ describe('node position update planning', () => {
     expect(edge1?.data?.onSelfLinkClick).toBe(onSelfLinkClick);
 
     const edge2 = edges?.find((e) => e.id === 'link-2');
-    expect(edge2?.selected).toBeUndefined();
+    expect(edge2?.selected).toBe(false);
     expect(edge2?.data?.alertStatus).toBe('degraded');
+  });
+
+  it('pins multiple dragged nodes and preserves references for unaffected edges', () => {
+    const devices = [device('dev-1'), device('dev-2'), device('dev-3'), device('dev-4')];
+    const links = [link('link-1', 'dev-1', 'dev-2'), link('link-2', 'dev-3', 'dev-4')];
+    const incidentEdge = {
+      id: 'link-1',
+      source: 'dev-1',
+      target: 'dev-2',
+      sourceHandle: 'right',
+      targetHandle: 'left',
+      data: { link: links[0], alertStatus: 'normal' },
+    } as LinkEdgeType;
+    const unaffectedEdge = {
+      id: 'link-2',
+      source: 'dev-3',
+      target: 'dev-4',
+      sourceHandle: 'right',
+      targetHandle: 'left',
+      data: { link: links[1], alertStatus: 'normal' },
+    } as LinkEdgeType;
+
+    const plan = buildManualNodePositionsUpdate({
+      updates: [
+        { deviceId: 'dev-1', position: { x: 400, y: 0 } },
+        { deviceId: 'dev-2', position: { x: 0, y: 0 } },
+      ],
+      nodes: [
+        node('dev-1', 0, 0),
+        node('dev-2', 400, 0),
+        node('dev-3', 0, 300),
+        node('dev-4', 400, 300),
+      ],
+      devices,
+      links,
+      snapGrid: null,
+    });
+
+    expect(plan).not.toBeNull();
+    expect(plan?.nodes[0].data.pinned).toBe(true);
+    expect(plan?.nodes[1].data.pinned).toBe(true);
+    expect(plan?.nodes[2].data.pinned).toBe(false);
+    expect(plan?.nodes[3].data.pinned).toBe(false);
+
+    const nextEdges = plan!.buildEdges([incidentEdge, unaffectedEdge]);
+    expect(nextEdges[0]).not.toBe(incidentEdge);
+    expect(nextEdges[0].sourceHandle).toBe('left');
+    expect(nextEdges[0].targetHandle).toBe('right');
+    expect(nextEdges[0].data).toBe(incidentEdge.data);
+    expect(nextEdges[1]).toBe(unaffectedEdge);
   });
 });

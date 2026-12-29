@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 
 import { mockDevice, mockLink } from '../../test/canvasFixtures';
 import type { AlertDTO, PrometheusStatusPayload, SnapshotPayload } from '../../types/metrics';
-import { buildRuntimeState } from './runtimeAdapters';
+import { buildAlertsPanelModel } from './panelAdapters';
+import { buildRuntimeState, countCanvasActiveAlerts } from './runtimeAdapters';
 
 function mockSnapshot(overrides: Partial<SnapshotPayload> = {}): SnapshotPayload {
   return {
@@ -607,5 +608,115 @@ describe('buildRuntimeState', () => {
     });
 
     expect(runtime.interfaceMetricsByDeviceId.get('dev-1')?.get('ether7')).toBeUndefined();
+  });
+
+  it('matches buildAlertsPanelModel activeAlertCount across firing, derived device, and link alerts', () => {
+    const devices = [
+      mockDevice({ id: 'dev-1' }),
+      mockDevice({ id: 'dev-2' }),
+      mockDevice({ id: 'dev-3' }),
+      mockDevice({ id: 'dev-unmonitored', polling_enabled: false }),
+    ];
+    const links = [mockLink('link-1', 'dev-1', 'dev-2'), mockLink('link-2', 'dev-2', 'dev-3')];
+    const alerts: AlertDTO[] = [
+      {
+        device_id: 'dev-1',
+        alert_name: 'HighCPU',
+        severity: 'warning',
+        state: 'firing',
+        summary: 'CPU high',
+      },
+      {
+        device_id: 'dev-external',
+        alert_name: 'ExternalDown',
+        severity: 'critical',
+        state: 'firing',
+        summary: 'External device down',
+      },
+      {
+        device_id: 'dev-2',
+        alert_name: 'DeviceUnreachable',
+        severity: 'critical',
+        state: 'resolved',
+        summary: 'Recovered',
+      },
+    ];
+    const runtimeState = buildRuntimeState({
+      devices,
+      links,
+      snapshot: {
+        devices: {
+          'dev-1': {
+            ...mockSnapshot().devices['dev-1'],
+            alert_status: 'degraded',
+            firing_alert_count: 2,
+            health: 'warning',
+            freshness: 'stale',
+            primary_health: 'up_stale',
+            runtime_flags: ['deadline_missed', 'partial_telemetry'],
+            metrics_status: 'partial',
+          },
+          'dev-2': {
+            ...mockSnapshot().devices['dev-1'],
+            device_id: 'dev-2',
+            operational_status: 'down',
+            primary_health: 'unreachable',
+            reachability: 'hard_down',
+            health: 'critical',
+            alert_status: 'down',
+            firing_alert_count: 1,
+            metrics_status: 'unavailable',
+            metrics_reason: 'device_unreachable',
+            runtime_flags: ['overloaded'],
+          },
+          'dev-3': {
+            ...mockSnapshot().devices['dev-1'],
+            device_id: 'dev-3',
+            operational_status: 'up',
+            primary_health: 'snmp_degraded',
+            reachability: 'soft_down',
+            health: 'warning',
+            alert_status: 'normal',
+            firing_alert_count: 0,
+            metrics_status: 'unavailable',
+            metrics_reason: 'upstream_unavailable',
+            runtime_flags: [],
+          },
+        },
+        links: {
+          'link-1': {
+            link_id: 'link-1',
+            source_device_id: 'dev-1',
+            target_device_id: 'dev-2',
+            source_if_name: 'ether1',
+            target_if_name: 'ether2',
+            metrics_status: 'unavailable',
+            metrics_reason: 'upstream_unavailable',
+            last_collected_at: '2026-04-20T12:00:00Z',
+            tx_bps: null,
+            rx_bps: null,
+            utilization: null,
+          },
+          'link-2': {
+            link_id: 'link-2',
+            source_device_id: 'dev-2',
+            target_device_id: 'dev-3',
+            source_if_name: 'ether3',
+            target_if_name: 'ether4',
+            metrics_status: 'partial',
+            metrics_reason: 'ok',
+            last_collected_at: '2026-04-20T12:00:00Z',
+            tx_bps: 1000,
+            rx_bps: 1000,
+            utilization: 0.1,
+          },
+        },
+      },
+      alerts,
+      prometheusStatus: null,
+    });
+
+    const panelCount = buildAlertsPanelModel({ alerts, runtimeState }).activeAlertCount;
+    expect(countCanvasActiveAlerts(runtimeState, alerts)).toBe(panelCount);
   });
 });

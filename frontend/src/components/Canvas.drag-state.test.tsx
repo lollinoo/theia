@@ -190,6 +190,22 @@ const testState = vi.hoisted(() => ({
   markDeviceImportTopologyManualEdit: vi.fn(),
   removeDeviceFromCanvasMap: vi.fn(),
   updateNodePosition: vi.fn(),
+  updateNodePositions: vi.fn(),
+  loading: false,
+  version: 0,
+  listeners: new Set<() => void>(),
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  },
+  notify() {
+    this.version += 1;
+    for (const listener of this.listeners) {
+      listener();
+    }
+  },
   fitView: vi.fn(),
   nodesInitialized: true,
   renderedMapKey: 'default:' as string | null,
@@ -249,7 +265,7 @@ vi.mock('@xyflow/react', () => ({
     onConnectStart?: () => void;
     onConnectEnd?: () => void;
     onNodeDragStart?: () => void;
-    onNodeDragStop?: (event: unknown, node: DeviceNode) => void;
+    onNodeDragStop?: (event: unknown, node: DeviceNode, draggedNodes?: DeviceNode[]) => void;
     onNodesChange?: (changes: unknown[]) => void;
     snapToGrid?: boolean;
     snapGrid?: [number, number];
@@ -327,6 +343,30 @@ vi.mock('@xyflow/react', () => ({
           }}
         >
           Drag area node
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onNodeDragStop?.(
+              {},
+              {
+                ...nodes[0],
+                position: { x: 450, y: 570 },
+              },
+              [
+                { ...nodes[0], position: { x: 450, y: 570 } },
+                { ...(nodes[1] ?? nodes[0]), id: 'dev-b', position: { x: 600, y: 720 } },
+                {
+                  ...(nodes[0] as DeviceNode),
+                  id: 'ghost-x',
+                  position: { x: 999, y: 999 },
+                  data: { ...(nodes[0] as DeviceNode).data, isGhost: true, kind: 'ghost-device' },
+                },
+              ],
+            )
+          }
+        >
+          Drag multiple nodes
         </button>
         <button
           type="button"
@@ -480,6 +520,10 @@ vi.mock('./canvas/useCanvasData', async () => {
       snapGrid: [number, number] | null;
       onLinkRouteCommit?: (edgeId: string, route: LinkRoute | null) => void;
     }) => {
+      ReactRuntime.useSyncExternalStore(
+        (listener) => testState.subscribe(listener),
+        () => testState.version,
+      );
       const lastSeededNodesRef = ReactRuntime.useRef<DeviceNode[] | null>(null);
       ReactRuntime.useLayoutEffect(() => {
         if (lastSeededNodesRef.current === testState.canonicalNodes) {
@@ -493,7 +537,7 @@ vi.mock('./canvas/useCanvasData', async () => {
         devices: testState.devices,
         setDevices: vi.fn(),
         topologyLinks: testState.links,
-        loading: false,
+        loading: testState.loading,
         error: null,
         loadTopology: testState.loadTopology,
         requestNewNodePlacement: vi.fn().mockResolvedValue(undefined),
@@ -505,6 +549,7 @@ vi.mock('./canvas/useCanvasData', async () => {
         dismissTopologyRecoveryNotice: vi.fn(),
         retryTopologyRefresh: vi.fn(),
         updateNodePosition: testState.updateNodePosition,
+        updateNodePositions: testState.updateNodePositions,
         renderedMapKey: testState.renderedMapKey,
       };
     },
@@ -565,6 +610,10 @@ describe('Canvas drag state ownership', () => {
     testState.removeDeviceFromCanvasMap.mockReset();
     testState.removeDeviceFromCanvasMap.mockResolvedValue(undefined);
     testState.updateNodePosition.mockReset();
+    testState.updateNodePositions.mockReset();
+    testState.loading = false;
+    testState.version = 0;
+    testState.listeners.clear();
     testState.fitView.mockReset();
     testState.nodesInitialized = true;
     testState.renderedMapKey = 'default:';
@@ -1334,6 +1383,7 @@ describe('Canvas drag state ownership', () => {
       expect(testState.fitView).not.toHaveBeenCalled();
 
       testState.canonicalNodes = populatedNodes;
+      act(() => testState.notify());
       rerender(
         <CanvasWithFitRevision
           {...defaultCanvasProps}
@@ -1482,6 +1532,7 @@ describe('Canvas drag state ownership', () => {
       expect(testState.fitView).not.toHaveBeenCalled();
 
       testState.renderedMapKey = 'map:map-new';
+      act(() => testState.notify());
       rerender(
         <CanvasWithFitRevision
           {...defaultCanvasProps}
@@ -1557,6 +1608,7 @@ describe('Canvas drag state ownership', () => {
       expect(testState.fitView).not.toHaveBeenCalled();
 
       testState.nodesInitialized = true;
+      act(() => testState.notify());
       rerender(
         <CanvasWithFitRevision
           {...defaultCanvasProps}
@@ -1630,6 +1682,7 @@ describe('Canvas drag state ownership', () => {
       expect(testState.fitView).not.toHaveBeenCalled();
 
       testState.reactFlowStore = { width: 1200, height: 800 };
+      act(() => testState.notify());
       rerender(
         <CanvasWithFitRevision
           {...defaultCanvasProps}
@@ -1722,6 +1775,7 @@ describe('Canvas drag state ownership', () => {
       expect(testState.fitView).not.toHaveBeenCalled();
 
       testState.renderedMapKey = 'map:map-new';
+      act(() => testState.notify());
       rerender(
         <CanvasWithFitRevision
           {...defaultCanvasProps}
@@ -1819,5 +1873,107 @@ describe('Canvas drag state ownership', () => {
     );
 
     expect(testState.displayedNodes.find((node) => node.id === 'dev-a')?.selected).toBe(false);
+  });
+
+  it('persists all non-ghost nodes on multi-node drag stop via updateNodePositions', () => {
+    render(
+      <Canvas
+        {...defaultCanvasProps}
+        snapshot={null}
+        reconnecting={false}
+        prometheusStatus={null}
+        selectedAreaId={null}
+        areas={[]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Drag multiple nodes' }));
+
+    expect(testState.updateNodePositions).toHaveBeenCalledWith([
+      { deviceId: 'dev-a', position: { x: 450, y: 570 } },
+      { deviceId: 'dev-b', position: { x: 600, y: 720 } },
+    ]);
+    expect(testState.updateNodePosition).not.toHaveBeenCalled();
+  });
+
+  it('re-applies readability scale CSS properties after a loading remount of the canvas root', () => {
+    render(
+      <Canvas
+        {...defaultCanvasProps}
+        snapshot={null}
+        reconnecting={false}
+        prometheusStatus={null}
+        selectedAreaId={null}
+        areas={[]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move overview zoom' }));
+    expect(
+      screen
+        .getByTestId('topology-canvas-root')
+        .style.getPropertyValue('--theia-device-node-readability-scale'),
+    ).toBe('1.12');
+
+    testState.loading = true;
+    act(() => testState.notify());
+    expect(screen.queryByTestId('topology-canvas-root')).not.toBeInTheDocument();
+
+    testState.loading = false;
+    act(() => testState.notify());
+    expect(
+      screen
+        .getByTestId('topology-canvas-root')
+        .style.getPropertyValue('--theia-device-node-readability-scale'),
+    ).toBe('1.12');
+  });
+
+  it('skips re-rendering hidden Canvas on snapshot/alert updates until visible becomes true', () => {
+    const baseSnapshot = {
+      timestamp: '2026-01-01T00:00:00Z',
+      devices: {},
+      links: {},
+    };
+    const nextSnapshot = {
+      timestamp: '2026-01-01T00:00:01Z',
+      devices: {},
+      links: {},
+    };
+
+    const { rerender } = render(
+      <Canvas
+        {...defaultCanvasProps}
+        snapshot={baseSnapshot}
+        reconnecting={false}
+        prometheusStatus={null}
+        selectedAreaId={null}
+        visible={false}
+      />,
+    );
+
+    const renderCountBefore = testState.reactFlowRenderCount;
+    rerender(
+      <Canvas
+        {...defaultCanvasProps}
+        snapshot={nextSnapshot}
+        reconnecting={false}
+        prometheusStatus={null}
+        selectedAreaId={null}
+        visible={false}
+      />,
+    );
+    expect(testState.reactFlowRenderCount).toBe(renderCountBefore);
+
+    rerender(
+      <Canvas
+        {...defaultCanvasProps}
+        snapshot={nextSnapshot}
+        reconnecting={false}
+        prometheusStatus={null}
+        selectedAreaId={null}
+        visible
+      />,
+    );
+    expect(testState.reactFlowRenderCount).toBeGreaterThan(renderCountBefore);
   });
 });

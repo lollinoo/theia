@@ -49,6 +49,7 @@ interface LoadCanvasTopologySourceOptions {
   etag: string | null;
   includeRuntimeBootstrap?: boolean;
   forceRuntimeBootstrap?: boolean;
+  signal?: AbortSignal;
 }
 
 // canvasMapKey returns the stable ownership key used to discard stale map loads.
@@ -95,13 +96,17 @@ export async function loadCanvasTopologySource({
   etag,
   includeRuntimeBootstrap = false,
   forceRuntimeBootstrap = false,
+  signal,
 }: LoadCanvasTopologySourceOptions): Promise<CanvasTopologySource> {
   try {
     if (includeRuntimeBootstrap) {
+      const bootstrapOptions = signal
+        ? { force: forceRuntimeBootstrap, signal }
+        : { force: forceRuntimeBootstrap };
       const result =
         mapId === null
-          ? await fetchCanvasBootstrap({ force: forceRuntimeBootstrap })
-          : await fetchCanvasMapBootstrap(mapId, { force: forceRuntimeBootstrap });
+          ? await fetchCanvasBootstrap(bootstrapOptions)
+          : await fetchCanvasMapBootstrap(mapId, bootstrapOptions);
       const topology = result.topology;
       return {
         status: 'ok',
@@ -122,8 +127,12 @@ export async function loadCanvasTopologySource({
 
     const result =
       mapId === null
-        ? await fetchCanvasTopology(etag ?? undefined)
-        : await fetchCanvasMapTopology(mapId, etag ?? undefined);
+        ? signal
+          ? await fetchCanvasTopology(etag ?? undefined, signal)
+          : await fetchCanvasTopology(etag ?? undefined)
+        : signal
+          ? await fetchCanvasMapTopology(mapId, etag ?? undefined, signal)
+          : await fetchCanvasMapTopology(mapId, etag ?? undefined);
     if (result.status === 'not-modified') {
       return {
         status: 'not-modified',
@@ -153,6 +162,7 @@ export async function loadCanvasTopologySource({
         mapId,
         fetchPositions,
         etag,
+        signal,
       });
     }
     if (!isCanvasTopologyUnsupported(error)) {
@@ -164,8 +174,8 @@ export async function loadCanvasTopologySource({
   }
 
   const [devices, links, positions] = await Promise.all([
-    fetchDevices(),
-    fetchLinks(),
+    signal ? fetchDevices(signal) : fetchDevices(),
+    signal ? fetchLinks(signal) : fetchLinks(),
     fetchPositions(),
   ]);
 

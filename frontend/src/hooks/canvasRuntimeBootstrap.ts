@@ -12,7 +12,7 @@ export interface CanvasRuntimeBootstrap {
   runtimeIdentity?: string;
 }
 
-type CanvasRuntimeBootstrapListener = (bootstrap: CanvasRuntimeBootstrap) => void;
+type CanvasRuntimeBootstrapListener = (bootstrap: CanvasRuntimeBootstrap) => unknown;
 
 const listeners = new Set<CanvasRuntimeBootstrapListener>();
 let currentBootstrap: CanvasRuntimeBootstrap | null = null;
@@ -22,16 +22,25 @@ export function getCanvasRuntimeBootstrap(): CanvasRuntimeBootstrap | null {
   return currentBootstrap;
 }
 
-/** Publish canvas runtime bootstrap for the React hook lifecycle. */
-export function publishCanvasRuntimeBootstrap(bootstrap: CanvasRuntimeBootstrap): void {
-  currentBootstrap = bootstrap;
+/**
+ * Publishes a canvas runtime bootstrap snapshot to subscribers.
+ * Returns false if any subscriber explicitly rejected the bootstrap as stale.
+ */
+export function publishCanvasRuntimeBootstrap(bootstrap: CanvasRuntimeBootstrap): boolean {
+  let accepted = true;
   for (const listener of [...listeners]) {
     try {
-      listener(bootstrap);
+      if (listener(bootstrap) === false) {
+        accepted = false;
+      }
     } catch (error) {
       console.error('Canvas runtime bootstrap listener failed:', error);
     }
   }
+  if (accepted) {
+    currentBootstrap = bootstrap;
+  }
+  return accepted;
 }
 
 /** Subscribes to canvas runtime bootstrap for the React hook lifecycle. */

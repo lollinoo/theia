@@ -4,7 +4,7 @@
  */
 import type { ReactFlowInstance } from '@xyflow/react';
 import type { Dispatch, SetStateAction } from 'react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { DeviceNode } from '../DeviceCard';
 import type { LinkEdgeType } from '../LinkEdge';
@@ -28,7 +28,7 @@ interface UseCanvasSelectionParams {
 
 /**
  * Owns canvas selection counts and bulk-edit panel activation.
- * Ghost nodes remain selectable visually but are excluded from real-device bulk operations.
+ * Ghost nodes are non-selectable and excluded from real-device bulk operations.
  */
 export function useCanvasSelection({
   nodes,
@@ -59,13 +59,18 @@ export function useCanvasSelection({
         return prevSet;
       }
     }
-    selectedRealNodeIdsRef.current = nextSet;
     return nextSet;
   }, [nodes]);
 
+  useLayoutEffect(() => {
+    selectedRealNodeIdsRef.current = selectedRealNodeIds;
+  }, [selectedRealNodeIds]);
+
   const openBulkEditPanel = useCallback(() => {
     if (!editMode) return;
-    const selectedNodes = reactFlow.getNodes().filter((node) => node.selected);
+    const selectedNodes = reactFlow
+      .getNodes()
+      .filter((node) => node.selected && !isGhostDeviceNode(node));
     if (selectedNodes.length > 1) {
       setPanelContent({
         type: 'bulkEdit',
@@ -76,11 +81,12 @@ export function useCanvasSelection({
 
   const handleSelectionChange = useCallback(
     ({ nodes: selectedNodes }: { nodes: DeviceNode[] }) => {
-      setSelectedNodeCount(selectedNodes.length);
-      if (selectedNodes.length > 1 && editMode) {
+      const selectedRealNodes = selectedNodes.filter((node) => !isGhostDeviceNode(node));
+      setSelectedNodeCount(selectedRealNodes.length);
+      if (selectedRealNodes.length > 1 && editMode) {
         setPanelContent({
           type: 'bulkEdit',
-          data: { deviceIds: selectedNodes.map((node) => node.id) },
+          data: { deviceIds: selectedRealNodes.map((node) => node.id) },
         });
       }
     },

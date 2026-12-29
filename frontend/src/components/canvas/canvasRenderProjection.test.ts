@@ -205,11 +205,75 @@ describe('projectCanvasRenderGraph', () => {
     expect(ghostNode?.data.kind).toBe('ghost-device');
     expect(ghostNode?.data.isGhost).toBe(true);
     expect(ghostNode?.draggable).toBe(false);
+    expect(ghostNode?.selectable).toBe(false);
     expect(ghostNode?.position).toEqual({ x: 480, y: 0 });
     expect(ghostNode?.measured).toBe(remoteMeasurement);
 
     ghostNode?.data.onGhostClick?.('remote');
     expect(onGhostClick).toHaveBeenCalledWith('remote');
+  });
+
+  it('reuses ghost node references across area-view drag ticks when ghost inputs are unchanged', () => {
+    const alpha = device({ id: 'alpha', area_ids: ['area-a'] });
+    const remote = device({ id: 'remote', area_ids: ['area-b'] });
+    const alphaRemote = link('alpha-remote', alpha, remote);
+    const devices = [alpha, remote];
+    const links = [alphaRemote];
+    const filteredDevices = [alpha];
+    const filteredLinks = [alphaRemote];
+    const ghostDevices = [remote];
+    const edges = [edgeFor(alphaRemote)];
+    const onGhostClick = vi.fn();
+    const remoteNode = nodeFor(remote, { x: 480, y: 0 });
+    const baseInput = inputFor({
+      nodes: [nodeFor(alpha, { x: 0, y: 0 }), remoteNode],
+      edges,
+      devices,
+      links,
+      filteredDevices,
+      filteredLinks,
+      ghostDevices,
+      effectiveAreaId: 'area-a',
+      displayEdgesCache: null,
+      onGhostClick,
+    });
+
+    const first = projectCanvasRenderGraph(baseInput);
+
+    const second = projectCanvasRenderGraph({
+      ...baseInput,
+      nodes: [nodeFor(alpha, { x: 60, y: 40 }), remoteNode],
+      areaColorNodeCache: first.areaColorNodeCache,
+      ghostNodeCache: first.ghostNodeCache,
+      displayEdgesCache: first.displayEdgesCache,
+    });
+
+    expect(second.displayEdges).toBe(first.displayEdges);
+    expect(second.displayNodes.find((node) => node.id === 'remote')).toBe(
+      first.displayNodes.find((node) => node.id === 'remote'),
+    );
+  });
+
+  it('returns the original edges array from projectEdgesWithAreaColor when area colors already match', () => {
+    const alpha = device({ id: 'alpha', area_ids: ['area-1'] });
+    const beta = device({ id: 'beta', area_ids: ['area-1'] });
+    const alphaBeta = link('alpha-beta', alpha, beta);
+    const edges = [edgeFor(alphaBeta, { areaColor: '#123456' })];
+
+    const result = projectCanvasRenderGraph(
+      inputFor({
+        nodes: [nodeFor(alpha, { x: 0, y: 0 }), nodeFor(beta, { x: 100, y: 0 })],
+        edges,
+        devices: [alpha, beta],
+        links: [alphaBeta],
+        filteredDevices: [alpha, beta],
+        filteredLinks: [alphaBeta],
+        areaColorMap: new Map([['area-1', '#123456']]),
+        displayEdgesCache: null,
+      }),
+    );
+
+    expect(result.edgesWithAreaColor).toBe(edges);
   });
 
   it('preserves area-color and virtual visual-color node references through an explicit cache', () => {

@@ -159,4 +159,24 @@ describe('CanvasOverlays', () => {
 
     expect(dismissLinkRouteError).toHaveBeenCalledOnce();
   });
+
+  it('adds motion-reduce:animate-none to the pulsing warning notice dot', () => {
+    const { container } = render(
+      <CanvasOverlays
+        editMode={false}
+        reconnecting={false}
+        linkRouteError={null}
+        dismissLinkRouteError={vi.fn()}
+        topologyRecoveryNotice={{ tone: 'warning', message: 'Delayed', actionLabel: 'Retry' }}
+        dismissTopologyRecoveryNotice={vi.fn()}
+        retryTopologyRefresh={vi.fn()}
+        selectedNodeCount={0}
+        prometheusDiagnosticsVisible={false}
+      />,
+    );
+
+    const pulseDot = container.querySelector('.animate-pulse');
+    expect(pulseDot).not.toBeNull();
+    expect(pulseDot?.className).toContain('motion-reduce:animate-none');
+  });
 });

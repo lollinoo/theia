@@ -11,8 +11,22 @@ import type { RuntimeState } from './runtimeAdapters';
 /** Describes the canvas render projection node cache entry contract used by the topology canvas. */
 export interface CanvasRenderProjectionNodeCacheEntry {
   source: DeviceNode;
+  areaColorMap: ReadonlyMap<string, string>;
   colorSignature: string;
   node: DeviceNode;
+}
+
+/** Describes the per-instance cached display-edge projection entry. */
+export interface DisplayEdgesCacheEntry {
+  edges: LinkEdgeType[];
+  devices: Device[];
+  effectiveAreaId: string | null;
+  filteredLinks: Link[];
+  areaColorMap: ReadonlyMap<string, string>;
+  selectedRealNodeIds: ReadonlySet<string>;
+  selectedEdgeIds: string[];
+  edgesWithAreaColor: LinkEdgeType[];
+  displayEdges: LinkEdgeType[];
 }
 
 /** Describes the project canvas render graph input contract used by the topology canvas. */
@@ -29,6 +43,8 @@ export interface ProjectCanvasRenderGraphInput {
   selectedRealNodeIds: ReadonlySet<string>;
   ghostMeasurements: ReadonlyMap<string, NonNullable<DeviceNode['measured']>>;
   areaColorNodeCache?: ReadonlyMap<string, CanvasRenderProjectionNodeCacheEntry>;
+  ghostNodeCache?: ReadonlyMap<string, DeviceNode>;
+  displayEdgesCache?: DisplayEdgesCacheEntry | null;
   onGhostClick: (deviceId: string) => void;
 }
 
@@ -39,6 +55,8 @@ export interface ProjectCanvasRenderGraphResult {
   displayNodes: DeviceNode[];
   displayEdges: LinkEdgeType[];
   areaColorNodeCache: Map<string, CanvasRenderProjectionNodeCacheEntry>;
+  ghostNodeCache: Map<string, DeviceNode>;
+  displayEdgesCache: DisplayEdgesCacheEntry;
 }
 
 function projectNodesWithAreaColor(
@@ -48,6 +66,12 @@ function projectNodesWithAreaColor(
 ): Pick<ProjectCanvasRenderGraphResult, 'nodesWithAreaColor' | 'areaColorNodeCache'> {
   const nextCache = new Map<string, CanvasRenderProjectionNodeCacheEntry>();
   const nodesWithAreaColor = nodes.map((node) => {
+    const cached = previousCache?.get(node.id);
+    if (cached?.source === node && cached.areaColorMap === areaColorMap) {
+      nextCache.set(node.id, cached);
+      return cached.node;
+    }
+
     const colors = (node.data.device.area_ids ?? [])
       .map((id) => areaColorMap.get(id))
       .filter((color): color is string => !!color);
@@ -57,9 +81,12 @@ function projectNodesWithAreaColor(
         ? (node.data.device.map_visual_color ?? undefined)
         : undefined;
     const colorSignature = `${visualColor ?? ''}\u0001${(newColors ?? []).join('\u0000')}`;
-    const cached = previousCache?.get(node.id);
     if (cached?.source === node && cached.colorSignature === colorSignature) {
-      nextCache.set(node.id, cached);
+      const refreshedEntry: CanvasRenderProjectionNodeCacheEntry = {
+        ...cached,
+        areaColorMap,
+      };
+      nextCache.set(node.id, refreshedEntry);
       return cached.node;
     }
 
@@ -71,7 +98,12 @@ function projectNodesWithAreaColor(
       colorsEqual && node.data.visualColor === visualColor
         ? node
         : { ...node, data: { ...node.data, areaColors: newColors, visualColor } };
-    nextCache.set(node.id, { source: node, colorSignature, node: projectedNode });
+    nextCache.set(node.id, {
+      source: node,
+      areaColorMap,
+      colorSignature,
+      node: projectedNode,
+    });
     return projectedNode;
   });
 
@@ -95,7 +127,8 @@ function projectEdgesWithAreaColor(
     deviceAreaSetMap.set(device.id, new Set(areaIds));
   }
 
-  return edges.map((edge) => {
+  let changed = false;
+  const nextEdges = edges.map((edge) => {
     const sourceAreas = deviceAreaSetMap.get(edge.source);
     const targetAreas = deviceAreaMap.get(edge.target);
     const sharedArea =
@@ -106,8 +139,11 @@ function projectEdgesWithAreaColor(
     if (color === edge.data?.areaColor) {
       return edge;
     }
+    changed = true;
     return { ...edge, data: { ...(edge.data ?? {}), areaColor: color } };
   });
+
+  return changed ? nextEdges : edges;
 }
 
 function applyEdgeEmphasis(
@@ -146,6 +182,7 @@ function projectDisplayNodes({
   runtimeState,
   effectiveAreaId,
   ghostMeasurements,
+  ghostNodeCache: previousGhostNodeCache,
   onGhostClick,
 }: Pick<
   ProjectCanvasRenderGraphInput,
@@ -155,12 +192,14 @@ function projectDisplayNodes({
   | 'runtimeState'
   | 'effectiveAreaId'
   | 'ghostMeasurements'
+  | 'ghostNodeCache'
   | 'onGhostClick'
 > & {
   nodesWithAreaColor: DeviceNode[];
-}): DeviceNode[] {
+}): { displayNodes: DeviceNode[]; ghostNodeCache: Map<string, DeviceNode> } {
+  const nextGhostNodeCache = new Map<string, DeviceNode>();
   if (!effectiveAreaId) {
-    return nodesWithAreaColor;
+    return { displayNodes: nodesWithAreaColor, ghostNodeCache: nextGhostNodeCache };
   }
 
   const filteredDeviceIds = new Set(filteredDevices.map((device) => device.id));
@@ -200,30 +239,52 @@ function projectDisplayNodes({
           }
         : { x: 0, y: 0 });
     const runtimeDevice = runtimeState.devicesById.get(device.id);
+    const measured = ghostMeasurements.get(device.id);
+    const runtimeData = existingNode?.data.runtime ?? {
+      status: runtimeDevice?.device.status ?? device.status,
+      metrics: runtimeDevice?.metrics ?? null,
+      alertStatus: runtimeDevice?.alertStatus ?? 'normal',
+      monitoringState: runtimeDevice?.monitoringState ?? resolveDeviceMonitoringState(device),
+    };
 
-    return {
+    const cachedGhost = previousGhostNodeCache?.get(device.id);
+    if (
+      cachedGhost &&
+      cachedGhost.position.x === basePosition.x &&
+      cachedGhost.position.y === basePosition.y &&
+      cachedGhost.measured === measured &&
+      cachedGhost.data.device === device &&
+      cachedGhost.data.onGhostClick === onGhostClick &&
+      cachedGhost.data.runtime.status === runtimeData.status &&
+      cachedGhost.data.runtime.metrics === runtimeData.metrics &&
+      cachedGhost.data.runtime.alertStatus === runtimeData.alertStatus &&
+      cachedGhost.data.runtime.monitoringState === runtimeData.monitoringState
+    ) {
+      nextGhostNodeCache.set(device.id, cachedGhost);
+      return cachedGhost;
+    }
+
+    const ghostNode: DeviceNode = {
       id: device.id,
       type: 'device',
       position: basePosition,
-      measured: ghostMeasurements.get(device.id),
+      measured,
       draggable: false,
+      selectable: false,
       data: {
         kind: 'ghost-device',
         device,
-        runtime: existingNode?.data.runtime ?? {
-          status: runtimeDevice?.device.status ?? device.status,
-          metrics: runtimeDevice?.metrics ?? null,
-          alertStatus: runtimeDevice?.alertStatus ?? 'normal',
-          monitoringState: runtimeDevice?.monitoringState ?? resolveDeviceMonitoringState(device),
-        },
+        runtime: runtimeData,
         pinned: false,
         isGhost: true,
         onGhostClick,
       },
     };
+    nextGhostNodeCache.set(device.id, ghostNode);
+    return ghostNode;
   });
 
-  return [...areaNodes, ...ghostNodes];
+  return { displayNodes: [...areaNodes, ...ghostNodes], ghostNodeCache: nextGhostNodeCache };
 }
 
 function projectDisplayEdges(
@@ -241,23 +302,11 @@ function projectDisplayEdges(
   return applyEdgeEmphasis(areaEdges, selectedRealNodeIds);
 }
 
-interface DisplayEdgesCacheEntry {
-  edges: LinkEdgeType[];
-  devices: Device[];
-  effectiveAreaId: string | null;
-  filteredLinks: Link[];
-  areaColorMap: ReadonlyMap<string, string>;
-  selectedRealNodeIds: ReadonlySet<string>;
-  selectedEdgeIds: string[];
-  edgesWithAreaColor: LinkEdgeType[];
-  displayEdges: LinkEdgeType[];
-}
+let fallbackDisplayEdgesCache: DisplayEdgesCacheEntry | null = null;
 
-let displayEdgesCache: DisplayEdgesCacheEntry | null = null;
-
-/** Clears display edges memoization cache for test isolation. */
+/** Clears module-level fallback display edges memoization cache for test isolation. */
 export function clearDisplayEdgesCache(): void {
-  displayEdgesCache = null;
+  fallbackDisplayEdgesCache = null;
 }
 
 function areSelectedNodeIdsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -279,15 +328,6 @@ function getSelectedEdgeIds(edges: LinkEdgeType[]): string[] {
   return ids;
 }
 
-function areSelectedEdgeIdsEqual(a: readonly string[], b: readonly string[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
 /** Project canvas render graph for the topology canvas. */
 export function projectCanvasRenderGraph(
   input: ProjectCanvasRenderGraphInput,
@@ -298,25 +338,32 @@ export function projectCanvasRenderGraph(
     input.areaColorNodeCache,
   );
 
-  const currentSelectedEdgeIds = getSelectedEdgeIds(input.edges);
+  const hasPerInstanceCache = input.displayEdgesCache !== undefined;
+  const activeEdgesCache = hasPerInstanceCache
+    ? input.displayEdgesCache
+    : fallbackDisplayEdgesCache;
+  // Short-circuit getSelectedEdgeIds when input.edges reference is identical to the cached array.
   const canReuseDisplayEdges =
-    displayEdgesCache !== null &&
-    displayEdgesCache.edges === input.edges &&
-    displayEdgesCache.devices === input.devices &&
-    displayEdgesCache.effectiveAreaId === input.effectiveAreaId &&
-    displayEdgesCache.filteredLinks === input.filteredLinks &&
-    displayEdgesCache.areaColorMap === input.areaColorMap &&
-    (displayEdgesCache.selectedRealNodeIds === input.selectedRealNodeIds ||
-      areSelectedNodeIdsEqual(displayEdgesCache.selectedRealNodeIds, input.selectedRealNodeIds)) &&
-    areSelectedEdgeIdsEqual(displayEdgesCache.selectedEdgeIds, currentSelectedEdgeIds);
+    activeEdgesCache !== null &&
+    activeEdgesCache !== undefined &&
+    activeEdgesCache.edges === input.edges &&
+    activeEdgesCache.devices === input.devices &&
+    activeEdgesCache.effectiveAreaId === input.effectiveAreaId &&
+    activeEdgesCache.filteredLinks === input.filteredLinks &&
+    activeEdgesCache.areaColorMap === input.areaColorMap &&
+    (activeEdgesCache.selectedRealNodeIds === input.selectedRealNodeIds ||
+      areSelectedNodeIdsEqual(activeEdgesCache.selectedRealNodeIds, input.selectedRealNodeIds));
 
   let edgesWithAreaColor: LinkEdgeType[];
   let displayEdges: LinkEdgeType[];
+  let nextDisplayEdgesCache: DisplayEdgesCacheEntry;
 
-  if (canReuseDisplayEdges && displayEdgesCache) {
-    edgesWithAreaColor = displayEdgesCache.edgesWithAreaColor;
-    displayEdges = displayEdgesCache.displayEdges;
+  if (canReuseDisplayEdges && activeEdgesCache) {
+    edgesWithAreaColor = activeEdgesCache.edgesWithAreaColor;
+    displayEdges = activeEdgesCache.displayEdges;
+    nextDisplayEdgesCache = activeEdgesCache;
   } else {
+    const currentSelectedEdgeIds = getSelectedEdgeIds(input.edges);
     edgesWithAreaColor = projectEdgesWithAreaColor(input.edges, input.devices, input.areaColorMap);
     displayEdges = projectDisplayEdges(
       edgesWithAreaColor,
@@ -324,7 +371,7 @@ export function projectCanvasRenderGraph(
       input.effectiveAreaId,
       input.selectedRealNodeIds,
     );
-    displayEdgesCache = {
+    nextDisplayEdgesCache = {
       edges: input.edges,
       devices: input.devices,
       effectiveAreaId: input.effectiveAreaId,
@@ -335,9 +382,12 @@ export function projectCanvasRenderGraph(
       edgesWithAreaColor,
       displayEdges,
     };
+    if (!hasPerInstanceCache) {
+      fallbackDisplayEdgesCache = nextDisplayEdgesCache;
+    }
   }
 
-  const displayNodes = projectDisplayNodes({
+  const { displayNodes, ghostNodeCache } = projectDisplayNodes({
     nodesWithAreaColor,
     filteredDevices: input.filteredDevices,
     filteredLinks: input.filteredLinks,
@@ -345,6 +395,7 @@ export function projectCanvasRenderGraph(
     runtimeState: input.runtimeState,
     effectiveAreaId: input.effectiveAreaId,
     ghostMeasurements: input.ghostMeasurements,
+    ghostNodeCache: input.ghostNodeCache,
     onGhostClick: input.onGhostClick,
   });
 
@@ -354,5 +405,7 @@ export function projectCanvasRenderGraph(
     displayNodes,
     displayEdges,
     areaColorNodeCache,
+    ghostNodeCache,
+    displayEdgesCache: nextDisplayEdgesCache,
   };
 }

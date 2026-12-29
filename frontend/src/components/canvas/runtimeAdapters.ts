@@ -6,7 +6,7 @@ import type { Device, DeviceStatus, Link } from '../../types/api';
 import {
   type AlertDTO,
   type AlertStatus,
-  alertStatusForDevice,
+  buildAlertStatusByDeviceMap,
   type DeviceMetricsDTO,
   isPrometheusUnavailable,
   type LinkMetricsDTO,
@@ -70,24 +70,218 @@ export function countActiveAlertsFromRuntimeState(
   runtimeState: RuntimeState,
   alerts: AlertDTO[],
 ): number {
-  const runtimeDevicesById = new Map(
-    Array.from(runtimeState.devicesById.values())
-      .filter((entry) => entry.runtimeStatus !== null)
-      .map((entry) => [entry.device.id, entry] as const),
-  );
-
-  if (runtimeDevicesById.size === 0) {
-    return alerts.filter((alert) => alert.state === 'firing').length;
+  const runtimeDevicesById = new Map<string, RuntimeDeviceModel>();
+  let normalizedFiringCount = 0;
+  for (const entry of runtimeState.devicesById.values()) {
+    if (entry.runtimeStatus !== null) {
+      runtimeDevicesById.set(entry.device.id, entry);
+      normalizedFiringCount += entry.metrics?.firing_alert_count ?? 0;
+    }
   }
 
+  if (runtimeDevicesById.size === 0) {
+    let firingCount = 0;
+    for (let index = 0; index < alerts.length; index += 1) {
+      if (alerts[index].state === 'firing') {
+        firingCount += 1;
+      }
+    }
+    return firingCount;
+  }
+
+  let fallbackFiringCount = 0;
+  for (let index = 0; index < alerts.length; index += 1) {
+    const alert = alerts[index];
+    if (alert.state === 'firing' && !runtimeDevicesById.has(alert.device_id)) {
+      fallbackFiringCount += 1;
+    }
+  }
+  return normalizedFiringCount + fallbackFiringCount;
+}
+
+function runtimeFlagAlertName(flag: RuntimeFlag): string {
+  switch (flag) {
+    case 'deadline_missed':
+      return 'PollingDeadlineMissed';
+    case 'overloaded':
+      return 'PollingOverloaded';
+    case 'background_pending':
+      return 'BackgroundPollingPending';
+    case 'partial_telemetry':
+      return 'PartialTelemetry';
+    case 'degraded_risk':
+      return 'PollingDegradedRisk';
+    case 'persistence_lagging':
+      return 'PersistenceLagging';
+  }
+}
+
+function shouldCountWarningHealth(runtimeDevice: RuntimeDeviceModel): boolean {
+  const metrics = runtimeDevice.metrics;
+  if (metrics?.health !== 'warning') {
+    return false;
+  }
   return (
-    Array.from(runtimeDevicesById.values()).reduce(
-      (count, entry) => count + (entry.metrics?.firing_alert_count ?? 0),
-      0,
-    ) +
-    alerts.filter((alert) => alert.state === 'firing' && !runtimeDevicesById.has(alert.device_id))
-      .length
+    runtimeDevice.primaryHealth === 'snmp_degraded' ||
+    runtimeDevice.primaryHealth === 'up_stale' ||
+    metrics.reachability === 'soft_down' ||
+    metrics.freshness === 'stale' ||
+    metrics.metrics_status === 'partial' ||
+    runtimeDevice.runtimeFlags.length > 0
   );
+}
+
+/**
+ * Counts active firing and runtime-synthesized alerts in O(N + E + A) without
+ * allocating or sorting AlertsPanel view models. Matches `buildAlertsPanelModel().activeAlertCount`.
+ */
+export function countCanvasActiveAlerts(runtimeState: RuntimeState, alerts: AlertDTO[]): number {
+  const runtimeDevicesById = new Map<string, RuntimeDeviceModel>();
+  let normalizedFiringTotal = 0;
+  for (const entry of runtimeState.devicesById.values()) {
+    if (entry.runtimeStatus !== null) {
+      runtimeDevicesById.set(entry.device.id, entry);
+      normalizedFiringTotal += entry.metrics?.firing_alert_count ?? 0;
+    }
+  }
+
+  const runtimeAlertsAvailable = runtimeDevicesById.size > 0;
+  const firingAlertsByDeviceId = new Map<string, AlertDTO[]>();
+  const seen = new Set<string>();
+  let panelFiringCount = 0;
+  let fallbackFiringCount = 0;
+  let totalFiringCount = 0;
+
+  for (let index = 0; index < alerts.length; index += 1) {
+    const alert = alerts[index];
+    if (alert.state !== 'firing') {
+      continue;
+    }
+    totalFiringCount += 1;
+    if (runtimeAlertsAvailable) {
+      if (runtimeDevicesById.has(alert.device_id)) {
+        const list = firingAlertsByDeviceId.get(alert.device_id);
+        if (list) {
+          list.push(alert);
+        } else {
+          firingAlertsByDeviceId.set(alert.device_id, [alert]);
+        }
+      } else {
+        fallbackFiringCount += 1;
+        panelFiringCount += 1;
+        seen.add(`${alert.device_id}:${alert.alert_name}`);
+      }
+    } else {
+      panelFiringCount += 1;
+      seen.add(`${alert.device_id}:${alert.alert_name}`);
+    }
+  }
+
+  if (runtimeAlertsAvailable) {
+    for (const entry of runtimeDevicesById.values()) {
+      if (entry.alertStatus === 'normal') {
+        continue;
+      }
+      const normalizedCount = entry.metrics?.firing_alert_count ?? 0;
+      if (normalizedCount <= 0) {
+        continue;
+      }
+      const rawAlerts = firingAlertsByDeviceId.get(entry.device.id);
+      if (!rawAlerts || rawAlerts.length === 0) {
+        panelFiringCount += 1;
+        seen.add(
+          `${entry.device.id}:${entry.alertStatus === 'down' ? 'RuntimeDown' : 'RuntimeDegraded'}`,
+        );
+      } else {
+        const take = Math.min(rawAlerts.length, normalizedCount);
+        panelFiringCount += take;
+        for (let index = 0; index < take; index += 1) {
+          const alert = rawAlerts[index];
+          seen.add(`${alert.device_id}:${alert.alert_name}`);
+        }
+      }
+    }
+  }
+
+  const addDerivedAlert = (key: string) => {
+    if (!seen.has(key)) {
+      seen.add(key);
+      panelFiringCount += 1;
+    }
+  };
+
+  for (const runtimeDevice of runtimeState.devicesById.values()) {
+    const metrics = runtimeDevice.metrics;
+    if (!metrics || runtimeDevice.runtimeStatus === 'unmonitored') {
+      continue;
+    }
+    const deviceId = runtimeDevice.device.id;
+    const deviceUnreachable =
+      runtimeDevice.primaryHealth === 'unreachable' ||
+      metrics.reachability === 'hard_down' ||
+      metrics.primary_reason === 'device_unreachable';
+
+    if (runtimeDevice.primaryHealth === 'quarantined') {
+      addDerivedAlert(`${deviceId}:DeviceQuarantined`);
+    } else if (deviceUnreachable) {
+      addDerivedAlert(`${deviceId}:DeviceUnreachable`);
+    } else if (
+      runtimeDevice.primaryHealth === 'snmp_degraded' ||
+      metrics.reachability === 'soft_down' ||
+      metrics.snmp_reachable === 'false'
+    ) {
+      addDerivedAlert(`${deviceId}:SNMPDegraded`);
+    } else if (metrics.reachability === 'unknown') {
+      addDerivedAlert(`${deviceId}:ReachabilityUnknown`);
+    }
+
+    if (metrics.health === 'critical' && !deviceUnreachable) {
+      addDerivedAlert(`${deviceId}:DeviceHealthCritical`);
+    } else if (shouldCountWarningHealth(runtimeDevice)) {
+      addDerivedAlert(`${deviceId}:DeviceHealthWarning`);
+    }
+
+    if (runtimeDevice.primaryHealth === 'up_stale' || metrics.freshness === 'stale') {
+      addDerivedAlert(`${deviceId}:TelemetryStale`);
+    } else if (runtimeDevice.primaryHealth === 'probing' || metrics.freshness === 'awaiting_poll') {
+      addDerivedAlert(`${deviceId}:AwaitingPoll`);
+    }
+
+    for (let index = 0; index < runtimeDevice.runtimeFlags.length; index += 1) {
+      addDerivedAlert(`${deviceId}:${runtimeFlagAlertName(runtimeDevice.runtimeFlags[index])}`);
+    }
+
+    if (
+      metrics.metrics_status === 'unavailable' &&
+      metrics.metrics_reason !== 'ok' &&
+      metrics.metrics_reason !== 'device_unreachable' &&
+      metrics.metrics_reason !== 'unmonitored'
+    ) {
+      addDerivedAlert(`${deviceId}:TelemetryUnavailable`);
+    } else if (
+      metrics.metrics_status === 'partial' &&
+      !runtimeDevice.runtimeFlags.includes('partial_telemetry')
+    ) {
+      addDerivedAlert(`${deviceId}:PartialTelemetry`);
+    }
+  }
+
+  for (const runtimeLink of runtimeState.linksById.values()) {
+    if (runtimeLink.metricsStatus === 'unavailable') {
+      addDerivedAlert(
+        `${runtimeLink.link.source_device_id}:${runtimeLink.link.id}:LinkTelemetryUnavailable`,
+      );
+    } else if (runtimeLink.metricsStatus === 'partial') {
+      addDerivedAlert(
+        `${runtimeLink.link.source_device_id}:${runtimeLink.link.id}:LinkTelemetryPartial`,
+      );
+    }
+  }
+
+  const runtimeStateCount = runtimeAlertsAvailable
+    ? normalizedFiringTotal + fallbackFiringCount
+    : totalFiringCount;
+  return Math.max(runtimeStateCount, panelFiringCount);
 }
 
 function normalizeDeviceStatus(status: string | undefined): DeviceStatus | undefined {
@@ -158,6 +352,7 @@ export function buildRuntimeState({
 }: BuildRuntimeStateParams): RuntimeState {
   const prometheusDown = isPrometheusUnavailable(prometheusStatus);
   const firingAlerts = alerts.filter((alert) => alert.state === 'firing');
+  const alertStatusByDevice = buildAlertStatusByDeviceMap(firingAlerts);
   const devicesById = new Map<string, RuntimeDeviceModel>();
   const interfaceMetricsByDeviceId = buildInterfaceMetricsLookup(snapshot?.links ?? {});
 
@@ -176,7 +371,7 @@ export function buildRuntimeState({
         runtimeMetrics ?? null,
         monitoringState,
       ),
-      alertStatus: runtimeMetrics?.alert_status ?? alertStatusForDevice(device.id, firingAlerts),
+      alertStatus: runtimeMetrics?.alert_status ?? alertStatusByDevice.get(device.id) ?? 'normal',
       runtimeStatus: runtimeMetrics?.operational_status ?? null,
       primaryHealth: runtimeMetrics?.primary_health ?? null,
       runtimeFlags: runtimeMetrics?.runtime_flags ?? [],

@@ -239,6 +239,11 @@ describe('DeviceImportTopologyOverlay', () => {
     expect(screen.getByTestId('topology-bootstrap-background-status')).toHaveTextContent(
       'Topology discovery continues in the background',
     );
+    const pulseDot = screen
+      .getByTestId('topology-bootstrap-background-status')
+      .querySelector('.animate-pulse');
+    expect(pulseDot).not.toBeNull();
+    expect(pulseDot?.className).toContain('motion-reduce:animate-none');
     expect(screen.queryByRole('button', { name: 'Continue with partial map' })).toBeNull();
   });
 

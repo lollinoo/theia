@@ -38,6 +38,25 @@ function buildIndexById(items: { id: string }[]): Map<string, number> {
   return indexById;
 }
 
+function resolveStableIndexById(
+  items: { id: string }[],
+  previousMap: Map<string, number>,
+): Map<string, number> {
+  if (previousMap.size === items.length) {
+    let matches = true;
+    for (let index = 0; index < items.length; index += 1) {
+      if (previousMap.get(items[index].id) !== index) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      return previousMap;
+    }
+  }
+  return buildIndexById(items);
+}
+
 /** Coordinates canvas graph state behavior for the topology canvas. */
 export function useCanvasGraphState({
   snapToGrid = true,
@@ -46,28 +65,16 @@ export function useCanvasGraphState({
   const [nodes, setNodes] = useState<DeviceNode[]>([]);
   const [edges, setEdges] = useState<LinkEdgeType[]>([]);
 
-  const stableNodeIndexByIdRef = useRef<Map<string, number>>(new Map());
-  const nodeIndexById = useMemo(() => {
-    const prevMap = stableNodeIndexByIdRef.current;
-    if (prevMap.size === nodes.length) {
-      let matches = true;
-      for (let i = 0; i < nodes.length; i++) {
-        if (prevMap.get(nodes[i].id) !== i) {
-          matches = false;
-          break;
-        }
-      }
-      if (matches) {
-        return prevMap;
-      }
-    }
-    const nextMap = buildIndexById(nodes);
-    stableNodeIndexByIdRef.current = nextMap;
-    return nextMap;
-  }, [nodes]);
-  const edgeIndexById = useMemo(() => buildIndexById(edges), [edges]);
   const nodeIndexByIdRef = useRef<Map<string, number>>(new Map());
   const edgeIndexByIdRef = useRef<Map<string, number>>(new Map());
+  const nodeIndexById = useMemo(
+    () => resolveStableIndexById(nodes, nodeIndexByIdRef.current),
+    [nodes],
+  );
+  const edgeIndexById = useMemo(
+    () => resolveStableIndexById(edges, edgeIndexByIdRef.current),
+    [edges],
+  );
 
   useLayoutEffect(() => {
     nodeIndexByIdRef.current = nodeIndexById;

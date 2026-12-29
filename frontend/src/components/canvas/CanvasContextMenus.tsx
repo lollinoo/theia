@@ -2,7 +2,7 @@
  * Defines canvas context menus behavior for the topology canvas.
  * Documents how canonical topology data is projected into the interactive view layer.
  */
-import type { Dispatch, SetStateAction } from 'react';
+import { type Dispatch, memo, type SetStateAction, useCallback } from 'react';
 
 import type { Device } from '../../types/api';
 import { ContextMenu } from '../ContextMenu';
@@ -18,6 +18,7 @@ interface CanvasContextMenusProps {
   bridgeChecked: boolean;
   bridgeRunning: boolean;
   deviceWinboxState: Record<string, boolean>;
+  deviceWinboxErrors?: Record<string, string>;
   launchWinbox: (deviceId: string) => Promise<void>;
   grafanaUrl: (device?: Device) => string;
   setDeviceMenu: Dispatch<SetStateAction<CanvasDeviceMenu | null>>;
@@ -28,7 +29,7 @@ interface CanvasContextMenusProps {
 }
 
 /** Renders the CanvasContextMenus component within the topology canvas. */
-export function CanvasContextMenus({
+export const CanvasContextMenus = memo(function CanvasContextMenus({
   deviceMenu,
   edgeMenu,
   devices,
@@ -36,6 +37,7 @@ export function CanvasContextMenus({
   bridgeChecked,
   bridgeRunning,
   deviceWinboxState,
+  deviceWinboxErrors,
   launchWinbox,
   grafanaUrl,
   setDeviceMenu,
@@ -44,6 +46,14 @@ export function CanvasContextMenus({
   editMode,
   resetLinkRoute,
 }: CanvasContextMenusProps) {
+  const closeDeviceMenu = useCallback(() => {
+    setDeviceMenu(null);
+  }, [setDeviceMenu]);
+
+  const closeEdgeMenu = useCallback(() => {
+    setEdgeMenu(null);
+  }, [setEdgeMenu]);
+
   return (
     <>
       {deviceMenu &&
@@ -52,13 +62,16 @@ export function CanvasContextMenus({
           const gUrl = grafanaUrl(d);
           const isVirtual = d?.device_type === 'virtual';
           const hasWinboxProfile = deviceWinboxState[deviceMenu.deviceId];
+          const winboxError = deviceWinboxErrors?.[deviceMenu.deviceId];
           const winboxDisabled = hasWinboxProfile === false;
           const winboxTitle =
             hasWinboxProfile === false
               ? 'No WinBox profile designated'
-              : bridgeChecked && !bridgeRunning
-                ? 'WinBox bridge appears unavailable - click to try launch anyway'
-                : undefined;
+              : winboxError
+                ? `${winboxError} - click to try launch anyway`
+                : bridgeChecked && !bridgeRunning
+                  ? 'WinBox bridge appears unavailable - click to try launch anyway'
+                  : undefined;
           const items = buildDeviceContextMenuItems({
             isVirtual,
             grafanaEnabled: Boolean(gUrl),
@@ -82,26 +95,19 @@ export function CanvasContextMenus({
               setDeviceMenu(null);
             },
           });
-          return (
-            <ContextMenu
-              position={{ x: deviceMenu.x, y: deviceMenu.y }}
-              onClose={() => setDeviceMenu(null)}
-              items={items}
-            />
-          );
+          return <ContextMenu position={deviceMenu} onClose={closeDeviceMenu} items={items} />;
         })()}
 
       {edgeMenu &&
         (() => {
           const me = edges.find((e) => e.id === edgeMenu.edgeID);
           const ml = me?.data?.link;
-          const dMap = new Map(devices.map((d) => [d.id, d]));
-          const sd = ml ? dMap.get(ml.source_device_id) : undefined;
+          const sd = ml ? devices.find((d) => d.id === ml.source_device_id) : undefined;
           const gUrl = grafanaUrl(sd);
           return (
             <ContextMenu
-              position={{ x: edgeMenu.x, y: edgeMenu.y }}
-              onClose={() => setEdgeMenu(null)}
+              position={edgeMenu}
+              onClose={closeEdgeMenu}
               items={[
                 {
                   label: 'Per-Interface Stats',
@@ -155,4 +161,4 @@ export function CanvasContextMenus({
         })()}
     </>
   );
-}
+});

@@ -1,7 +1,7 @@
 /**
  * Exercises use canvas selection topology canvas behavior so refactors preserve the documented contract.
  */
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import type { ReactFlowInstance } from '@xyflow/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -77,5 +77,48 @@ describe('useCanvasSelection', () => {
 
     expect(result.current.selectedRealNodeIds).not.toBe(initialSet);
     expect(Array.from(result.current.selectedRealNodeIds)).toEqual(['node-b']);
+  });
+
+  it('excludes ghost nodes from handleSelectionChange counts and openBulkEditPanel', () => {
+    const realNode: DeviceNode = {
+      id: 'node-real',
+      type: 'device',
+      position: { x: 0, y: 0 },
+      selected: true,
+      data: { kind: 'device', isGhost: false } as DeviceNode['data'],
+    };
+    const ghostNode: DeviceNode = {
+      id: 'node-ghost',
+      type: 'device',
+      position: { x: 120, y: 0 },
+      selected: true,
+      data: { kind: 'ghost-device', isGhost: true } as DeviceNode['data'],
+    };
+    const reactFlow = {
+      getNodes: () => [realNode, ghostNode],
+    } as unknown as ReactFlowInstance<DeviceNode, LinkEdgeType>;
+    const setPanelContent = vi.fn();
+
+    const { result } = renderHook(() =>
+      useCanvasSelection({
+        nodes: [realNode, ghostNode],
+        editMode: true,
+        reactFlow,
+        setPanelContent,
+      }),
+    );
+
+    act(() => {
+      result.current.handleSelectionChange({ nodes: [realNode, ghostNode] });
+    });
+
+    expect(result.current.selectedNodeCount).toBe(1);
+    expect(setPanelContent).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.openBulkEditPanel();
+    });
+
+    expect(setPanelContent).not.toHaveBeenCalled();
   });
 });
