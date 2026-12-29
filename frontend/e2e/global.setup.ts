@@ -2,7 +2,7 @@
  * Prepares browser-test state shared by end-to-end workflows.
  * Keeps this module's responsibility visible before implementation details.
  */
-import { request, type APIRequestContext } from '@playwright/test';
+import { type APIRequestContext, request } from '@playwright/test';
 
 const backendBaseURL = 'http://127.0.0.1:38080';
 const authStorageStatePath = '/tmp/theia-playwright-auth.json';
@@ -223,7 +223,9 @@ async function seedArea({ api, csrfHeaders }: AuthenticatedAPI): Promise<void> {
   }
 
   const areasPayload = (await areasResponse.json()) as APIListResponse<{ name?: string }>;
-  const alreadySeeded = (areasPayload.data ?? []).some((area) => area.name === areaSeedPayload.name);
+  const alreadySeeded = (areasPayload.data ?? []).some(
+    (area) => area.name === areaSeedPayload.name,
+  );
   if (alreadySeeded) {
     return;
   }
@@ -274,9 +276,7 @@ async function seedPrimaryMapArea(
   { api, csrfHeaders }: AuthenticatedAPI,
   map: SeedCanvasMap,
 ): Promise<SeedArea> {
-  const areasResponse = await api.get(
-    `/api/v1/canvas/maps/${encodeURIComponent(map.id)}/areas`,
-  );
+  const areasResponse = await api.get(`/api/v1/canvas/maps/${encodeURIComponent(map.id)}/areas`);
   if (!areasResponse.ok()) {
     throw new Error(`Failed to fetch primary map areas: ${areasResponse.status()}`);
   }
@@ -309,20 +309,20 @@ async function assignDeviceToPrimaryMapArea(
   device: SeedDevice,
   area: SeedArea,
 ): Promise<void> {
-  const response = await api.put(
-    `/api/v1/canvas/maps/${encodeURIComponent(map.id)}/device-areas`,
-    {
-      headers: csrfHeaders,
-      data: { device_ids: [device.id], area_ids: [area.id] },
-    },
-  );
+  const response = await api.put(`/api/v1/canvas/maps/${encodeURIComponent(map.id)}/device-areas`, {
+    headers: csrfHeaders,
+    data: { device_ids: [device.id], area_ids: [area.id] },
+  });
 
   if (!response.ok()) {
     throw new Error(`Failed to assign router-a to primary map Backbone area: ${response.status()}`);
   }
 }
 
-async function seedPrimaryMap(authenticatedAPI: AuthenticatedAPI, device: SeedDevice): Promise<void> {
+async function seedPrimaryMap(
+  authenticatedAPI: AuthenticatedAPI,
+  device: SeedDevice,
+): Promise<void> {
   const primaryMap = await getPrimaryMap(authenticatedAPI.api);
   await seedDeviceIntoPrimaryMap(authenticatedAPI, primaryMap, device);
   const primaryArea = await seedPrimaryMapArea(authenticatedAPI, primaryMap);

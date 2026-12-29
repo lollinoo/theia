@@ -56,7 +56,7 @@ function segmentsCross(
 }
 
 describe('computeTopologyImportLayout', () => {
-  it('is deterministic across input order and collapses parallel links', () => {
+  it('is deterministic across input order and collapses parallel links', async () => {
     const input = {
       deviceIds: ['core', 'edge-b', 'edge-a'],
       links: [
@@ -70,8 +70,8 @@ describe('computeTopologyImportLayout', () => {
       scope: 'reorganize' as const,
     };
 
-    const forward = computeTopologyImportLayout(input);
-    const reverse = computeTopologyImportLayout({
+    const forward = await computeTopologyImportLayout(input);
+    const reverse = await computeTopologyImportLayout({
       ...input,
       deviceIds: [...input.deviceIds].reverse(),
       links: [...input.links].reverse(),
@@ -85,8 +85,8 @@ describe('computeTopologyImportLayout', () => {
     ]);
   });
 
-  it('preserves existing nodes and places imported nodes without overlap', () => {
-    const result = computeTopologyImportLayout({
+  it('preserves existing nodes and places imported nodes without overlap', async () => {
+    const result = await computeTopologyImportLayout({
       deviceIds: ['core', 'edge-a', 'edge-b'],
       links: [
         { id: 'link-a', source: 'core', target: 'edge-a' },
@@ -116,7 +116,7 @@ describe('computeTopologyImportLayout', () => {
     }
   });
 
-  it('keeps automatic links out of unrelated cards in a connected topology', () => {
+  it('keeps automatic links out of unrelated cards in a connected topology', async () => {
     const deviceIds = ['a', 'b', 'c', 'd', 'e'];
     const links = [
       { id: 'link-ab', source: 'a', target: 'b' },
@@ -124,7 +124,7 @@ describe('computeTopologyImportLayout', () => {
       { id: 'link-ad', source: 'a', target: 'd' },
       { id: 'link-ae', source: 'a', target: 'e' },
     ];
-    const result = computeTopologyImportLayout({
+    const result = await computeTopologyImportLayout({
       deviceIds,
       links,
       positions: new Map(),
@@ -153,7 +153,7 @@ describe('computeTopologyImportLayout', () => {
     expect(crossingLinks).toEqual([]);
   });
 
-  it('keeps an imported node out of a fixed manual route in preserve mode', () => {
+  it('keeps an imported node out of a fixed manual route in preserve mode', async () => {
     const source = { x: 0 + CARD_WIDTH / 2, y: 256 + CARD_HEIGHT / 2 };
     const target = { x: 932 + CARD_WIDTH / 2, y: 256 + CARD_HEIGHT / 2 };
     const waypoints = [
@@ -162,7 +162,7 @@ describe('computeTopologyImportLayout', () => {
       { x: target.x, y: 582 },
     ];
     const links = [{ id: 'fixed-link', source: 'left', target: 'right', waypoints }];
-    const result = computeTopologyImportLayout({
+    const result = await computeTopologyImportLayout({
       deviceIds: ['left', 'right', 'imported'],
       links,
       positions: new Map([
@@ -185,14 +185,14 @@ describe('computeTopologyImportLayout', () => {
     ).toBe(false);
   });
 
-  it('removes an avoidable crossing while preserving fixed endpoints', () => {
+  it('removes an avoidable crossing while preserving fixed endpoints', async () => {
     const fixedPositions = new Map([
       ['a', { x: 0, y: 0, pinned: true }],
       ['b', { x: 466, y: 256, pinned: false }],
       ['c', { x: 0, y: 256, pinned: true }],
       ['d', { x: 466, y: 0, pinned: true }],
     ]);
-    const result = computeTopologyImportLayout({
+    const result = await computeTopologyImportLayout({
       deviceIds: ['a', 'b', 'c', 'd'],
       links: [
         { id: 'moving-link', source: 'a', target: 'b' },
@@ -216,7 +216,7 @@ describe('computeTopologyImportLayout', () => {
     expect(positions.get('d')).toEqual(fixedPositions.get('d'));
   });
 
-  it('avoids link crossings when a connected topology has a clear arrangement', () => {
+  it('avoids link crossings when a connected topology has a clear arrangement', async () => {
     const deviceIds = ['a', 'b', 'c', 'd', 'e'];
     const links = [
       { id: 'link-ac', source: 'a', target: 'c' },
@@ -225,7 +225,7 @@ describe('computeTopologyImportLayout', () => {
       { id: 'link-bd', source: 'b', target: 'd' },
       { id: 'link-be', source: 'b', target: 'e' },
     ];
-    const result = computeTopologyImportLayout({
+    const result = await computeTopologyImportLayout({
       deviceIds,
       links,
       positions: new Map(),
@@ -269,7 +269,7 @@ describe('computeTopologyImportLayout', () => {
     expect(crossingPairs).toEqual([]);
   });
 
-  it('keeps links to attention nodes out of normal cards', () => {
+  it('keeps links to attention nodes out of normal cards', async () => {
     const deviceIds = ['a', 'b', 'c', 'd', 'e'];
     const links = [
       { id: 'link-ab', source: 'a', target: 'b' },
@@ -277,7 +277,7 @@ describe('computeTopologyImportLayout', () => {
       { id: 'link-ad', source: 'a', target: 'd' },
       { id: 'link-ae', source: 'a', target: 'e' },
     ];
-    const result = computeTopologyImportLayout({
+    const result = await computeTopologyImportLayout({
       deviceIds,
       links,
       positions: new Map(),
@@ -304,8 +304,8 @@ describe('computeTopologyImportLayout', () => {
     );
   });
 
-  it('places failed or unresolved nodes in a deterministic attention band', () => {
-    const result = computeTopologyImportLayout({
+  it('places failed or unresolved nodes in a deterministic attention band', async () => {
+    const result = await computeTopologyImportLayout({
       deviceIds: ['core', 'edge-a', 'edge-b'],
       links: [{ id: 'link-a', source: 'core', target: 'edge-a' }],
       positions: new Map(),
@@ -323,7 +323,7 @@ describe('computeTopologyImportLayout', () => {
     expect(result.attentionBandY).toBe(attention!.y);
   });
 
-  it('keeps refinement bounded for a large linked import', () => {
+  it('keeps refinement bounded for a large linked import', async () => {
     const deviceIds = Array.from({ length: 48 }, (_, index) => `device-${index}`);
     const links = deviceIds.flatMap((source, index) =>
       [index + 1, index + 4]
@@ -334,7 +334,7 @@ describe('computeTopologyImportLayout', () => {
           target: deviceIds[targetIndex],
         })),
     );
-    const result = computeTopologyImportLayout({
+    const result = await computeTopologyImportLayout({
       deviceIds,
       links,
       positions: new Map(),
@@ -357,8 +357,8 @@ describe('computeTopologyImportLayout', () => {
     }
   });
 
-  it('resets waypoints only for links with an endpoint that actually moved', () => {
-    const result = computeTopologyImportLayout({
+  it('resets waypoints only for links with an endpoint that actually moved', async () => {
+    const result = await computeTopologyImportLayout({
       deviceIds: ['core', 'edge-a', 'outside'],
       links: [
         { id: 'moved-link', source: 'core', target: 'edge-a' },
@@ -375,5 +375,22 @@ describe('computeTopologyImportLayout', () => {
     });
 
     expect(result.resetLinkRouteIds).toEqual(['moved-link']);
+  });
+
+  it('returns an empty layout update without force simulation when all nodes remain pinned', async () => {
+    const result = await computeTopologyImportLayout({
+      deviceIds: ['core', 'edge-a'],
+      links: [{ id: 'link-1', source: 'core', target: 'edge-a' }],
+      positions: existingPositions,
+      importedDeviceIds: new Set<string>(),
+      attentionDeviceIds: new Set<string>(),
+      scope: 'preserve',
+    });
+
+    expect(result).toEqual({
+      positions: [],
+      resetLinkRouteIds: [],
+      attentionBandY: undefined,
+    });
   });
 });

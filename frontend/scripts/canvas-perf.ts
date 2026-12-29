@@ -4,7 +4,7 @@
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { runCanvasPerfBenchmark } from '../src/components/canvas/canvasPerfBenchmark';
+import { runCanvasPerfBenchmark } from './canvas-perf/canvasPerfBenchmark';
 
 interface CanvasPerfCliOptions {
   outputPath?: string;
@@ -48,7 +48,7 @@ function parseArgs(args: string[]): CanvasPerfCliOptions {
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
-  const result = runCanvasPerfBenchmark({
+  const result = await runCanvasPerfBenchmark({
     iterations: options.iterations,
     warmupIterations: options.warmupIterations,
   });

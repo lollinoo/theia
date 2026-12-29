@@ -2,47 +2,47 @@
  * Defines canvas perf benchmark behavior for the topology canvas.
  * Documents how canonical topology data is projected into the interactive view layer.
  */
-import type { AutoLayoutEdge, AutoLayoutNode } from '../../hooks/useAutoLayout';
-import { computeForceLayout } from '../../hooks/useAutoLayout';
-import type { Device } from '../../types/api';
-import type { PrometheusStatusPayload, SnapshotPayload } from '../../types/metrics';
-import type { DeviceNode } from '../DeviceCard';
-import { buildEditableLinkPath } from '../editableLinkGeometry';
-import { projectAreaTopology } from './areaProjection';
+import { projectAreaTopology } from '../../src/components/canvas/areaProjection';
 import {
   aggregateCanvasMetricSamples,
   type CanvasMetricAggregate,
   type CanvasMetricName,
   type CanvasMetricSample,
-} from './canvasInstrumentation';
+} from '../../src/components/canvas/canvasInstrumentation';
+import { projectCanvasRenderGraph } from '../../src/components/canvas/canvasRenderProjection';
+import { buildTopologyEdges } from '../../src/components/canvas/edgeBuilder';
+import {
+  buildIncrementalLayoutInputs,
+  computeIncrementalLayoutPositions,
+} from '../../src/components/canvas/incrementalLayout';
+import { findNewNodePlacement } from '../../src/components/canvas/newNodePlacement';
+import { buildTopologyNodes } from '../../src/components/canvas/nodeBuilder';
+import { buildRuntimeState } from '../../src/components/canvas/runtimeAdapters';
+import {
+  buildRuntimePatchPlan,
+  patchRuntimeDevices,
+  patchRuntimeEdges,
+  patchRuntimeNodes,
+} from '../../src/components/canvas/runtimePatches';
+import { composeCanvasTopology } from '../../src/components/canvas/topologyComposer';
+import {
+  type BuildCanvasTopologyCompositionCacheKeyInput,
+  buildCanvasTopologyCompositionCacheKey,
+  createCanvasTopologyCompositionCache,
+} from '../../src/components/canvas/topologyCompositionCache';
+import { buildTopologyIdentity } from '../../src/components/canvas/topologyIdentity';
+import type { DeviceNode } from '../../src/components/DeviceCard';
+import { buildEditableLinkPath } from '../../src/components/editableLinkGeometry';
+import type { AutoLayoutEdge, AutoLayoutNode } from '../../src/hooks/useAutoLayout';
+import { computeForceLayout } from '../../src/hooks/useAutoLayout';
+import type { Device } from '../../src/types/api';
+import type { PrometheusStatusPayload, SnapshotPayload } from '../../src/types/metrics';
 import {
   CANVAS_PERF_SCENARIOS,
   type CanvasPerfScenario,
   type CanvasPerfScenarioName,
   generateCanvasPerfScenario,
 } from './canvasPerfScenarios';
-import { projectCanvasRenderGraph } from './canvasRenderProjection';
-import { buildTopologyEdges } from './edgeBuilder';
-import {
-  buildIncrementalLayoutInputs,
-  computeIncrementalLayoutPositions,
-} from './incrementalLayout';
-import { findNewNodePlacement } from './newNodePlacement';
-import { buildTopologyNodes } from './nodeBuilder';
-import { buildRuntimeState } from './runtimeAdapters';
-import {
-  buildRuntimePatchPlan,
-  patchRuntimeDevices,
-  patchRuntimeEdges,
-  patchRuntimeNodes,
-} from './runtimePatches';
-import { composeCanvasTopology } from './topologyComposer';
-import {
-  type BuildCanvasTopologyCompositionCacheKeyInput,
-  buildCanvasTopologyCompositionCacheKey,
-  createCanvasTopologyCompositionCache,
-} from './topologyCompositionCache';
-import { buildTopologyIdentity } from './topologyIdentity';
 
 /** Defines canvas perf benchmark metrics constants and helper contracts for the topology canvas. */
 export const CANVAS_PERF_BENCHMARK_METRICS = [
@@ -151,6 +151,26 @@ function measureLocalMetric<T>(
   const startedAt = nowMs();
   try {
     return work();
+  } finally {
+    const durationMs = Number(Math.max(0, nowMs() - startedAt).toFixed(3));
+    samples.push({
+      name,
+      scenario,
+      durationMs,
+      timestamp: Date.now(),
+    });
+  }
+}
+
+async function measureLocalAsyncMetric<T>(
+  samples: CanvasMetricSample[],
+  scenario: CanvasPerfScenarioName,
+  name: (typeof CANVAS_PERF_BENCHMARK_METRICS)[number],
+  work: () => Promise<T>,
+): Promise<T> {
+  const startedAt = nowMs();
+  try {
+    return await work();
   } finally {
     const durationMs = Number(Math.max(0, nowMs() - startedAt).toFixed(3));
     samples.push({
@@ -391,11 +411,11 @@ function buildRuntimePatchSnapshot(scenario: CanvasPerfScenario): SnapshotPayloa
   };
 }
 
-function benchmarkOperations(
+async function benchmarkOperations(
   samples: CanvasMetricSample[],
   scenarioName: CanvasPerfScenarioName,
   scenario: CanvasPerfScenario,
-): void {
+): Promise<void> {
   const runtimeState = buildRuntimeState({
     devices: scenario.devices,
     links: scenario.links,
@@ -595,7 +615,7 @@ function benchmarkOperations(
     };
   });
 
-  measureLocalMetric(samples, scenarioName, 'incrementalLayout', () => {
+  await measureLocalAsyncMetric(samples, scenarioName, 'incrementalLayout', async () => {
     const { placementDeviceIds: incrementalPlacementDeviceIds, effectivePositions } =
       buildIncrementalBenchmarkState(scenario);
     const { layoutNodes, layoutEdges } = buildIncrementalLayoutInputs({
@@ -650,9 +670,9 @@ function metricsForScenario(
 }
 
 /** Runs canvas perf benchmark for the topology canvas. */
-export function runCanvasPerfBenchmark(
+export async function runCanvasPerfBenchmark(
   options: RunCanvasPerfBenchmarkOptions = {},
-): CanvasPerfBenchmarkResult {
+): Promise<CanvasPerfBenchmarkResult> {
   const scenarioNames =
     options.scenarioNames ?? (Object.keys(CANVAS_PERF_SCENARIOS) as CanvasPerfScenarioName[]);
   const warmupIterations = options.warmupIterations ?? 3;
@@ -669,11 +689,11 @@ export function runCanvasPerfBenchmark(
     benchmarkIterations = Math.max(benchmarkIterations, iterations);
 
     for (let index = 0; index < warmupIterations; index += 1) {
-      benchmarkOperations(warmupSamples, scenarioName, scenario);
+      await benchmarkOperations(warmupSamples, scenarioName, scenario);
     }
 
     for (let index = 0; index < iterations; index += 1) {
-      benchmarkOperations(measuredSamples, scenarioName, scenario);
+      await benchmarkOperations(measuredSamples, scenarioName, scenario);
     }
 
     scenarios[scenarioName] = {

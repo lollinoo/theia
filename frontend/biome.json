@@ -1,18 +1,15 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.14/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
   "files": {
     "includes": [
       "**",
       "!**/coverage",
       "!**/dist",
-      "!**/e2e/global.setup.ts",
-      "!**/e2e/realtime.spec.ts",
       "!**/node_modules",
       "!**/package-lock.json",
       "!**/playwright-report",
       "!**/src/index.css",
-      "!**/test-results",
-      "!**/vite.config.js"
+      "!**/test-results"
     ]
   },
   "formatter": {

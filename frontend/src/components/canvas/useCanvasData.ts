@@ -21,11 +21,7 @@ import { type LinkRouteCommit, type LinkRouteEditToken } from '../linkSemantics'
 import { applyAlertStatusPatch } from './alertStatusPatch';
 import { updateCanvasDiagnosticsState } from './canvasDiagnostics';
 import { topologyFitViewPadding, viewportSize } from './canvasHelpers';
-import {
-  type CanvasMeasurementTrigger,
-  measureCanvasAsyncWork,
-  measureCanvasWork,
-} from './canvasInstrumentation';
+import { type CanvasMeasurementTrigger, measureCanvasAsyncWork } from './canvasInstrumentation';
 import { recordCanvasLayoutCompleted, recordCanvasLayoutStarted } from './canvasLayoutDiagnostics';
 import { mergeEdgeSelectionState } from './canvasPresentationPatches';
 import { refreshCanvasSettings } from './canvasSettingsRefresh';
@@ -819,20 +815,23 @@ export function useCanvasData({
           });
           const computedPositions =
             layoutNodes.length > 0
-              ? measureCanvasWork('theia:canvas:layout', trigger, () => {
+              ? await measureCanvasAsyncWork('theia:canvas:layout', trigger, async () => {
                   const layoutStartedAt = nowMs();
                   recordCanvasLayoutStarted({
                     reason: trigger,
                     nodeCount: layoutNodes.length,
                     edgeCount: layoutEdges.length,
                   });
-                  const positions = computeIncrementalLayoutPositions({
+                  const positions = await computeIncrementalLayoutPositions({
                     layoutNodes,
                     layoutEdges,
                     placementDeviceIds,
                     width,
                     height,
                   });
+                  if (!isCurrentTopologyLoad()) {
+                    return positions;
+                  }
                   recordCanvasLayoutCompleted({
                     reason: trigger,
                     nodeCount: layoutNodes.length,
@@ -840,7 +839,10 @@ export function useCanvasData({
                   });
                   return positions;
                 })
-              : new Map();
+              : new Map<string, { x: number; y: number }>();
+          if (!isCurrentTopologyLoad()) {
+            return 'stale';
+          }
 
           const { nodes: composedNodes, edges: composedEdges } = composeTopologyWithCache(
             computedPositions,

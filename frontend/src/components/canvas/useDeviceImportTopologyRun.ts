@@ -530,7 +530,7 @@ export function useDeviceImportTopologyRun({
             )
             .map((item) => item.device_id),
         );
-        const layout = computeTopologyImportLayout({
+        const layout = await computeTopologyImportLayout({
           deviceIds: result.topology.devices.map((device) => device.id),
           links: result.topology.links.map((link) => ({
             id: link.id,
@@ -543,6 +543,14 @@ export function useDeviceImportTopologyRun({
           attentionDeviceIds,
           scope: current.layout_scope,
         });
+        if (
+          scopeRevisionRef.current !== scopeRevision ||
+          operationRevisionRef.current !== operationRevision ||
+          snapshotRef.current?.run.id !== current.id ||
+          snapshotRef.current.run.map_id !== mapId
+        ) {
+          return;
+        }
         await applyDeviceImportTopologyLayout(current.id, {
           input_token: inputToken,
           positions: layout.positions,

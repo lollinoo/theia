@@ -561,7 +561,7 @@ test('imports and persists a collision-free file-SD batch in an occupied saved m
       await expect(node).toHaveCount(1);
     }
 
-    releasePositionSave();
+    releasePositionSave?.();
     releasePositionSave = undefined;
     await expect(placementOverlay).toBeHidden();
     await expect(canvasRoot).toBeVisible();

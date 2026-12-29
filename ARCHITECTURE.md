@@ -52,7 +52,7 @@ flowchart LR
     end
 
     subgraph PublishedEdge["Host-published application edge"]
-        Frontend["Frontend<br/>Vite in development<br/>nginx in staging/production"]
+        Frontend["Frontend<br/>Vite in development<br/>Caddy in staging/production"]
     end
 
     subgraph PrivateServices["Compose/private service trust boundary"]
@@ -125,14 +125,14 @@ backend on `${BACKEND_PORT:-8080}` for direct API access.
 ### Staging
 
 Staging pulls pre-built application images and defines no service profiles. The frontend is the only
-published application HTTP entry point; nginx expands `BACKEND_PORT` into its configuration and
+published application HTTP entry point; Caddy reads `BACKEND_PORT` from the container environment in `frontend/Caddyfile` and
 proxies same-origin API and WebSocket traffic to the internal backend.
 
 | Service | Image or build target | Published host -> internal port | Health check | Dependency order | Persistent state or mount | Profile / optional status | Proxy and hot reload |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `backend` | `ghcr.io/lollinoo/theia-backend:${IMAGE_TAG:-master}` | None -> `${BACKEND_PORT:-8081}` | `curl -sf http://localhost:${BACKEND_PORT:-8081}/api/v1/auth/me` | Starts after `postgres` is healthy | `theia-staging-data:/data`, including default backup/state and bridge-binary paths | Default service | Internal nginx target; compiled binary, no source mount or hot reload |
+| `backend` | `ghcr.io/lollinoo/theia-backend:${IMAGE_TAG:-master}` | None -> `${BACKEND_PORT:-8081}` | `curl -sf http://localhost:${BACKEND_PORT:-8081}/api/v1/auth/me` | Starts after `postgres` is healthy | `theia-staging-data:/data`, including default backup/state and bridge-binary paths | Default service | Internal Caddy target; compiled binary, no source mount or hot reload |
 | `postgres` | `postgres:18-bookworm` | `${POSTGRES_BIND_ADDR:-127.0.0.1}:${POSTGRES_HOST_PORT:-5433} -> 5432` | `pg_isready` with configured database and user | None | `theia-staging-postgres18-data:/var/lib/postgresql` | Default service | No application proxy or hot reload |
-| `frontend` | `ghcr.io/lollinoo/theia-frontend:${IMAGE_TAG:-master}` | `${FRONTEND_PORT:-3001} -> 80` | None in Compose | Starts after `backend` is healthy | Compiled SPA in the image; no runtime state mount | Default service | nginx serves the SPA and proxies `/api/` plus `/api/v1/ws` to `backend:${BACKEND_PORT:-8081}`; no hot reload |
+| `frontend` | `ghcr.io/lollinoo/theia-frontend:${IMAGE_TAG:-master}` | `${FRONTEND_PORT:-3001} -> 80` | None in Compose | Starts after `backend` is healthy | Compiled SPA in the image; no runtime state mount | Default service | Caddy serves the SPA and proxies `/api/*` (including `/api/v1/ws`) to `backend:${BACKEND_PORT:-8081}`; no hot reload |
 
 The checked staging stack contains no Prometheus or SNMP Exporter service. Staging can still point
 the backend at separately operated Prometheus through the database-backed `prometheus_url`; any
@@ -146,11 +146,11 @@ backend and frontend images without changing the production runtime topology.
 
 | Service | Image or build target | Published host -> internal port | Health check | Dependency order | Persistent state or mount | Profile / optional status | Proxy and hot reload |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `backend` | Default: `ghcr.io/lollinoo/theia-backend:${IMAGE_TAG:-latest}`; local override: `Dockerfile` target `production` | None -> `${BACKEND_PORT:-8080}` | `curl -sf http://localhost:${BACKEND_PORT:-8080}/api/v1/auth/me` | Starts after `postgres` is healthy | `theia-data:/data`, including default backup/state and bridge-binary paths | Default service | Internal nginx target; compiled binary, no source mount or hot reload |
+| `backend` | Default: `ghcr.io/lollinoo/theia-backend:${IMAGE_TAG:-latest}`; local override: `Dockerfile` target `production` | None -> `${BACKEND_PORT:-8080}` | `curl -sf http://localhost:${BACKEND_PORT:-8080}/api/v1/auth/me` | Starts after `postgres` is healthy | `theia-data:/data`, including default backup/state and bridge-binary paths | Default service | Internal Caddy target; compiled binary, no source mount or hot reload |
 | `postgres` | `postgres:18-bookworm` | `${POSTGRES_BIND_ADDR:-127.0.0.1}:${POSTGRES_HOST_PORT:-5432} -> 5432` | `pg_isready` with configured database and user | None | `theia-prod-postgres18-data:/var/lib/postgresql` | Default service | No application proxy or hot reload |
-| `frontend` | Default: `ghcr.io/lollinoo/theia-frontend:${IMAGE_TAG:-latest}`; local override: `Dockerfile.frontend` target `production` | `${FRONTEND_PORT:-80} -> 80` | None in Compose | Starts after `backend` is healthy | Compiled SPA in the image; no runtime state mount | Default service | nginx serves the SPA and proxies `/api/` plus `/api/v1/ws` to `backend:${BACKEND_PORT:-8080}`; no hot reload |
-| `snmp-exporter` | `prom/snmp-exporter:latest` | **No host-published port** -> `9116` on the Compose network | `wget` against `http://localhost:9116/metrics` | None | Read-only bind mount for `docker/prometheus/snmp.yml` | Optional `metrics` profile only | Internal Prometheus target; not exposed through nginx and no hot reload |
-| `prometheus` | `prom/prometheus:latest` | `${PROMETHEUS_BIND_ADDR:-127.0.0.1}:${PROMETHEUS_PORT:-9090} -> 9090` | `wget` against `http://localhost:9090/-/healthy` | Starts after `snmp-exporter` is healthy | Read-only Prometheus/alert-rule mounts; `prometheus-data:/prometheus`; metrics-token secret | Optional `metrics` profile only | Scrapes the backend and SNMP Exporter; not exposed through nginx and no application hot reload |
+| `frontend` | Default: `ghcr.io/lollinoo/theia-frontend:${IMAGE_TAG:-latest}`; local override: `Dockerfile.frontend` target `production` | `${FRONTEND_PORT:-80} -> 80` | None in Compose | Starts after `backend` is healthy | Compiled SPA in the image; no runtime state mount | Default service | Caddy serves the SPA and proxies `/api/*` (including `/api/v1/ws`) to `backend:${BACKEND_PORT:-8080}`; no hot reload |
+| `snmp-exporter` | `prom/snmp-exporter:latest` | **No host-published port** -> `9116` on the Compose network | `wget` against `http://localhost:9116/metrics` | None | Read-only bind mount for `docker/prometheus/snmp.yml` | Optional `metrics` profile only | Internal Prometheus target; not exposed through Caddy and no hot reload |
+| `prometheus` | `prom/prometheus:latest` | `${PROMETHEUS_BIND_ADDR:-127.0.0.1}:${PROMETHEUS_PORT:-9090} -> 9090` | `wget` against `http://localhost:9090/-/healthy` | Starts after `snmp-exporter` is healthy | Read-only Prometheus/alert-rule mounts; `prometheus-data:/prometheus`; metrics-token secret | Optional `metrics` profile only | Scrapes the backend and SNMP Exporter; not exposed through Caddy and no application hot reload |
 
 The optional production monitoring services start only with `--profile metrics`; they are not part of
 the default production service set. Prometheus is loopback-bound by default, while SNMP Exporter is
@@ -170,7 +170,7 @@ flowchart LR
     end
 
     subgraph StageProdEdge["Staging / production published web edge"]
-        Nginx["nginx + compiled SPA<br/>staging host ${FRONTEND_PORT:-3001}<br/>production host ${FRONTEND_PORT:-80}"]
+        Caddy["Caddy + compiled SPA<br/>staging host ${FRONTEND_PORT:-3001}<br/>production host ${FRONTEND_PORT:-80}"]
     end
 
     subgraph StageProdPrivate["Staging / production private Compose network"]
@@ -183,8 +183,8 @@ flowchart LR
     Vite -->|"/api HTTP + /api/v1/ws<br/>to backend:8080"| DevBackend
     DevBackend -->|"PostgreSQL / TCP 5432"| DevPostgres
 
-    StageProdBrowser -->|"one origin: SPA, /api REST,<br/>/api/v1/ws WebSocket"| Nginx
-    Nginx -->|"internal HTTP / WebSocket proxy<br/>to backend:${BACKEND_PORT}"| StageProdBackend
+    StageProdBrowser -->|"one origin: SPA, /api REST,<br/>/api/v1/ws WebSocket"| Caddy
+    Caddy -->|"internal HTTP / WebSocket proxy<br/>to backend:${BACKEND_PORT}"| StageProdBackend
     StageProdBackend -->|"PostgreSQL / TCP 5432"| StageProdPostgres
 ```
 
@@ -996,7 +996,7 @@ Architecture](#deployment-architecture) for supported exposure.
 | SSH host identity | The managed `known_hosts` file and [`internal/ssh/known_hosts.go`](internal/ssh/known_hosts.go) are the SSH trust authority. | SSH clients validate host keys against the managed file; restore accepts it only as a validated optional artifact. Activation is an independent rename-based step and can fail after backup-directory activation, as described in [Instance Backup, Staged Restore, and Restart Reconciliation](#instance-backup-staged-restore-and-restart-reconciliation). | Do not replace strict host verification with implicit trust. Treat known-host changes and restore activation as security-sensitive filesystem operations. |
 | Instance archives and restore uploads | Archive limits, manifest/key metadata, entry allowlists, path containment, and staged files are owned by [`internal/service/restore_staging_validation.go`](internal/service/restore_staging_validation.go), [`restore_archive_entries.go`](internal/service/restore_archive_entries.go), and related restore code. | Compressed/uncompressed quotas, file counts, entry types, duplicate/path traversal checks, private staging permissions, manifest compatibility, SQL validation, and configured key IDs are validated before restart activation. Invalid archives are rejected and never promoted. | Archive validation is defense in depth, not a claim of whole-archive encryption or authentication. Keep service quotas, upload limits, manifest compatibility, and restore tests synchronized. |
 | HTTP body ceilings | Middleware profiles in [`internal/api/router_middleware.go`](internal/api/router_middleware.go) apply 16 KiB to public JSON, 1 MiB to ordinary protected JSON, no body wrapper to binary downloads, and a restore quota plus multipart overhead to restore uploads. | `http.MaxBytesReader` causes shared JSON decoding to return 413 on overflow. Two direct-decoder handlers have the documented trailing-data/status differences; reverse-proxy limits are an additional deployment ceiling. | Review [Common Request Contracts](API.md#common-request-contracts) before changing a handler or proxy limit; do not assume every route uses the shared decoder. |
-| Metrics and diagnostics | `/metrics` and `/debug/pprof[/...]` are process endpoints in [`cmd/theia/runtime_bootstrap.go`](cmd/theia/runtime_bootstrap.go), separate from API sessions. | When configured, both require a constant-time-checked bearer token; an empty token leaves direct backend access unauthenticated. The optional production Prometheus service scrapes `/metrics` with the mounted token secret. Staging configures token-protected process endpoints but has no bundled Prometheus service, and production nginx does not proxy these paths. | Configure a strong token and constrain direct backend reachability. Adding a proxy route materially changes the exposure model and must be documented in [API.md](API.md) and deployment configuration. |
+| Metrics and diagnostics | `/metrics` and `/debug/pprof[/...]` are process endpoints in [`cmd/theia/runtime_bootstrap.go`](cmd/theia/runtime_bootstrap.go), separate from API sessions. | When configured, both require a constant-time-checked bearer token; an empty token leaves direct backend access unauthenticated. The optional production Prometheus service scrapes `/metrics` with the mounted token secret. Staging configures token-protected process endpoints but has no bundled Prometheus service, and production Caddy does not proxy these paths. | Configure a strong token and constrain direct backend reachability. Adding a proxy route materially changes the exposure model and must be documented in [API.md](API.md) and deployment configuration. |
 
 ## Observability Architecture
 
@@ -1045,7 +1045,7 @@ are explicitly bounded to four modes, eight reasons, and three outcomes, produci
 publishes the backend listener directly. Production Compose keeps the backend internal and its
 optional Prometheus service scrapes `backend:<port>/metrics` with the mounted metrics-token secret;
 the Prometheus UI is loopback-bound by default. Staging does not define a bundled Prometheus
-service. The staging and production frontend nginx configuration proxies `/api/` and the WebSocket
+service. The staging and production frontend Caddy configuration proxies `/api/*` and the WebSocket
 route but not `/metrics`, so publishing the backend or adding a new proxy location changes the
 supported exposure boundary. Details and token failure behavior are in
 [Operational Endpoints](API.md#operational-endpoints).
@@ -1106,15 +1106,15 @@ to multiple authorities creates ambiguous precedence and should be avoided.
 | PostgreSQL `settings` rows | Prometheus/Grafana integration, polling cadence and admission limits, SNMP timeouts/retries, topology defaults, timezone, probe ports, bridge port, and instance/device backup interval and retention. | Domain keys/defaults live in [`domain/settings.go`](internal/domain/settings.go); [`postgres.SettingsRepo`](internal/repository/postgres/settings_repo.go) persists them; authenticated settings handlers validate an allowlist and write the repository. | Mutable without changing bootstrap configuration. Effect is consumer-specific rather than a global atomic reload: Prometheus is checked every five seconds, backup settings on hourly scheduler cycles, and polling/SNMP values on scheduler refresh, dispatch, or task reads. |
 | Process-local settings snapshot | The current key/value snapshot used by services, schedulers, and workers. | [`settingscache.Cache`](internal/settingscache/cache.go) wraps the PostgreSQL repository with a five-second, lazy, whole-snapshot TTL. API `Set`/`Update` writes through and updates an already-loaded local entry. | In-process API writes are immediately visible through the cache; an out-of-process database write becomes visible on the first read after TTL expiry. There is no background refresh goroutine. |
 | Construction/start-time projections of database settings | Pipeline worker goroutine count and WebSocket coalescing window are derived when the pipeline is constructed or started. | [`worker.NewPipelineOrchestrator`](internal/worker/pipeline.go) captures the coalescing window, and `Start` calls the settings-derived worker-count function before launching a fixed set of goroutines. | Updating the PostgreSQL row remains durable, but these already-constructed aspects change only after process restart. Other consumers that reread the same settings may adapt earlier. |
-| Deployment and reverse-proxy configuration | Compose profiles, ports, networks, mounts, health checks, secrets, resource limits, nginx routing/body limits, and Prometheus scrape/rule files. | [`docker-compose.yml`](docker-compose.yml) and its staging/production overlays define the effective service model; [`frontend/nginx.conf.template`](frontend/nginx.conf.template) and [`docker/prometheus`](docker/prometheus) own proxy and scrape/evaluation behavior. | Compose/env/secret changes require service recreation or restart; nginx template substitution occurs at container startup. Prometheus configuration follows the deployment reload/restart mechanism, not the application settings cache. Resolve the effective Compose model before maintenance. |
+| Deployment and reverse-proxy configuration | Compose profiles, ports, networks, mounts, health checks, secrets, resource limits, Caddy routing/body limits, and Prometheus scrape/rule files. | [`docker-compose.yml`](docker-compose.yml) and its staging/production overlays define the effective service model; [`frontend/Caddyfile`](frontend/Caddyfile) and [`docker/prometheus`](docker/prometheus) own proxy and scrape/evaluation behavior. | Compose/env/secret changes require service recreation or restart; Caddy expands environment placeholders at container startup. Prometheus configuration follows the deployment reload/restart mechanism, not the application settings cache. Resolve the effective Compose model before maintenance. |
 | External Prometheus/Grafana integration records | PostgreSQL settings and Grafana dashboard-profile rows store enabled state, URLs, credentials/protected tokens, datasource/dashboard identifiers, and presentation metadata consumed by backend health/dashboard APIs. | Settings/profile handlers and repositories validate and persist application-managed integration data; collectors and workers read it at their own refresh boundaries. Grafana itself is external: this repository has no Grafana Compose service or local provisioning tree. | Database writes can change application integration behavior without rebuilding the frontend, subject to consumer refresh/cache boundaries. External Prometheus/Grafana server configuration remains independently operated. |
-| Frontend development/build and container runtime | `VITE_API_URL` selects the Vite development proxy target; frontend code uses same-origin `/api` and `/api/v1/ws`. `BACKEND_PORT` is substituted into the production nginx template when the frontend container starts. | [`frontend/vite.config.ts`](frontend/vite.config.ts), frontend transport/WebSocket helpers, [`frontend/nginx.conf.template`](frontend/nginx.conf.template), and the frontend image entrypoint own these values. | Changing Vite source/build options requires a frontend rebuild; changing development proxy environment requires restarting Vite. Changing container proxy variables/template requires recreating or restarting the frontend container. There is no browser-side runtime configuration watcher. |
+| Frontend development/build and container runtime | `VITE_API_URL` selects the Vite development proxy target; frontend code uses same-origin `/api` and `/api/v1/ws`. `BACKEND_PORT` is read by Caddy from `frontend/Caddyfile` when the frontend container starts. | [`frontend/vite.config.ts`](frontend/vite.config.ts), frontend transport/WebSocket helpers, [`frontend/Caddyfile`](frontend/Caddyfile), and the frontend image entrypoint own these values. | Changing Vite source/build options requires a frontend rebuild; changing development proxy environment requires restarting Vite. Changing container proxy variables/Caddyfile requires recreating or restarting the frontend container. There is no browser-side runtime configuration watcher. |
 
 Bootstrap secret values are not copied into the runtime settings table. Session-token HMAC material,
 the metrics bearer token, database credentials, and encryption-key secrets remain deployment-owned;
 the database stores only the application records or protected/hash-derived values defined by their
 repositories. Conversely, editing `config.yaml` does not mutate runtime settings rows, and changing
-a PostgreSQL setting does not rewrite Compose, nginx, Prometheus, or frontend build configuration.
+a PostgreSQL setting does not rewrite Compose, Caddy, Prometheus, or frontend build configuration.
 
 ## Failure Modes and Recovery
 
@@ -1230,7 +1230,7 @@ focused verification seam and the documentation section that owns externally vis
 
 | Concern | Primary implementation authority | Focused verification and adjacent contract |
 | --- | --- | --- |
-| Deployment, ingress, and process images | [`docker-compose.yml`](docker-compose.yml), [`docker-compose.staging.yml`](docker-compose.staging.yml), [`docker-compose.prod.yml`](docker-compose.prod.yml), [`docker-compose.prod-build.yml`](docker-compose.prod-build.yml), [`Dockerfile`](Dockerfile), [`Dockerfile.frontend`](Dockerfile.frontend), and frontend [`nginx`](frontend/nginx.conf.template)/[`Vite`](frontend/vite.config.ts) proxy configuration | Resolve the selected Compose model and compare published ports, health checks, profiles, dependency conditions, mounts, and same-origin proxy routes with [Deployment Architecture](#deployment-architecture); operator-facing consequences also affect [SETUP.md](SETUP.md). |
+| Deployment, ingress, and process images | [`docker-compose.yml`](docker-compose.yml), [`docker-compose.staging.yml`](docker-compose.staging.yml), [`docker-compose.prod.yml`](docker-compose.prod.yml), [`docker-compose.prod-build.yml`](docker-compose.prod-build.yml), [`Dockerfile`](Dockerfile), [`Dockerfile.frontend`](Dockerfile.frontend), and frontend [`Caddy`](frontend/Caddyfile)/[`Vite`](frontend/vite.config.ts) proxy configuration | Resolve the selected Compose model and compare published ports, health checks, profiles, dependency conditions, mounts, and same-origin proxy routes with [Deployment Architecture](#deployment-architecture); operator-facing consequences also affect [SETUP.md](SETUP.md). |
 | Composition root, startup, and shutdown | [`cmd/theia/main.go`](cmd/theia/main.go), [`runtime_bootstrap.go`](cmd/theia/runtime_bootstrap.go), [`runtime_paths.go`](cmd/theia/runtime_paths.go), and [`vendor_registry_bootstrap.go`](cmd/theia/vendor_registry_bootstrap.go) | [`runtime_bootstrap_test.go`](cmd/theia/runtime_bootstrap_test.go), [`main_test.go`](cmd/theia/main_test.go), and [`runtime_paths_test.go`](cmd/theia/runtime_paths_test.go) cover construction, lifecycle, and path seams. Update [Bootstrap and Shutdown](#bootstrap-and-shutdown) when lifecycle order or ownership changes. |
 | HTTP routes and runtime wiring | [`internal/api/routes.go`](internal/api/routes.go), [`router.go`](internal/api/router.go), [`router_dependencies.go`](internal/api/router_dependencies.go), [`router_handlers.go`](internal/api/router_handlers.go), [`router_middleware.go`](internal/api/router_middleware.go), and the composition-root wiring in [`runtime_bootstrap.go`](cmd/theia/runtime_bootstrap.go) | [`routes_metadata_test.go`](internal/api/routes_metadata_test.go), router/middleware tests under [`internal/api`](internal/api), and [API.md](API.md) own route metadata, authorization dispatch, and public wire impact. |
 | Domain contracts and service workflows | [`internal/domain`](internal/domain), [`internal/service`](internal/service), and [`internal/service/canvasmap`](internal/service/canvasmap) | Package tests beside each workflow verify invariants; externally visible outcomes require the affected [Domain Contracts](API.md#domain-contracts) and [Core Data Flows](#core-data-flows) to change with the implementation. |
@@ -1254,7 +1254,7 @@ focused verification seam and the documentation section that owns externally vis
 
 Check every applicable item before merging:
 
-- [ ] **Compose services and ingress:** update the owning Compose overlay, Dockerfile, nginx/Vite
+- [ ] **Compose services and ingress:** update the owning Compose overlay, Dockerfile, Caddy/Vite
   proxy, health check, profile, dependency, mount, secret, resource limit, or port as one effective
   deployment model; validate the resolved Compose configuration and update [Deployment
   Architecture](#deployment-architecture) plus [SETUP.md](SETUP.md) when operator behavior changes.
@@ -1333,8 +1333,7 @@ product and operator guidance and must be reconciled when executable behavior ch
   [`docker-compose.staging.yml`](docker-compose.staging.yml),
   [`docker-compose.prod.yml`](docker-compose.prod.yml),
   [`docker-compose.prod-build.yml`](docker-compose.prod-build.yml), [`Dockerfile`](Dockerfile),
-  [`Dockerfile.frontend`](Dockerfile.frontend), [`frontend/nginx.conf`](frontend/nginx.conf),
-  [`frontend/nginx.conf.template`](frontend/nginx.conf.template), and
+  [`Dockerfile.frontend`](Dockerfile.frontend), [`frontend/Caddyfile`](frontend/Caddyfile), and
   [`frontend/vite.config.ts`](frontend/vite.config.ts).
 - **Composition root and configuration:** [`cmd/theia/main.go`](cmd/theia/main.go),
   [`cmd/theia/runtime_bootstrap.go`](cmd/theia/runtime_bootstrap.go),

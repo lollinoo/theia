@@ -87,6 +87,24 @@ import { type LinkRouteCommit, resolveLinkBadgeScale } from './linkSemantics';
 import { SidePanel } from './SidePanel';
 import { Toolbar } from './Toolbar';
 import ZoomControls from './ZoomControls';
+import './canvas/reactflow.css';
+
+const CanvasDiagnosticsPanel = lazy(() =>
+  import('./canvas/CanvasDiagnosticsPanel').then((module) => ({
+    default: module.CanvasDiagnosticsPanel,
+  })),
+);
+const DeviceImportTopologyOverlay = lazy(() =>
+  import('./canvas/DeviceImportTopologyOverlay').then((module) => ({
+    default: module.DeviceImportTopologyOverlay,
+  })),
+);
+const SearchOverlay = lazy(() => import('./SearchOverlay'));
+const ShortcutHelp = lazy(() =>
+  import('./ShortcutHelp').then((module) => ({
+    default: module.ShortcutHelp,
+  })),
+);
 
 const CanvasDiagnosticsPanel = lazy(() =>
   import('./canvas/CanvasDiagnosticsPanel').then((module) => ({

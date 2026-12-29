@@ -399,13 +399,13 @@ make wisp-lab-down
 
 ## Production Environment
 
-The production stack uses compiled images — no hot-reload, no source mounts, no SNMP simulators. The frontend is built into a static bundle served by nginx, which also proxies `/api` to the backend.
+The production stack uses compiled images — no hot-reload, no source mounts, no SNMP simulators. The frontend is built into a static bundle served by Caddy, which also proxies `/api` to the backend.
 
 ### Stack
 
 | Service | URL | Description |
 |---------|-----|-------------|
-| Frontend | http://localhost:80 | nginx serving React SPA + API proxy |
+| Frontend | http://localhost:80 | Caddy serving React SPA + API proxy |
 | Backend | internal-only | Compiled Go binary behind the frontend proxy |
 | PostgreSQL | `127.0.0.1:5432` | Standard bundled production database |
 | Prometheus | http://localhost:9090 | Metrics (optional, `--profile metrics`) |

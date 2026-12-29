@@ -78,7 +78,7 @@ services:
       start_period: 10s
 
   # ---------------------------------------------------------------------------
-  # Frontend — Pre-built nginx + React SPA from GHCR
+  # Frontend — Pre-built Caddy + React SPA from GHCR
   # ---------------------------------------------------------------------------
   frontend:
     image: ghcr.io/lollinoo/theia-frontend:${IMAGE_TAG:-master}

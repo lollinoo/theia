@@ -1,7 +1,7 @@
 /**
  * Exercises realtime browser workflow behavior so refactors preserve the documented contract.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 
 type CanvasMapSummary = {
   id: string;
@@ -336,10 +336,18 @@ test('recovers from websocket reconnects', async ({ page }) => {
   const reconnectBanner = page.getByTestId('reconnect-banner');
 
   await page.evaluate(() => {
-    (window as Window & { __playwrightBackendReconnected?: boolean }).__playwrightBackendReconnected = false;
-    window.addEventListener('backend-reconnected', () => {
-      (window as Window & { __playwrightBackendReconnected?: boolean }).__playwrightBackendReconnected = true;
-    }, { once: true });
+    (
+      window as Window & { __playwrightBackendReconnected?: boolean }
+    ).__playwrightBackendReconnected = false;
+    window.addEventListener(
+      'backend-reconnected',
+      () => {
+        (
+          window as Window & { __playwrightBackendReconnected?: boolean }
+        ).__playwrightBackendReconnected = true;
+      },
+      { once: true },
+    );
   });
 
   const socketBaseline = sockets.length;
@@ -359,8 +367,7 @@ test('recovers from websocket reconnects', async ({ page }) => {
   await expect.poll(() => initialSocket.closed, { timeout: 15_000 }).toBe(true);
   await expect
     .poll(
-      () =>
-        sockets.filter((capture, index) => index >= socketBaseline && !capture.closed).length,
+      () => sockets.filter((capture, index) => index >= socketBaseline && !capture.closed).length,
       { timeout: 15_000 },
     )
     .toBe(1);
@@ -539,8 +546,7 @@ test('reuses saved-map runtime identity across browser reload bootstrap', async 
   await expect.poll(() => bootstraps.length).toBeGreaterThanOrEqual(2);
   await expect
     .poll(
-      () =>
-        sockets.filter((capture, index) => index >= socketBaseline && !capture.closed).length,
+      () => sockets.filter((capture, index) => index >= socketBaseline && !capture.closed).length,
     )
     .toBe(1);
   const secondBootstrap = bootstraps[1].payload;

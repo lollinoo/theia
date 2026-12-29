@@ -1,4 +1,3 @@
-import { computeForceLayout } from '../../hooks/useAutoLayout';
 import {
   scoreTopologyLayoutCandidate,
   type TopologyLayoutCandidateGeometryScore,
@@ -289,9 +288,9 @@ function refineLinkAwarePositions(
  * preserve mode, while reorganize mode lays out the complete map. Parallel links are
  * collapsed only for layout calculation; every affected persisted route is still reset.
  */
-export function computeTopologyImportLayout(
+export async function computeTopologyImportLayout(
   input: TopologyImportLayoutInput,
-): TopologyImportLayoutResult {
+): Promise<TopologyImportLayoutResult> {
   const deviceIds = uniqueSorted(input.deviceIds);
   const deviceIDSet = new Set(deviceIds);
   const movingDeviceIds = deviceIds.filter(
@@ -313,20 +312,31 @@ export function computeTopologyImportLayout(
   }));
   const columns = Math.max(2, Math.ceil(Math.sqrt(Math.max(1, deviceIds.length))));
   const rows = Math.max(2, Math.ceil(deviceIds.length / columns));
-  const proposed = computeForceLayout(
-    deviceIds.map((deviceId) => {
-      const position = input.positions.get(deviceId);
-      return {
-        id: deviceId,
-        x: position?.x,
-        y: position?.y,
-        pinned: !movingSet.has(deviceId),
-      };
-    }),
-    layoutLinks,
-    columns * NODE_COLUMN_GAP + NODE_COLUMN_GAP,
-    rows * NODE_ROW_GAP + NODE_ROW_GAP,
+  const layoutNodes = deviceIds.map((deviceId) => {
+    const position = input.positions.get(deviceId);
+    return {
+      id: deviceId,
+      x: position?.x,
+      y: position?.y,
+      pinned: !movingSet.has(deviceId),
+    };
+  });
+  // Only dynamically load d3-force when at least one node requires force simulation.
+  const needsForceSimulation = layoutNodes.some(
+    (node) => !node.pinned || !Number.isFinite(node.x) || !Number.isFinite(node.y),
   );
+  let proposed: Map<string, { x: number; y: number }>;
+  if (needsForceSimulation) {
+    const { computeForceLayout } = await import('../../hooks/useAutoLayout');
+    proposed = computeForceLayout(
+      layoutNodes,
+      layoutLinks,
+      columns * NODE_COLUMN_GAP + NODE_COLUMN_GAP,
+      rows * NODE_ROW_GAP + NODE_ROW_GAP,
+    );
+  } else {
+    proposed = new Map(layoutNodes.map((node) => [node.id, { x: node.x!, y: node.y! }]));
+  }
 
   const occupied: OccupiedPosition[] = [];
   for (const deviceId of deviceIds) {

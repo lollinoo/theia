@@ -13,6 +13,9 @@ docs/
 !/docs/adr/
 /docs/adr/*
 !/docs/adr/*.md
+!/docs/assets/
+/docs/assets/*
+!/docs/assets/theia-presentation.png
 frontend/dist/
 frontend/dist/index.html
 frontend/playwright-report/

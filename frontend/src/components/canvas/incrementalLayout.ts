@@ -2,11 +2,7 @@
  * Defines incremental layout behavior for the topology canvas.
  * Documents how canonical topology data is projected into the interactive view layer.
  */
-import {
-  type AutoLayoutEdge,
-  type AutoLayoutNode,
-  computeForceLayout,
-} from '../../hooks/useAutoLayout';
+import type { AutoLayoutEdge, AutoLayoutNode } from '../../hooks/useAutoLayout';
 import type { Device, Link } from '../../types/api';
 
 interface PositionLike {
@@ -173,19 +169,40 @@ export function buildIncrementalLayoutInputs({
 }
 
 /** Computes incremental layout positions for the topology canvas. */
-export function computeIncrementalLayoutPositions({
+export async function computeIncrementalLayoutPositions({
   layoutNodes,
   layoutEdges,
   placementDeviceIds,
   width,
   height,
-  layoutEngine = computeForceLayout,
-}: ComputeIncrementalLayoutPositionsParams): Map<string, { x: number; y: number }> {
-  if (layoutNodes.length === 0) {
+  layoutEngine,
+}: ComputeIncrementalLayoutPositionsParams): Promise<Map<string, { x: number; y: number }>> {
+  if (layoutNodes.length === 0 || placementDeviceIds.size === 0) {
     return new Map();
   }
 
-  const layoutPositions = layoutEngine(layoutNodes, layoutEdges, width, height);
+  // Avoid loading d3-force when every node in the subgraph already has pinned coordinates.
+  const hasUnpositionedNodes = layoutNodes.some(
+    (node) => !node.pinned || !Number.isFinite(node.x) || !Number.isFinite(node.y),
+  );
+  if (!hasUnpositionedNodes) {
+    const existingPositions = new Map<string, { x: number; y: number }>();
+    for (const node of layoutNodes) {
+      if (
+        placementDeviceIds.has(node.id) &&
+        node.x !== undefined &&
+        node.y !== undefined &&
+        Number.isFinite(node.x) &&
+        Number.isFinite(node.y)
+      ) {
+        existingPositions.set(node.id, { x: node.x, y: node.y });
+      }
+    }
+    return existingPositions;
+  }
+
+  const runLayout = layoutEngine ?? (await import('../../hooks/useAutoLayout')).computeForceLayout;
+  const layoutPositions = runLayout(layoutNodes, layoutEdges, width, height);
   const computedPositions = new Map<string, { x: number; y: number }>();
 
   for (const deviceId of placementDeviceIds) {

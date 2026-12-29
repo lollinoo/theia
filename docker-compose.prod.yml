@@ -4,7 +4,7 @@
 # Images pulled from ghcr.io/lollinoo/theia-{backend,frontend}
 #
 # Profiles:
-#   (default) -- Backend + PostgreSQL + nginx frontend
+#   (default) -- Backend + PostgreSQL + Caddy frontend
 #   metrics   -- Also starts Prometheus + SNMP exporter
 #
 # Usage:
