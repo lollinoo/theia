@@ -2,7 +2,7 @@
  * Defines map summary card behavior for the topology hub.
  * Keeps saved-map and area workflows separate from the live canvas surface.
  */
-import type { MouseEvent } from 'react';
+import { type MouseEvent, memo } from 'react';
 import type { CanvasMap } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
 
@@ -19,7 +19,7 @@ export interface MapSummaryCardProps {
 }
 
 /** Renders the MapSummaryCard component within the topology hub. */
-export function MapSummaryCard({
+export const MapSummaryCard = memo(function MapSummaryCard({
   map,
   selected,
   onSelect,
@@ -48,6 +48,8 @@ export function MapSummaryCard({
       <button
         type="button"
         aria-label={`Select map ${map.name}`}
+        aria-pressed={selected}
+        aria-current={selected ? 'true' : undefined}
         onClick={selectMap}
         className="absolute inset-0 z-10 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
       />
@@ -136,6 +138,4 @@ export function MapSummaryCard({
       </dl>
     </li>
   );
-}
-
-export default MapSummaryCard;
+});

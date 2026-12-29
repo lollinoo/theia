@@ -22,7 +22,6 @@ export interface TopologyHubProps {
   mapsError: string | null;
   selectedMapId: string | null;
   selectedMapName: string;
-  savedMapsEnabled: boolean;
   onOpenArea: (areaId: string) => void;
   onSelectMap: (map: CanvasMap) => void;
   onOpenMap: (map: CanvasMap) => void;
@@ -73,7 +72,6 @@ export function TopologyHub({
   mapsError,
   selectedMapId,
   selectedMapName,
-  savedMapsEnabled,
   onOpenArea,
   onSelectMap,
   onOpenMap,
@@ -98,6 +96,15 @@ export function TopologyHub({
     maps[0] ??
     null;
   const selectedMapDisplayName = selectedMap?.name ?? selectedMapName;
+  const selectedMapContextId = selectedMap?.id ?? null;
+  const selectedMapContextName = selectedMap?.name ?? null;
+  const mapContext = useMemo(
+    () =>
+      selectedMapContextId !== null && selectedMapContextName !== null
+        ? { mapId: selectedMapContextId, mapName: selectedMapContextName }
+        : undefined,
+    [selectedMapContextId, selectedMapContextName],
+  );
   const areaMetrics = useMemo(
     () =>
       Object.fromEntries(
@@ -127,28 +134,20 @@ export function TopologyHub({
         </div>
       </header>
 
-      <div
-        className={
-          savedMapsEnabled
-            ? 'grid grid-cols-1 gap-6 lg:grid-cols-[minmax(18rem,24rem)_1fr]'
-            : 'grid grid-cols-1'
-        }
-      >
-        {savedMapsEnabled && (
-          <SavedMapsSection
-            maps={model.maps}
-            selectedMapId={selectedMap?.id ?? selectedMapId}
-            loading={mapsLoading}
-            error={mapsError}
-            onCreateEmptyMap={onCreateEmptyMap}
-            onSelectMap={onSelectMap}
-            onOpenMap={onOpenMap}
-            onRenameMap={onRenameMap}
-            onDuplicateMap={onDuplicateMap}
-            onDeleteMap={onDeleteMap}
-            onSetPrimaryMap={onSetPrimaryMap}
-          />
-        )}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(18rem,24rem)_1fr]">
+        <SavedMapsSection
+          maps={model.maps}
+          selectedMapId={selectedMap?.id ?? selectedMapId}
+          loading={mapsLoading}
+          error={mapsError}
+          onCreateEmptyMap={onCreateEmptyMap}
+          onSelectMap={onSelectMap}
+          onOpenMap={onOpenMap}
+          onRenameMap={onRenameMap}
+          onDuplicateMap={onDuplicateMap}
+          onDeleteMap={onDeleteMap}
+          onSetPrimaryMap={onSetPrimaryMap}
+        />
 
         <section className="flex min-w-0 flex-col gap-6" aria-labelledby="selected-map-heading">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -187,11 +186,11 @@ export function TopologyHub({
           </section>
 
           <section className="flex flex-col gap-3" aria-labelledby="areas-heading">
-            {savedMapsEnabled && selectedMap ? (
+            {mapContext ? (
               <AreaManager
                 title="Map-local areas"
                 titleId="areas-heading"
-                mapContext={{ mapId: selectedMap.id, mapName: selectedMap.name }}
+                mapContext={mapContext}
                 areas={areas}
                 devices={devices}
                 areaMetrics={areaMetrics}
@@ -214,7 +213,6 @@ export function TopologyHub({
                     <AreaSummaryCard
                       key={areaModel.area.id}
                       areaModel={areaModel}
-                      savedMapsEnabled={savedMapsEnabled}
                       onOpenArea={onOpenArea}
                       onCreateMapFromArea={onCreateMapFromArea}
                     />
@@ -245,5 +243,3 @@ export function TopologyHub({
     </div>
   );
 }
-
-export default TopologyHub;

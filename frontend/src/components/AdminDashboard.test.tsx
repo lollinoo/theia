@@ -631,8 +631,7 @@ describe('AdminDashboard', () => {
     expect(within(row).queryByLabelText('Role to assign to alice')).not.toBeInTheDocument();
   });
 
-  it('searches users and confirms privilege-changing actions', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  it('searches users and confirms privilege-changing actions via accessible dialog (F-29)', async () => {
     render(<AdminDashboard />);
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Users' }));
@@ -644,42 +643,67 @@ describe('AdminDashboard', () => {
     const row = screen.getByRole('row', { name: /alice/i });
     fireEvent.click(within(row).getByRole('button', { name: 'Disable user alice' }));
 
+    const disableDialog = screen.getByRole('dialog', { name: 'Confirm status change' });
+    expect(within(disableDialog).getByText('Change alice status to disabled?')).toBeInTheDocument();
+    expect(setAdminUserStatus).not.toHaveBeenCalled();
+
+    // Cancelling leaves API untouched
+    fireEvent.click(within(disableDialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(setAdminUserStatus).not.toHaveBeenCalled();
+
+    // Confirming calls API
+    fireEvent.click(within(row).getByRole('button', { name: 'Disable user alice' }));
+    fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Confirm status change' })).getByRole('button', {
+        name: 'Change status',
+      }),
+    );
+
     await waitFor(() => {
       expect(setAdminUserStatus).toHaveBeenCalledWith('user-1', 'disabled');
     });
-    expect(confirmSpy).toHaveBeenCalled();
 
     fireEvent.click(within(row).getByRole('button', { name: 'Reset password for alice' }));
+    fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Reset password' })).getByRole('button', {
+        name: 'Create reset token',
+      }),
+    );
     expect(await screen.findByText('reset-token-1')).toBeInTheDocument();
     expect(screen.getByText(/Use this token from the sign-in reset form/i)).toBeInTheDocument();
   });
 
   it('clears one-time reset tokens when leaving users, refreshing, dismissing, or hiding admin', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const { rerender } = render(<AdminDashboard visible />);
 
+    const triggerReset = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reset password for alice' }));
+      fireEvent.click(
+        within(screen.getByRole('dialog', { name: 'Reset password' })).getByRole('button', {
+          name: 'Create reset token',
+        }),
+      );
+      expect(await screen.findByText('reset-token-1')).toBeInTheDocument();
+    };
+
     fireEvent.click(await screen.findByRole('tab', { name: 'Users' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Reset password for alice' }));
-    expect(await screen.findByText('reset-token-1')).toBeInTheDocument();
-    expect(confirmSpy).toHaveBeenCalled();
+    await triggerReset();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Roles' }));
     expect(screen.queryByText('reset-token-1')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Users' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Reset password for alice' }));
-    expect(await screen.findByText('reset-token-1')).toBeInTheDocument();
+    await triggerReset();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss reset token' }));
     expect(screen.queryByText('reset-token-1')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reset password for alice' }));
-    expect(await screen.findByText('reset-token-1')).toBeInTheDocument();
+    await triggerReset();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     expect(screen.queryByText('reset-token-1')).not.toBeInTheDocument();
     await screen.findByRole('button', { name: 'Reset password for alice' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reset password for alice' }));
-    expect(await screen.findByText('reset-token-1')).toBeInTheDocument();
+    await triggerReset();
     rerender(<AdminDashboard visible={false} />);
     expect(screen.queryByText('reset-token-1')).not.toBeInTheDocument();
   });
@@ -688,15 +712,17 @@ describe('AdminDashboard', () => {
     const disabledUser = { ...adminUser, status: 'disabled' };
     vi.mocked(fetchAdminUsers).mockResolvedValue([disabledUser]);
     vi.mocked(setAdminUserStatus).mockResolvedValue({ ...disabledUser, status: 'active' });
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<AdminDashboard />);
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Users' }));
     const row = screen.getByRole('row', { name: /alice/i });
     fireEvent.click(within(row).getByRole('button', { name: 'Enable user alice' }));
 
+    const dialog = screen.getByRole('dialog', { name: 'Confirm status change' });
+    expect(within(dialog).getByText('Change alice status to active?')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Change status' }));
+
     await waitFor(() => {
-      expect(confirmSpy).toHaveBeenCalledWith('Change alice status to active?');
       expect(setAdminUserStatus).toHaveBeenCalledWith('user-1', 'active');
     });
   });
@@ -705,5 +731,173 @@ describe('AdminDashboard', () => {
     render(<AdminDashboard visible={false} />);
     expect(fetchAdminDashboard).not.toHaveBeenCalled();
     expect(fetchAdminUsers).not.toHaveBeenCalled();
+  });
+
+  it('lazily loads roles and audit logs per tab and isolates endpoint failures (F-10)', async () => {
+    vi.mocked(fetchAdminAuditLogs).mockRejectedValueOnce(new Error('audit store unreachable'));
+
+    render(<AdminDashboard />);
+    expect(await screen.findByText('Total users')).toBeInTheDocument();
+
+    // Overview must NOT eagerly fetch roles, permissions, or full audit logs
+    expect(fetchAdminRoles).not.toHaveBeenCalled();
+    expect(fetchAdminPermissions).not.toHaveBeenCalled();
+    expect(fetchAdminAuditLogs).not.toHaveBeenCalled();
+
+    // Switching to Audit Logs fetches audit logs and isolates its failure
+    fireEvent.click(screen.getByRole('tab', { name: 'Audit Logs' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('audit store unreachable');
+
+    // Switching to Roles still loads cleanly despite Audit Logs error
+    fireEvent.click(screen.getByRole('tab', { name: 'Roles' }));
+    expect(await screen.findByText('operator')).toBeInTheDocument();
+    expect(fetchAdminRoles).toHaveBeenCalledTimes(1);
+    expect(fetchAdminPermissions).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates users and overview stats incrementally on createAdminUser without unmounting Users tab (F-10)', async () => {
+    const newCreatedUser = {
+      ...adminUser,
+      id: 'user-2',
+      username: 'bob',
+      email: 'bob@example.test',
+      display_name: 'Bob',
+    };
+    vi.mocked(createAdminUser).mockResolvedValueOnce(newCreatedUser);
+
+    render(<AdminDashboard />);
+    expect(await screen.findByText('Total users')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Users' }));
+    const searchInput = screen.getByLabelText('Search users');
+    fireEvent.change(searchInput, { target: { value: 'bob' } });
+
+    fireEvent.change(screen.getByLabelText('New username'), { target: { value: 'bob' } });
+    fireEvent.change(screen.getByLabelText('Initial password'), { target: { value: 'Pass123!' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create user' }));
+
+    expect(await screen.findByText('bob')).toBeInTheDocument();
+    // Users tab stayed mounted and search filter was not wiped, nor did full reload trigger
+    expect(screen.getByLabelText('Search users')).toHaveValue('bob');
+    expect(fetchAdminDashboard).toHaveBeenCalledTimes(1);
+    expect(fetchAdminUsers).toHaveBeenCalledTimes(1);
+
+    // Overview stats reflect the newly created user incrementally
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    const totalUsersTile = screen.getByText('Total users').parentElement;
+    expect(totalUsersTile).toHaveTextContent('2');
+  });
+
+  it('keeps UserTable profile inputs controlled, reverts on save error, and syncs on refresh (F-09)', async () => {
+    vi.mocked(updateAdminUser).mockRejectedValueOnce(new Error('invalid email'));
+
+    render(<AdminDashboard />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Users' }));
+
+    const emailInput = screen.getByLabelText('Email for alice') as HTMLInputElement;
+    expect(emailInput.value).toBe('alice@example.test');
+
+    // Failed patch reverts input back to server email
+    fireEvent.change(emailInput, { target: { value: 'bad-email' } });
+    expect(emailInput.value).toBe('bad-email');
+    fireEvent.blur(emailInput);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('invalid email');
+    await waitFor(() => {
+      expect(emailInput.value).toBe('alice@example.test');
+    });
+
+    // External server refresh updates controlled inputs
+    vi.mocked(fetchAdminUsers).mockResolvedValueOnce([
+      { ...adminUser, display_name: 'Alice Updated', email: 'alice.new@example.test' },
+      actorUser,
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('Display name for alice') as HTMLInputElement).value).toBe(
+        'Alice Updated',
+      );
+      expect((screen.getByLabelText('Email for alice') as HTMLInputElement).value).toBe(
+        'alice.new@example.test',
+      );
+    });
+  });
+
+  it('memoizes Intl.DateTimeFormat in AuditTable across 100 audit rows (F-11)', async () => {
+    const manyLogs = Array.from({ length: 100 }, (_, index) => ({
+      id: `audit-${index}`,
+      actor_user_id: 'admin-user-1',
+      action: `event.${index}`,
+      resource: 'user',
+      resource_id: 'user-1',
+      created_at: '2026-05-21T11:00:00Z',
+    }));
+    vi.mocked(fetchAdminAuditLogs).mockResolvedValueOnce(manyLogs);
+
+    render(<AdminDashboard />);
+    expect(await screen.findByText('Total users')).toBeInTheDocument();
+
+    const dateTimeFormatSpy = vi.spyOn(Intl, 'DateTimeFormat');
+    fireEvent.click(screen.getByRole('tab', { name: 'Audit Logs' }));
+    expect(await screen.findByText('event.99')).toBeInTheDocument();
+
+    expect(dateTimeFormatSpy.mock.calls.length).toBeLessThanOrEqual(2);
+    dateTimeFormatSpy.mockRestore();
+  });
+
+  it('supports ArrowRight/ArrowLeft keyboard navigation and role="tabpanel" on Admin tabs (F-29)', async () => {
+    render(<AdminDashboard />);
+    expect(await screen.findByRole('tabpanel')).toBeInTheDocument();
+
+    const overviewTabButton = screen.getByRole('tab', { name: 'Overview' });
+    fireEvent.keyDown(overviewTabButton, { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: 'Users' })).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Users' }), { key: 'ArrowLeft' });
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('tracks per-user saving state independently across concurrent user edits (F-10)', async () => {
+    let resolveAlice!: (value: typeof adminUser) => void;
+    let resolveAdmin!: (value: typeof actorUser) => void;
+    const alicePromise = new Promise<typeof adminUser>((res) => {
+      resolveAlice = res;
+    });
+    const adminPromise = new Promise<typeof actorUser>((res) => {
+      resolveAdmin = res;
+    });
+    vi.mocked(updateAdminUser).mockImplementation((id) =>
+      id === 'user-1' ? alicePromise : adminPromise,
+    );
+
+    render(<AdminDashboard />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Users' }));
+
+    const aliceName = screen.getByLabelText('Display name for alice');
+    const adminName = screen.getByLabelText('Display name for administrator');
+
+    fireEvent.change(aliceName, { target: { value: 'Alice Two' } });
+    fireEvent.blur(aliceName);
+    fireEvent.change(adminName, { target: { value: 'Admin Two' } });
+    fireEvent.blur(adminName);
+
+    // Both users are disabled concurrently
+    expect(aliceName).toBeDisabled();
+    expect(adminName).toBeDisabled();
+
+    // Completing admin must NOT prematurely re-enable alice
+    await act(async () => {
+      resolveAdmin({ ...actorUser, display_name: 'Admin Two' });
+      await adminPromise;
+    });
+    expect(adminName).toBeEnabled();
+    expect(aliceName).toBeDisabled();
+
+    await act(async () => {
+      resolveAlice({ ...adminUser, display_name: 'Alice Two' });
+      await alicePromise;
+    });
+    expect(aliceName).toBeEnabled();
   });
 });

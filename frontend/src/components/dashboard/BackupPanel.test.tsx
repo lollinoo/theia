@@ -401,7 +401,7 @@ describe('BackupPanel latest backup device ownership', () => {
 });
 
 describe('BackupPanel host-key mismatch recovery', () => {
-  it('offers a confirmed SSH host key reset after a host-key mismatch failure', async () => {
+  it('offers a confirmed SSH host key reset via accessible dialog after a host-key mismatch failure (F-29)', async () => {
     vi.mocked(fetchBackupJob).mockResolvedValue(
       mockBackupJob({
         status: 'failed',
@@ -409,7 +409,6 @@ describe('BackupPanel host-key mismatch recovery', () => {
         error_message: 'SSH connection to 10.8.20.1 failed: SSH host key mismatch for 10.8.20.1:22',
       }),
     );
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     render(<BackupPanel device={mockDevice()} />);
 
@@ -421,8 +420,21 @@ describe('BackupPanel host-key mismatch recovery', () => {
     });
 
     expect(screen.getByText('SSH host key changed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /reset ssh host key/i }));
+
+    // Accessible ConfirmDialog opens without calling API until confirmed
+    expect(screen.getByRole('dialog', { name: 'Reset SSH host key' })).toBeInTheDocument();
+    expect(resetSSHHostKey).not.toHaveBeenCalled();
+
+    // Cancel closes dialog without calling API
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(resetSSHHostKey).not.toHaveBeenCalled();
+
+    // Reopen and confirm
+    fireEvent.click(screen.getByRole('button', { name: /reset ssh host key/i }));
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /reset ssh host key/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reset host key' }));
       await Promise.resolve();
     });
 
@@ -430,5 +442,45 @@ describe('BackupPanel host-key mismatch recovery', () => {
     expect(
       screen.getByText('SSH host key reset. Run backup again to trust the new key.'),
     ).toBeInTheDocument();
+  });
+
+  it('prevents slow active-job fetch from clobbering a newly triggered backup and resets on device switch (F-05, F-34)', async () => {
+    const slowActiveFetch = deferred<BackupJob[]>();
+    const triggerA = deferred<BackupJob>();
+    vi.mocked(fetchBackupJobs)
+      .mockReturnValueOnce(slowActiveFetch.promise)
+      .mockResolvedValueOnce([]);
+    vi.mocked(fetchLatestBackupJob).mockResolvedValueOnce(
+      mockBackupJob({ status: 'success', created_at: 'not-a-valid-date' }),
+    );
+    vi.mocked(triggerBackup).mockReturnValueOnce(triggerA.promise);
+
+    const view = render(<BackupPanel device={mockDevice({ id: 'dev-a' })} />);
+    await flushPromises();
+    // Invalid date string renders raw fallback instead of "Invalid Date"
+    expect(screen.getByText('not-a-valid-date')).toBeInTheDocument();
+    expect(screen.queryByText('Invalid Date')).not.toBeInTheDocument();
+
+    // User triggers backup on dev-a while initial fetchBackupJobs is still in flight
+    fireEvent.click(screen.getByRole('button', { name: /backup now/i }));
+    expect(screen.getByRole('button', { name: /starting backup/i })).toBeDisabled();
+
+    // Late active-job load from mount must not clobber the user-triggered backup
+    await act(async () => {
+      slowActiveFetch.resolve([mockBackupJob({ id: 'stale-active', status: 'running' })]);
+      await slowActiveFetch.promise;
+    });
+    expect(screen.queryByText('Backup in progress...')).not.toBeInTheDocument();
+
+    // Switch device while triggerBackup(dev-a) is still pending -> triggering resets
+    view.rerender(<BackupPanel device={mockDevice({ id: 'dev-b' })} />);
+    expect(screen.getByRole('button', { name: /backup now/i })).toBeEnabled();
+
+    // Late triggerBackup(dev-a) settles -> must NOT bleed onto dev-b
+    await act(async () => {
+      triggerA.resolve(mockBackupJob({ id: 'job-a', device_id: 'dev-a', status: 'pending' }));
+      await triggerA.promise;
+    });
+    expect(screen.queryByText('Backup queued...')).not.toBeInTheDocument();
   });
 });

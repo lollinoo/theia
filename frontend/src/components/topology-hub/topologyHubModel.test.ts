@@ -460,4 +460,57 @@ describe('buildTopologyHubModel', () => {
     expect(model.areas[0].healthPercentage).toBeGreaterThanOrEqual(0);
     expect(model.areas[0].healthPercentage).toBe(0);
   });
+
+  it('deduplicates intra-area links and repeated device area_ids in O(D + L + A) indexing', () => {
+    const areas = Array.from({ length: 40 }, (_, index) =>
+      mockArea({ id: `area-${index}`, name: `Area ${index}`, device_count: 10 }),
+    );
+    const devices = Array.from({ length: 400 }, (_, index) => {
+      const areaId = `area-${index % 40}`;
+      return mockDevice({
+        id: `dev-${index}`,
+        hostname: `router-${index}`,
+        status: index % 40 === 0 && index < 40 ? 'down' : 'up',
+        // Repeat areaId on one device to verify deduplication.
+        area_ids: index === 0 ? [areaId, areaId] : [areaId],
+      });
+    });
+    const links = Array.from({ length: 400 }, (_, index) =>
+      mockLink({
+        id: `link-${index}`,
+        source_device_id: `dev-${index}`,
+        // Connect devices inside the same area so each intra-area link counts once.
+        target_device_id: `dev-${(index + 40) % 400}`,
+        source_if_oper_status: index === 0 ? 'down' : 'up',
+      }),
+    );
+
+    const model = buildTopologyHubModel({
+      areas,
+      devices,
+      links,
+      snapshot: null,
+      maps: [],
+    });
+
+    expect(model.aggregate.totalDevices).toBe(400);
+    expect(model.aggregate.activeLinks).toBe(400);
+    expect(model.aggregate.degradedDevices).toBe(1);
+    expect(model.areas[0]).toMatchObject({
+      deviceCount: 10,
+      activeLinkCount: 10,
+      degradedDeviceCount: 1,
+      degradedLinkCount: 1,
+      healthPercentage: 90,
+      healthLabel: 'Needs attention',
+    });
+    expect(model.areas[1]).toMatchObject({
+      deviceCount: 10,
+      activeLinkCount: 10,
+      degradedDeviceCount: 0,
+      degradedLinkCount: 0,
+      healthPercentage: 100,
+      healthLabel: 'Healthy',
+    });
+  });
 });

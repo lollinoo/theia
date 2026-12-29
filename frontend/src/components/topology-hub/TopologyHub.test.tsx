@@ -19,9 +19,11 @@ const fetchAreasMock = vi.fn();
 const fetchDevicesMock = vi.fn();
 const updateDeviceMock = vi.fn();
 
+const adaptAreaColorMock = vi.fn((hex: string, _theme: 'light' | 'dark') => hex);
+
 vi.mock('../../contexts/ThemeContext', () => ({
   useTheme: () => ({ theme: 'dark' as const, resolvedTheme: 'dark' as const, setTheme: vi.fn() }),
-  adaptAreaColor: (hex: string) => hex,
+  adaptAreaColor: (hex: string, theme: 'light' | 'dark') => adaptAreaColorMock(hex, theme),
 }));
 
 vi.mock('../../api/client', () => ({
@@ -188,7 +190,6 @@ describe('TopologyHub', () => {
         selectedMapName="Branch"
         mapsLoading={false}
         mapsError={null}
-        savedMapsEnabled={true}
         onOpenArea={onOpenArea}
         onOpenMap={onOpenMap}
         onSelectMap={onSelectMap}
@@ -231,7 +232,6 @@ describe('TopologyHub', () => {
         selectedMapName="Default"
         mapsLoading={false}
         mapsError={null}
-        savedMapsEnabled={true}
         onOpenArea={vi.fn()}
         onOpenMap={vi.fn()}
         onSelectMap={vi.fn()}
@@ -262,7 +262,6 @@ describe('TopologyHub', () => {
         selectedMapName="Default"
         mapsLoading={false}
         mapsError={null}
-        savedMapsEnabled={true}
         onOpenArea={vi.fn()}
         onOpenMap={vi.fn()}
         onSelectMap={vi.fn()}
@@ -280,49 +279,22 @@ describe('TopologyHub', () => {
     expect(screen.queryByText('Network aggregate')).toBeNull();
   });
 
-  it('hides saved map management controls when saved maps are disabled', () => {
-    render(
-      <TopologyHub
-        devices={[mockDevice()]}
-        areas={[mockArea()]}
-        links={[mockLink()]}
-        snapshot={null}
-        maps={[mockMap()]}
-        selectedMapId="default"
-        selectedMapName="Default"
-        mapsLoading={false}
-        mapsError="Map service unavailable"
-        savedMapsEnabled={false}
-        onOpenArea={vi.fn()}
-        onOpenMap={vi.fn()}
-        onSelectMap={vi.fn()}
-        onCreateEmptyMap={vi.fn()}
-        onCreateMapFromArea={vi.fn()}
-        onDuplicateMap={vi.fn()}
-        onDeleteMap={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
+  it('always shows saved map management controls and adapts area card colors to the theme', () => {
+    adaptAreaColorMock.mockImplementation((hex: string, theme: 'light' | 'dark') =>
+      theme === 'dark' && hex === '#2979FF' ? '#64B5F6' : hex,
     );
 
-    expect(screen.queryByRole('button', { name: 'Create map from area Backbone' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Create empty map' })).toBeNull();
-    expect(screen.queryByText('Saved maps')).toBeNull();
-    expect(screen.queryByText('Map service unavailable')).toBeNull();
-  });
-
-  it('shows saved map management controls when saved maps are enabled', () => {
-    render(
+    const { container } = render(
       <TopologyHub
         devices={[mockDevice()]}
-        areas={[mockArea()]}
+        areas={[mockArea({ color: '#2979FF' })]}
         links={[mockLink()]}
         snapshot={null}
-        maps={[mockMap()]}
-        selectedMapId="default"
+        maps={[]}
+        selectedMapId={null}
         selectedMapName="Default"
         mapsLoading={false}
         mapsError={null}
-        savedMapsEnabled={true}
         onOpenArea={vi.fn()}
         onOpenMap={vi.fn()}
         onSelectMap={vi.fn()}
@@ -339,6 +311,9 @@ describe('TopologyHub', () => {
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create empty map' })).toBeInTheDocument();
     expect(screen.getByText('Saved maps')).toBeInTheDocument();
+    expect(adaptAreaColorMock).toHaveBeenCalledWith('#2979FF', 'dark');
+    const dot = container.querySelector('article span.rounded-full') as HTMLElement | null;
+    expect(dot?.style.backgroundColor).toBe('rgb(100, 181, 246)');
   });
 
   it('allows a non-primary saved map to become primary', () => {
@@ -357,7 +332,6 @@ describe('TopologyHub', () => {
         selectedMapName="Default"
         mapsLoading={false}
         mapsError={null}
-        savedMapsEnabled={true}
         onOpenArea={vi.fn()}
         onOpenMap={vi.fn()}
         onSelectMap={vi.fn()}
@@ -388,7 +362,6 @@ describe('TopologyHub', () => {
         selectedMapName="Default"
         mapsLoading={false}
         mapsError={null}
-        savedMapsEnabled={true}
         onOpenArea={vi.fn()}
         onOpenMap={vi.fn()}
         onSelectMap={vi.fn()}
@@ -419,7 +392,6 @@ describe('TopologyHub', () => {
         selectedMapName="Branch"
         mapsLoading={false}
         mapsError={null}
-        savedMapsEnabled={true}
         onOpenArea={vi.fn()}
         onOpenMap={vi.fn()}
         onSelectMap={vi.fn()}

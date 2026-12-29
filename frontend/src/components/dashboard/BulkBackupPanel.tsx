@@ -24,9 +24,13 @@ import type {
   BulkOperationStatus,
   Device,
 } from '../../types/api';
+import type { SnapshotPayload } from '../../types/metrics';
+import { registerSessionResetHandler } from '../../utils/sessionReset';
+import { DEFAULT_BULK_CONCURRENCY, mapWithConcurrency } from '../forms/concurrency';
 
 interface BulkBackupPanelProps {
   devices: Device[];
+  snapshot?: SnapshotPayload | null;
 }
 
 type DevicePhase =
@@ -104,6 +108,7 @@ const initialBulkBackupSession: BulkBackupSession = {
   downloading: false,
 };
 let bulkBackupSession: BulkBackupSession = initialBulkBackupSession;
+let bulkBackupSessionEpoch = 0;
 const bulkBackupSessionListeners = new Set<() => void>();
 
 function notifyBulkBackupSessionListeners(): void {
@@ -120,9 +125,15 @@ function setBulkBackupSession(
   return bulkBackupSession;
 }
 
+/** Resets bulk backup session state and invalidates any in-flight run/download updates. */
 function resetBulkBackupSession(): BulkBackupSession {
+  bulkBackupSessionEpoch += 1;
   return setBulkBackupSession(initialBulkBackupSession);
 }
+
+registerSessionResetHandler(() => {
+  resetBulkBackupSession();
+});
 
 function subscribeBulkBackupSession(listener: () => void): () => void {
   bulkBackupSessionListeners.add(listener);
@@ -133,6 +144,7 @@ function subscribeBulkBackupSession(listener: () => void): () => void {
 
 /** Resets bulk backup session for tests for the operations dashboard. */
 export function __resetBulkBackupSessionForTests(): void {
+  bulkBackupSessionEpoch += 1;
   bulkBackupSession = initialBulkBackupSession;
   bulkBackupSessionListeners.clear();
 }
@@ -183,8 +195,10 @@ async function loadBulkDownloadCandidates(
   entries: DeviceEntry[],
 ): Promise<BulkDownloadCandidate[]> {
   const successEntries = entries.filter((entry) => entry.phase === 'success');
-  return Promise.all(
-    successEntries.map(async (entry) => {
+  const settled = await mapWithConcurrency(
+    successEntries,
+    DEFAULT_BULK_CONCURRENCY,
+    async (entry): Promise<BulkDownloadCandidate> => {
       if (entry.fileCount > 0 && entry.byteCount > 0) {
         return {
           deviceId: entry.deviceId,
@@ -217,7 +231,17 @@ async function loadBulkDownloadCandidates(
           hasMetadata: false,
         };
       }
-    }),
+    },
+  );
+  return settled.map((result, index) =>
+    result.status === 'fulfilled'
+      ? result.value
+      : {
+          deviceId: successEntries[index].deviceId,
+          fileCount: 0,
+          byteCount: 0,
+          hasMetadata: false,
+        },
   );
 }
 
@@ -448,7 +472,7 @@ function deviceStatusClassName(entry: DeviceEntry, runStatus?: BulkBackupRunStat
     label === 'checking...' ||
     entry.phase === 'running'
   ) {
-    return 'text-primary animate-pulse';
+    return 'text-primary animate-pulse motion-reduce:animate-none';
   }
   return 'text-on-bg-secondary';
 }
@@ -458,30 +482,41 @@ function bulkDownloadBatchFilename(batchIndex: number, batchCount: number): stri
   return `THEIA_BACKUPS_batch-${batchIndex + 1}-of-${batchCount}_${timestamp}.zip`;
 }
 
-function bulkBackupExclusionReason(device: Device): string | null {
-  if (device.status === 'down') return 'Offline';
+function bulkBackupExclusionReason(
+  device: Device,
+  snapshot?: SnapshotPayload | null,
+): string | null {
+  const runtime = snapshot?.devices?.[device.id];
+  const effectiveStatus =
+    runtime && runtime.operational_status !== 'unmonitored'
+      ? runtime.operational_status
+      : device.status;
+  if (effectiveStatus === 'down') return 'Offline';
   if (device.polling_enabled === false) return 'Polling off';
   return null;
 }
 
-function selectableBulkBackupDeviceIds(devices: Device[]): Set<string> {
+function selectableBulkBackupDeviceIds(
+  devices: Device[],
+  snapshot?: SnapshotPayload | null,
+): Set<string> {
   return new Set(
     devices
-      .filter((device) => bulkBackupExclusionReason(device) === null)
+      .filter((device) => bulkBackupExclusionReason(device, snapshot) === null)
       .map((device) => device.id),
   );
 }
 
 /** Renders the BulkBackupPanel component within the operations dashboard. */
-export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
+export function BulkBackupPanel({ devices: allDevices, snapshot }: BulkBackupPanelProps) {
   const devices = useMemo(
     () => allDevices.filter((d) => d.device_type !== 'virtual'),
     [allDevices],
   );
-  const selectableDeviceIds = useMemo(() => selectableBulkBackupDeviceIds(devices), [devices]);
-  const deviceIdsKey = devices
-    .map((d) => `${d.id}:${d.status}:${d.polling_enabled === false ? 'polling-off' : 'polling-on'}`)
-    .join('\0');
+  const selectableDeviceIds = useMemo(
+    () => selectableBulkBackupDeviceIds(devices, snapshot),
+    [devices, snapshot],
+  );
   const [session, setSession] = useState<BulkBackupSession>(() => bulkBackupSession);
   const { phase, entries, error, downloading } = session;
   const [selectedDeviceIds, setSelectedDeviceIds] = useState<Set<string>>(
@@ -493,6 +528,9 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
   const mountedRef = useRef(false);
   const runIdRef = useRef<string | undefined>(bulkBackupSession.runId);
   const pollingRunIdRef = useRef<string | undefined>(undefined);
+  const pollingEpochRef = useRef<number>(bulkBackupSessionEpoch);
+  const prevPhaseRef = useRef(phase);
+  const hasInitializedSelectionRef = useRef(selectableDeviceIds.size > 0);
 
   const polling = useAsyncPolling({
     intervalMs: 2000,
@@ -501,6 +539,10 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
       return fetchBulkBackupRun(runIdRef.current);
     },
     onResult: (run) => {
+      if (pollingEpochRef.current !== bulkBackupSessionEpoch) {
+        pollingRunIdRef.current = undefined;
+        return false;
+      }
       const next = sessionFromRun(run);
       entriesRef.current = next.entries;
       runIdRef.current = next.runId;
@@ -524,6 +566,7 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
       if (!id || pollingRunIdRef.current === id) return;
       runIdRef.current = id;
       pollingRunIdRef.current = id;
+      pollingEpochRef.current = bulkBackupSessionEpoch;
       polling.start();
     },
     [polling.start],
@@ -531,7 +574,14 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
 
   useEffect(() => {
     mountedRef.current = true;
+    const mountEpoch = bulkBackupSessionEpoch;
     const unsubscribe = subscribeBulkBackupSession(() => {
+      if (bulkBackupSession.phase === 'idle') {
+        stopPolling();
+        if (bulkBackupSessionEpoch !== mountEpoch) {
+          hasInitializedSelectionRef.current = false;
+        }
+      }
       setSession(bulkBackupSession);
     });
     setSession(bulkBackupSession);
@@ -539,6 +589,7 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
       .then((run) => {
         if (
           !mountedRef.current ||
+          bulkBackupSessionEpoch !== mountEpoch ||
           !run ||
           !isActiveRun(run) ||
           bulkBackupSession.phase !== 'idle'
@@ -581,9 +632,32 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
   }, [entries, session.runId]);
 
   useEffect(() => {
+    const prevPhase = prevPhaseRef.current;
+    prevPhaseRef.current = phase;
     if (phase !== 'idle') return;
-    setSelectedDeviceIds(new Set(selectableDeviceIds));
-  }, [deviceIdsKey, phase, selectableDeviceIds]);
+    if (prevPhase === 'done') {
+      hasInitializedSelectionRef.current = selectableDeviceIds.size > 0;
+      setSelectedDeviceIds(new Set(selectableDeviceIds));
+      return;
+    }
+    if (!hasInitializedSelectionRef.current && selectableDeviceIds.size > 0) {
+      hasInitializedSelectionRef.current = true;
+      setSelectedDeviceIds(new Set(selectableDeviceIds));
+      return;
+    }
+    setSelectedDeviceIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (selectableDeviceIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [phase, selectableDeviceIds]);
 
   // Detect completion: all entries terminal → done
   useEffect(() => {
@@ -607,10 +681,12 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
   const selectedCount = selectedDevices.length;
 
   const setAllDevicesSelected = () => {
+    hasInitializedSelectionRef.current = true;
     setSelectedDeviceIds(new Set(selectableDeviceIds));
   };
 
   const clearSelectedDevices = () => {
+    hasInitializedSelectionRef.current = true;
     setSelectedDeviceIds(new Set());
   };
 
@@ -618,6 +694,7 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
     if (!selectableDeviceIds.has(deviceID)) {
       return;
     }
+    hasInitializedSelectionRef.current = true;
     setSelectedDeviceIds((prev) => {
       const next = new Set(prev);
       if (next.has(deviceID)) {
@@ -640,6 +717,7 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
       }));
       return;
     }
+    const epoch = bulkBackupSessionEpoch;
     const preliminaryEntries: DeviceEntry[] = selectedDevices.map((device) => {
       return {
         deviceId: device.id,
@@ -660,6 +738,9 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
 
     try {
       const run = await startBulkBackupRun(selectedDevices.map((device) => device.id));
+      if (bulkBackupSessionEpoch !== epoch) {
+        return;
+      }
       const next = sessionFromRun(run);
       entriesRef.current = next.entries;
       runIdRef.current = next.runId;
@@ -668,6 +749,9 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
         startPolling(run.id);
       }
     } catch (err) {
+      if (bulkBackupSessionEpoch !== epoch) {
+        return;
+      }
       const reason = backupRequestErrorMessage(err);
       setBulkBackupSession({
         phase: 'idle',
@@ -733,54 +817,92 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
 
   const handlePause = async () => {
     if (!session.runId || controlBusy) return;
+    const epoch = bulkBackupSessionEpoch;
     setControlBusy('pause');
     try {
-      applyRunUpdate(await pauseBulkBackupRun(session.runId));
+      const updated = await pauseBulkBackupRun(session.runId);
+      if (bulkBackupSessionEpoch === epoch) {
+        applyRunUpdate(updated);
+      }
     } catch (err) {
-      setBulkBackupSession((current) => ({ ...current, error: backupRequestErrorMessage(err) }));
+      if (bulkBackupSessionEpoch === epoch) {
+        setBulkBackupSession((current) => ({ ...current, error: backupRequestErrorMessage(err) }));
+      }
     } finally {
-      setControlBusy(null);
+      if (mountedRef.current) {
+        setControlBusy(null);
+      }
     }
   };
 
   const handleResume = async () => {
     if (!session.runId || controlBusy) return;
+    const epoch = bulkBackupSessionEpoch;
     setControlBusy('resume');
     try {
-      applyRunUpdate(await resumeBulkBackupRun(session.runId));
+      const updated = await resumeBulkBackupRun(session.runId);
+      if (bulkBackupSessionEpoch === epoch) {
+        applyRunUpdate(updated);
+      }
     } catch (err) {
-      setBulkBackupSession((current) => ({ ...current, error: backupRequestErrorMessage(err) }));
+      if (bulkBackupSessionEpoch === epoch) {
+        setBulkBackupSession((current) => ({ ...current, error: backupRequestErrorMessage(err) }));
+      }
     } finally {
-      setControlBusy(null);
+      if (mountedRef.current) {
+        setControlBusy(null);
+      }
     }
   };
 
   const handleStop = async () => {
     if (!session.runId || controlBusy) return;
+    const epoch = bulkBackupSessionEpoch;
     setControlBusy('stop');
     try {
-      applyRunUpdate(await cancelBulkBackupRun(session.runId));
+      const updated = await cancelBulkBackupRun(session.runId);
+      if (bulkBackupSessionEpoch === epoch) {
+        applyRunUpdate(updated);
+      }
     } catch (err) {
-      setBulkBackupSession((current) => ({ ...current, error: backupRequestErrorMessage(err) }));
+      if (bulkBackupSessionEpoch === epoch) {
+        setBulkBackupSession((current) => ({ ...current, error: backupRequestErrorMessage(err) }));
+      }
     } finally {
-      setControlBusy(null);
+      if (mountedRef.current) {
+        setControlBusy(null);
+      }
     }
   };
 
+  const handleStartNewBulkBackup = () => {
+    if (bulkBackupSession.downloading) return;
+    stopPolling();
+    hasInitializedSelectionRef.current = selectableDeviceIds.size > 0;
+    setSelectedDeviceIds(new Set(selectableDeviceIds));
+    resetBulkBackupSession();
+  };
+
   const handleDownloadZip = async () => {
+    if (bulkBackupSession.downloading) return;
+    const epoch = bulkBackupSessionEpoch;
     setBulkBackupSession((current) => ({ ...current, downloading: true, error: '' }));
     try {
       const candidates = await loadBulkDownloadCandidates(entries);
+      if (bulkBackupSessionEpoch !== epoch) return;
       const { batches, error } = planBulkDownloadBatches(candidates, {
         maxDevices: bulkDownloadBatchSize,
         maxFiles: bulkDownloadMaxFiles,
         maxBytes: bulkDownloadMaxBytes,
       });
       if (error) {
-        setBulkBackupSession((current) => ({ ...current, error }));
+        if (bulkBackupSessionEpoch === epoch) {
+          setBulkBackupSession((current) => ({ ...current, error }));
+        }
         return;
       }
       for (let index = 0; index < batches.length; index++) {
+        if (bulkBackupSessionEpoch !== epoch) return;
         const result = await triggerBulkDownload(batches[index], {
           filename:
             batches.length > 1 ? bulkDownloadBatchFilename(index, batches.length) : undefined,
@@ -790,12 +912,16 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
         }
       }
     } catch (err) {
-      setBulkBackupSession((current) => ({
-        ...current,
-        error: err instanceof Error ? err.message : 'Download failed',
-      }));
+      if (bulkBackupSessionEpoch === epoch) {
+        setBulkBackupSession((current) => ({
+          ...current,
+          error: err instanceof Error ? err.message : 'Download failed',
+        }));
+      }
     } finally {
-      setBulkBackupSession((current) => ({ ...current, downloading: false }));
+      if (bulkBackupSessionEpoch === epoch) {
+        setBulkBackupSession((current) => ({ ...current, downloading: false }));
+      }
     }
   };
 
@@ -838,7 +964,7 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
           <div className="max-h-48 space-y-1 overflow-y-auto">
             {devices.map((device) => {
               const name = getDeviceName(device);
-              const exclusionReason = bulkBackupExclusionReason(device);
+              const exclusionReason = bulkBackupExclusionReason(device, snapshot);
               return (
                 <label
                   key={device.id}
@@ -898,7 +1024,7 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
                 className={
                   session.runStatus === 'paused'
                     ? 'text-on-bg-secondary'
-                    : 'text-primary animate-pulse'
+                    : 'text-primary animate-pulse motion-reduce:animate-none'
                 }
               >
                 {runStatusLabel(session.runStatus)}
@@ -979,7 +1105,7 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
           {/* Progress bar */}
           <div className="h-1.5 w-full rounded-full bg-elevated overflow-hidden">
             <div
-              className={`h-full transition-all duration-300 ${
+              className={`h-full transition-[width] duration-300 ${
                 failedCount > 0 && successCount === 0 ? 'bg-status-down' : 'bg-primary'
               }`}
               style={{
@@ -1046,6 +1172,12 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
               ? `Downloads will be split into ${downloadBatchCount} ZIP files of up to ${bulkDownloadBatchSize} devices each.`
               : "Download files individually from each device's backup history, or download all as a zip."}
           </p>
+          {(bulkDownloadMaxFiles > 0 || bulkDownloadMaxBytes > 0) && (
+            <p className="text-[11px] text-on-bg-muted">
+              Large backups may be split into additional ZIP files to stay within file count or size
+              limits.
+            </p>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -1066,8 +1198,9 @@ export function BulkBackupPanel({ devices: allDevices }: BulkBackupPanelProps) {
       {phase === 'done' && (
         <button
           type="button"
-          onClick={resetBulkBackupSession}
-          className="w-full rounded-md border border-outline bg-surface px-3 py-2 text-xs font-medium text-on-bg-secondary hover:bg-surface-high transition-colors"
+          onClick={handleStartNewBulkBackup}
+          disabled={downloading}
+          className="w-full rounded-md border border-outline bg-surface px-3 py-2 text-xs font-medium text-on-bg-secondary hover:bg-surface-high disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           Start New Bulk Backup
         </button>

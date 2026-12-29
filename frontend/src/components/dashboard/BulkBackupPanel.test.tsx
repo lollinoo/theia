@@ -6,6 +6,8 @@ import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServerError, ValidationError } from '../../api/errors';
 import type { Device } from '../../types/api';
+import type { SnapshotPayload } from '../../types/metrics';
+import { runSessionResetHandlers } from '../../utils/sessionReset';
 import { __resetBulkBackupSessionForTests, BulkBackupPanel } from './BulkBackupPanel';
 
 // Mock API calls — triggerBackup resolves by default; individual tests override as needed.
@@ -1247,4 +1249,169 @@ describe('BulkBackupPanel — uses persistent backend bulk runs', () => {
     });
     expect(fetchBackupJob).not.toHaveBeenCalled();
   }, 10000);
+
+  it('resets module bulk backup session when auth session reset handlers run (F-01)', async () => {
+    const { fetchLatestBulkBackupRun, startBulkBackupRun } = await import('../../api/client');
+    (startBulkBackupRun as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      mockBulkRun({ status: 'success', created_by: 'user-a' }, [
+        mockRunItem({
+          device_id: 'dev-1',
+          device_name: 'router-a',
+          status: 'success',
+          backup_job_id: 'job-1',
+        }),
+      ]),
+    );
+
+    const view = render(<BulkBackupPanel devices={[mockDevice({ sys_name: 'router-a' })]} />);
+    fireEvent.click(screen.getByText('Backup All Devices'));
+    expect(await screen.findByText('Started by user-a')).toBeInTheDocument();
+
+    view.unmount();
+    runSessionResetHandlers();
+    (fetchLatestBulkBackupRun as ReturnType<typeof vi.fn>).mockClear();
+
+    render(<BulkBackupPanel devices={[mockDevice({ sys_name: 'router-b' })]} />);
+
+    await waitFor(() => {
+      expect(fetchLatestBulkBackupRun).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByText('Started by user-a')).not.toBeInTheDocument();
+    expect(screen.getByText('Backup All Devices')).toBeInTheDocument();
+  });
+
+  it('preserves manual device deselections across prop array changes and respects live snapshot status (F-03)', async () => {
+    const dev1 = mockDevice({ id: 'dev-1', sys_name: 'router-1', status: 'up' });
+    const dev2 = mockDevice({ id: 'dev-2', sys_name: 'router-2', status: 'up' });
+    const dev3 = mockDevice({ id: 'dev-3', sys_name: 'router-3', status: 'up' });
+
+    const { rerender } = render(<BulkBackupPanel devices={[dev1, dev2, dev3]} snapshot={null} />);
+    await flushPromises();
+
+    // Deselect router-2 manually
+    fireEvent.click(screen.getByLabelText('Select router-2'));
+    expect(screen.getByLabelText('Select router-2')).not.toBeChecked();
+    expect(screen.getByText('2 of 3 selected')).toBeInTheDocument();
+
+    // Rerender with a brand new array reference
+    rerender(<BulkBackupPanel devices={[{ ...dev1 }, { ...dev2 }, { ...dev3 }]} snapshot={null} />);
+    expect(screen.getByLabelText('Select router-2')).not.toBeChecked();
+    expect(screen.getByLabelText('Select router-1')).toBeChecked();
+    expect(screen.getByLabelText('Select router-3')).toBeChecked();
+
+    // Live WebSocket snapshot marks dev-3 down -> dev-3 becomes Offline/excluded, dev-2 stays deselected
+    const snapshot: SnapshotPayload = {
+      devices: {
+        'dev-3': {
+          device_id: 'dev-3',
+          operational_status: 'down',
+          reachability: 'down',
+          health: 'unhealthy',
+          freshness: 'fresh',
+          primary_reason: 'device_unreachable',
+          metrics_status: 'unavailable',
+          metrics_reason: 'device_unreachable',
+          alert_status: 'normal',
+          firing_alert_count: 0,
+          last_collected_at: '2026-05-26T10:00:00Z',
+          last_polled_at: '2026-05-26T10:00:00Z',
+          expected_poll_interval_seconds: 60,
+        },
+      },
+      links: {},
+    };
+    rerender(<BulkBackupPanel devices={[dev1, dev2, dev3]} snapshot={snapshot} />);
+
+    expect(screen.getByLabelText('Select router-3')).toBeDisabled();
+    expect(screen.getByLabelText('Select router-2')).not.toBeChecked();
+    expect(screen.getByLabelText('Select router-1')).toBeChecked();
+    expect(screen.getByText('1 of 3 selected')).toBeInTheDocument();
+  });
+
+  it('bounds fetchBackupJob metadata concurrency, guards duplicate downloads, and disables reset while downloading (F-28)', async () => {
+    const { fetchBackupJob, fetchBulkOperationStatus, startBulkBackupRun, triggerBulkDownload } =
+      await import('../../api/client');
+    const items = Array.from({ length: 12 }, (_, index) =>
+      mockRunItem({
+        device_id: `dev-${index + 1}`,
+        device_name: `router-${index + 1}`,
+        status: 'success',
+        backup_job_id: `job-${index + 1}`,
+      }),
+    );
+    (fetchBulkOperationStatus as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      mockBulkOperationStatus(),
+    );
+    (startBulkBackupRun as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      mockBulkRun({ status: 'success' }, items),
+    );
+
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const downloadDeferred = deferred<'saved'>();
+    (fetchBackupJob as ReturnType<typeof vi.fn>).mockImplementation(async (jobId: string) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      return {
+        id: jobId,
+        status: 'success',
+        error_message: '',
+        files: [{ id: `f-${jobId}`, file_name: 'a.rsc', size_bytes: 100 }],
+      };
+    });
+    (triggerBulkDownload as ReturnType<typeof vi.fn>).mockReturnValueOnce(downloadDeferred.promise);
+
+    const devices = Array.from({ length: 12 }, (_, index) =>
+      mockDevice({ id: `dev-${index + 1}`, sys_name: `router-${index + 1}` }),
+    );
+    render(<BulkBackupPanel devices={devices} />);
+
+    fireEvent.click(screen.getByText('Backup All Devices'));
+    const downloadButton = await screen.findByRole('button', { name: 'Download All as ZIP' });
+    const resetButton = screen.getByRole('button', { name: 'Start New Bulk Backup' });
+
+    fireEvent.click(downloadButton);
+    // Second rapid click while downloading must be ignored
+    fireEvent.click(downloadButton);
+
+    await waitFor(() => {
+      expect(triggerBulkDownload).toHaveBeenCalledTimes(1);
+    });
+    expect(peakInFlight).toBeLessThanOrEqual(6);
+    expect(resetButton).toBeDisabled();
+
+    await act(async () => {
+      downloadDeferred.resolve('saved');
+      await downloadDeferred.promise;
+    });
+
+    await waitFor(() => {
+      expect(resetButton).toBeEnabled();
+    });
+  });
+
+  it('uses transition-[width] on the progress bar and respects prefers-reduced-motion on pulsing indicators (C7)', async () => {
+    const { startBulkBackupRun } = await import('../../api/client');
+    (startBulkBackupRun as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      mockBulkRun({ status: 'running' }, [
+        mockRunItem({ device_id: 'dev-1', device_name: 'router-1', status: 'running' }),
+      ]),
+    );
+
+    const { container } = render(
+      <BulkBackupPanel devices={[mockDevice({ id: 'dev-1', sys_name: 'router-1' })]} />,
+    );
+    fireEvent.click(screen.getByText('Backup All Devices'));
+
+    expect(await screen.findByText('Processing... 0/1')).toBeInTheDocument();
+    expect(container.querySelector('.transition-all')).toBeNull();
+    expect(container.querySelector('.transition-\\[width\\]')).not.toBeNull();
+    const pulsing = Array.from(container.querySelectorAll('.animate-pulse'));
+    expect(pulsing.length).toBeGreaterThan(0);
+    for (const el of pulsing) {
+      expect(el.className).toContain('motion-reduce:animate-none');
+    }
+  });
 });

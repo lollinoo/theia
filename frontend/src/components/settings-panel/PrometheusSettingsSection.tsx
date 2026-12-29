@@ -2,6 +2,7 @@
  * Defines prometheus settings section behavior for settings screens.
  * Keeps validation, saved-state display, and defaults close to the controls that use them.
  */
+import { memo } from 'react';
 import { SavedIndicator } from './SavedIndicator';
 import { controlClass, fieldLabelClass } from './settingsPanelStyles';
 
@@ -9,15 +10,17 @@ interface PrometheusSettingsSectionProps {
   prometheusUrl: string;
   savedPrometheus: boolean;
   prometheusError?: string;
+  disabled?: boolean;
   onPrometheusChange: (value: string) => void;
   onPrometheusBlur: () => void;
 }
 
 /** Renders the PrometheusSettingsSection component within the settings workflow. */
-export function PrometheusSettingsSection({
+export const PrometheusSettingsSection = memo(function PrometheusSettingsSection({
   prometheusUrl,
   savedPrometheus,
   prometheusError,
+  disabled = false,
   onPrometheusChange,
   onPrometheusBlur,
 }: PrometheusSettingsSectionProps) {
@@ -32,6 +35,7 @@ export function PrometheusSettingsSection({
           type="url"
           value={prometheusUrl}
           placeholder="http://localhost:9090"
+          disabled={disabled}
           onChange={(e) => onPrometheusChange(e.target.value)}
           onBlur={onPrometheusBlur}
           className={controlClass(Boolean(prometheusError))}
@@ -40,4 +44,4 @@ export function PrometheusSettingsSection({
       </label>
     </div>
   );
-}
+});

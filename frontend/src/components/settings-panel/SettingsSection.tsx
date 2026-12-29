@@ -2,7 +2,7 @@
  * Defines settings section behavior for settings screens.
  * Keeps validation, saved-state display, and defaults close to the controls that use them.
  */
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 
 import { MaterialIcon } from '../MaterialIcon';
 
@@ -18,7 +18,7 @@ interface SettingsSectionProps {
 }
 
 /** Renders the SettingsSection component within the settings workflow. */
-export function SettingsSection({
+export const SettingsSection = memo(function SettingsSection({
   id,
   title,
   description,
@@ -65,4 +65,4 @@ export function SettingsSection({
       </div>
     </section>
   );
-}
+});

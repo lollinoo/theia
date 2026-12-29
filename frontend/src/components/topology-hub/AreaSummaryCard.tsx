@@ -2,6 +2,8 @@
  * Defines area summary card behavior for the topology hub.
  * Keeps saved-map and area workflows separate from the live canvas surface.
  */
+import { memo } from 'react';
+import { adaptAreaColor, useTheme } from '../../contexts/ThemeContext';
 import type { Area } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
 import type { TopologyHubAreaModel } from './topologyHubModel';
@@ -9,20 +11,20 @@ import type { TopologyHubAreaModel } from './topologyHubModel';
 /** Defines the props contract for AreaSummaryCard within the topology hub. */
 export interface AreaSummaryCardProps {
   areaModel: TopologyHubAreaModel;
-  savedMapsEnabled: boolean;
   onOpenArea: (areaId: string) => void;
   onCreateMapFromArea: (area: Area) => void;
 }
 
 /** Renders the AreaSummaryCard component within the topology hub. */
-export function AreaSummaryCard({
+export const AreaSummaryCard = memo(function AreaSummaryCard({
   areaModel,
-  savedMapsEnabled,
   onOpenArea,
   onCreateMapFromArea,
 }: AreaSummaryCardProps) {
+  const { resolvedTheme } = useTheme();
   const { area } = areaModel;
   const needsAttention = areaModel.degradedDeviceCount > 0 || areaModel.degradedLinkCount > 0;
+  const areaDotColor = adaptAreaColor(area.color, resolvedTheme);
 
   return (
     <article className="rounded-lg border border-outline bg-surface p-4 shadow-panel transition-colors">
@@ -31,7 +33,7 @@ export function AreaSummaryCard({
           <div className="flex items-center gap-2">
             <span
               className="h-2.5 w-2.5 shrink-0 rounded-full"
-              style={{ backgroundColor: area.color }}
+              style={{ backgroundColor: areaDotColor }}
             />
             <h3 className="truncate text-sm font-semibold text-on-bg">{area.name}</h3>
           </div>
@@ -39,17 +41,15 @@ export function AreaSummaryCard({
             <p className="mt-1 line-clamp-2 text-xs text-on-bg-secondary">{area.description}</p>
           )}
         </div>
-        {savedMapsEnabled && (
-          <button
-            type="button"
-            aria-label={`Create map from area ${area.name}`}
-            title="Create map"
-            onClick={() => onCreateMapFromArea(area)}
-            className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-          >
-            <MaterialIcon name="add_location_alt" size={18} />
-          </button>
-        )}
+        <button
+          type="button"
+          aria-label={`Create map from area ${area.name}`}
+          title="Create map"
+          onClick={() => onCreateMapFromArea(area)}
+          className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+        >
+          <MaterialIcon name="add_location_alt" size={18} />
+        </button>
       </div>
 
       <dl className="mt-4 grid grid-cols-3 gap-2 text-xs">
@@ -82,6 +82,4 @@ export function AreaSummaryCard({
       </button>
     </article>
   );
-}
-
-export default AreaSummaryCard;
+});

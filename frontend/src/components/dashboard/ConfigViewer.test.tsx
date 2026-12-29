@@ -11,14 +11,20 @@ vi.mock('../../api/client', () => ({
   backupFileDownloadUrl: vi.fn(),
 }));
 
+vi.mock('../../utils/clipboard', () => ({
+  copyTextToClipboard: vi.fn(),
+}));
+
 import {
   backupFileDownloadUrl,
   fetchBackupFileContent,
   fetchLatestBackupJob,
 } from '../../api/client';
+import { copyTextToClipboard } from '../../utils/clipboard';
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(copyTextToClipboard).mockResolvedValue(undefined);
   vi.mocked(fetchBackupFileContent).mockResolvedValue({
     content: '# config content',
     inline: true,
@@ -190,14 +196,16 @@ describe('ConfigViewer', () => {
 
     render(<ConfigViewer deviceId="dev-1" />);
 
-    expect(await screen.findByRole('button', { name: 'Default' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Verbose' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Compact' })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Default' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Default' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Verbose' })).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByRole('tab', { name: 'Compact' })).toBeInTheDocument();
     expect(await screen.findByText('# f-default config')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Verbose' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Verbose' }));
 
     expect(await screen.findByText('# f-verbose config')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Verbose' })).toHaveAttribute('aria-selected', 'true');
     expect(fetchBackupFileContent).toHaveBeenCalledWith('f-verbose');
   });
 
@@ -250,7 +258,7 @@ describe('ConfigViewer', () => {
       expect(fetchBackupFileContent).toHaveBeenCalledWith('f-running');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Verbose' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Verbose' }));
 
     expect(await screen.findByText('# verbose config')).toBeInTheDocument();
 
@@ -362,5 +370,108 @@ describe('ConfigViewer', () => {
         .queryAllByRole('link', { name: /download/i })
         .some((link) => link.getAttribute('href') === '/api/v1/backup-files/a-running/download'),
     ).toBe(false);
+  });
+
+  it('virtualizes large config files (>500 lines) with bounded DOM nodes and updates on scroll (F-14)', async () => {
+    const bigConfig = Array.from({ length: 50000 }, (_, idx) => `line-${idx + 1}`).join('\n');
+    vi.mocked(fetchLatestBackupJob).mockResolvedValue({
+      id: 'job-big',
+      device_id: 'dev-1',
+      status: 'success',
+      error_message: '',
+      created_at: '2026-01-01T00:00:00Z',
+      files: [
+        {
+          id: 'f-big',
+          job_id: 'job-big',
+          file_type: 'running',
+          file_name: 'big.rsc',
+          file_hash: 'big123',
+          size_bytes: bigConfig.length,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    });
+    vi.mocked(fetchBackupFileContent).mockResolvedValue({
+      content: bigConfig,
+      inline: true,
+      download_url: '/api/v1/backup-files/f-big/download',
+      size_bytes: bigConfig.length,
+      max_inline_size_bytes: bigConfig.length + 1024,
+    });
+
+    render(<ConfigViewer deviceId="dev-1" />);
+
+    expect(await screen.findByText('line-1')).toBeInTheDocument();
+    const initialLines = screen.getAllByTestId('config-line');
+    expect(initialLines.length).toBeLessThan(200);
+    expect(screen.queryByText('line-25000')).not.toBeInTheDocument();
+
+    const scrollBox = screen.getByTestId('config-viewer-scroll');
+    Object.defineProperty(scrollBox, 'scrollTop', { value: 25000 * 18, configurable: true });
+    fireEvent.scroll(scrollBox);
+
+    expect(screen.getByText('line-25001')).toBeInTheDocument();
+    expect(screen.queryByText('line-1')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('config-line').length).toBeLessThan(200);
+  });
+
+  it('surfaces content fetch errors and handles clipboard copy failures without falsely reporting Copied! (F-14, F-27)', async () => {
+    vi.mocked(fetchLatestBackupJob).mockResolvedValue({
+      id: 'job-err',
+      device_id: 'dev-1',
+      status: 'success',
+      error_message: '',
+      created_at: '2026-01-01T00:00:00Z',
+      files: [
+        {
+          id: 'f-1',
+          job_id: 'job-err',
+          file_type: 'running',
+          file_name: 'export.rsc',
+          file_hash: 'abc123',
+          size_bytes: 100,
+          created_at: 'invalid-date',
+        },
+        {
+          id: 'f-2',
+          job_id: 'job-err',
+          file_type: 'verbose',
+          file_name: 'export_verbose.rsc',
+          file_hash: 'def456',
+          size_bytes: 120,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    });
+    vi.mocked(fetchBackupFileContent)
+      .mockResolvedValueOnce({
+        content: '# sample config',
+        inline: true,
+        download_url: '/api/v1/backup-files/f-1/download',
+        size_bytes: 15,
+        max_inline_size_bytes: 1048576,
+      })
+      .mockRejectedValueOnce(new Error('storage offline'));
+
+    vi.mocked(copyTextToClipboard).mockRejectedValueOnce(new Error('clipboard denied'));
+
+    render(<ConfigViewer deviceId="dev-1" />);
+    expect(await screen.findByText('# sample config')).toBeInTheDocument();
+    expect(screen.queryByText('Invalid Date')).not.toBeInTheDocument();
+
+    // Failed copy shows error and does NOT report "Copied!"
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('clipboard denied');
+    expect(screen.queryByText('Copied!')).not.toBeInTheDocument();
+
+    // Successful copy marks "Copied!"
+    vi.mocked(copyTextToClipboard).mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(await screen.findByRole('button', { name: 'Copied!' })).toBeInTheDocument();
+
+    // ArrowRight switches tab to Verbose and surfaces fetchBackupFileContent error
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Default' }), { key: 'ArrowRight' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('storage offline');
   });
 });

@@ -93,4 +93,56 @@ describe('DuplicateMapDialog', () => {
 
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('closes on Escape when idle, locks controls while submitting, renders inline errors, and keeps input across sourceMap refreshes', () => {
+    const onClose = vi.fn();
+    const onDuplicate = vi.fn();
+    const sourceMap = mockMap({ id: 'map-1', name: 'Backbone' });
+
+    const { rerender } = render(
+      <DuplicateMapDialog
+        open={true}
+        sourceMap={sourceMap}
+        onDuplicate={onDuplicate}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Map name'), {
+      target: { value: 'Custom Duplicate' },
+    });
+
+    // Background refresh provides a fresh object with the same id; typed input must not reset.
+    rerender(
+      <DuplicateMapDialog
+        open={true}
+        sourceMap={mockMap({ id: 'map-1', name: 'Backbone', device_count: 10 })}
+        onDuplicate={onDuplicate}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByLabelText('Map name')).toHaveValue('Custom Duplicate');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <DuplicateMapDialog
+        open={true}
+        sourceMap={sourceMap}
+        submitting={true}
+        error="Duplicate failed"
+        onDuplicate={onDuplicate}
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Duplicate failed');
+    expect(screen.getByRole('button', { name: 'Duplicating...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.submit(screen.getByLabelText('Map name').closest('form')!);
+    expect(onDuplicate).not.toHaveBeenCalled();
+  });
 });

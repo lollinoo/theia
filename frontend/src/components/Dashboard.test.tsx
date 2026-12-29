@@ -111,15 +111,21 @@ vi.mock('./dashboard/SSHCredentialForm', () => ({
   SSHCredentialForm: ({
     deviceId,
     currentProfileId,
+    onProfileChanged,
   }: {
     deviceId?: string;
     currentProfileId?: string;
+    onProfileChanged?: (profileId: string | undefined) => void;
   }) => (
     <div
       data-testid="ssh-form"
       data-device-id={deviceId ?? ''}
       data-current-profile-id={currentProfileId ?? ''}
-    />
+    >
+      <button type="button" onClick={() => onProfileChanged?.('profile-saved')}>
+        Save mocked SSH profile
+      </button>
+    </div>
   ),
 }));
 
@@ -214,12 +220,22 @@ describe('Dashboard', () => {
     expect(screen.getByText('Down')).toBeInTheDocument();
   });
 
-  it('shows loading state with skeleton table when no devices', () => {
+  it('shows loading state with skeleton table when loading is true and no devices exist', () => {
+    const { container } = render(<Dashboard devices={[]} areas={[]} snapshot={null} loading />);
+
+    // Skeleton table should show animate-pulse elements with reduced-motion guard
+    const pulseElements = Array.from(container.querySelectorAll('.animate-pulse'));
+    expect(pulseElements.length).toBeGreaterThan(0);
+    for (const el of pulseElements) {
+      expect(el.className).toContain('motion-reduce:animate-none');
+    }
+  });
+
+  it('defaults loading to false and shows empty-map state when omitted on an empty map (F-36)', () => {
     const { container } = render(<Dashboard devices={[]} areas={[]} snapshot={null} />);
 
-    // Skeleton table should show animate-pulse elements
-    const pulseElements = container.querySelectorAll('.animate-pulse');
-    expect(pulseElements.length).toBeGreaterThan(0);
+    expect(screen.getByText('No devices in this map')).toBeInTheDocument();
+    expect(container.querySelectorAll('.animate-pulse')).toHaveLength(0);
   });
 
   it('shows an explicit empty-map state after a loaded map has no devices', () => {
@@ -387,8 +403,8 @@ describe('Dashboard', () => {
     expect(screen.getByText('Clear filters')).toBeInTheDocument();
   });
 
-  it('shows skeleton headers when no devices are available yet', () => {
-    const { container } = render(<Dashboard devices={[]} areas={[]} snapshot={null} />);
+  it('shows skeleton headers when loading and no devices are available yet', () => {
+    const { container } = render(<Dashboard devices={[]} areas={[]} snapshot={null} loading />);
     expect(container.querySelector('thead')).toBeTruthy();
   });
 
@@ -533,5 +549,100 @@ describe('Dashboard', () => {
       'data-current-profile-id',
       'profile-dev2',
     );
+  });
+
+  it('filters devices with polling disabled via the Polling off status option (F-19)', () => {
+    const devices = [
+      mockDevice({ id: 'dev-up', hostname: 'router-up', status: 'up', polling_enabled: true }),
+      mockDevice({
+        id: 'dev-off',
+        hostname: 'router-polling-off',
+        status: 'up',
+        polling_enabled: false,
+      }),
+    ];
+
+    render(<Dashboard devices={devices} areas={[]} snapshot={null} />);
+
+    fireEvent.click(screen.getByText('Status option Polling off'));
+
+    expect(screen.getByText('router-polling-off')).toBeInTheDocument();
+    expect(screen.queryByText('router-up')).toBeNull();
+  });
+
+  it('hides the Area filter dropdown in unassigned scope (F-36)', async () => {
+    apiMocks.fetchOrphanDevices.mockResolvedValue([
+      mockDevice({ id: 'orphan-1', hostname: 'orphan-01' }),
+    ]);
+
+    render(<Dashboard devices={[mockDevice()]} areas={[]} snapshot={null} />);
+    expect(screen.getByTestId('filter-select-area')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show unassigned devices' }));
+    expect(await screen.findByText('orphan-01')).toBeInTheDocument();
+    expect(screen.queryByTestId('filter-select-area')).not.toBeInTheDocument();
+  });
+
+  it('invalidates stale fetchDeviceCredentialProfiles after onProfileChanged (F-05)', async () => {
+    let resolveInitial!: (value: unknown) => void;
+    const initialPromise = new Promise((res) => {
+      resolveInitial = res;
+    });
+    apiMocks.fetchDeviceCredentialProfiles.mockReturnValueOnce(initialPromise);
+
+    render(<Dashboard devices={[mockDevice()]} areas={[]} snapshot={null} />);
+    fireEvent.click(screen.getByRole('button', { name: 'SSH credentials router-01' }));
+
+    // User saves a profile before the initial fetch settles
+    fireEvent.click(screen.getByRole('button', { name: 'Save mocked SSH profile' }));
+    expect(screen.getByTestId('ssh-form')).toHaveAttribute(
+      'data-current-profile-id',
+      'profile-saved',
+    );
+
+    // Late initial response must not clobber the user's saved profile
+    resolveInitial([{ profile_id: 'profile-stale', name: 'Old', role: 'Admin', is_winbox: false }]);
+    await initialPromise;
+
+    expect(screen.getByTestId('ssh-form')).toHaveAttribute(
+      'data-current-profile-id',
+      'profile-saved',
+    );
+  });
+
+  it('closes SidePanel when an open orphan device is deleted and guards duplicate delete clicks (F-32)', async () => {
+    let resolveDelete!: () => void;
+    const deletePromise = new Promise<void>((res) => {
+      resolveDelete = res;
+    });
+    const orphan = mockDevice({ id: 'orphan-1', hostname: 'orphan-01' });
+    apiMocks.fetchOrphanDevices.mockResolvedValue([orphan]);
+    apiMocks.deleteDevice.mockReturnValueOnce(deletePromise);
+
+    render(<Dashboard devices={[mockDevice()]} areas={[]} snapshot={null} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show unassigned devices' }));
+    expect(await screen.findByText('orphan-01')).toBeInTheDocument();
+
+    // Open SidePanel for orphan-1
+    fireEvent.click(screen.getByRole('button', { name: 'SSH credentials orphan-01' }));
+    expect(screen.getByTestId('side-panel')).toBeInTheDocument();
+
+    // Open delete modal and dismiss once with Escape to verify ModalDialog semantics
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently orphan-01' }));
+    expect(screen.getByRole('dialog', { name: 'Delete device permanently' })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Delete device permanently' })).toBeNull();
+
+    // Reopen and click delete twice rapidly
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently orphan-01' }));
+    const confirmBtn = screen.getByRole('button', { name: 'Delete permanently' });
+    fireEvent.click(confirmBtn);
+    fireEvent.click(confirmBtn);
+    expect(apiMocks.deleteDevice).toHaveBeenCalledTimes(1);
+
+    resolveDelete();
+    await waitFor(() => {
+      expect(screen.queryByTestId('side-panel')).not.toBeInTheDocument();
+    });
   });
 });

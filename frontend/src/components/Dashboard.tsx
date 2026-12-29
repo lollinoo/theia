@@ -13,17 +13,22 @@ import { BulkBackupPanel } from './dashboard/BulkBackupPanel';
 import { ConfigViewer } from './dashboard/ConfigViewer';
 import { DeviceTable } from './dashboard/DeviceTable';
 import { type FilterOption, FilterSelect } from './dashboard/FilterSelect';
-import { buildRuntimeDeviceRows } from './dashboard/runtimeDeviceRows';
+import {
+  applyRuntimeOverlayToDeviceRows,
+  buildStaticDeviceRows,
+  type RuntimeDeviceRow,
+} from './dashboard/runtimeDeviceRows';
 import { SSHCredentialForm } from './dashboard/SSHCredentialForm';
 import { VendorSettingsPanel } from './dashboard/VendorSettingsPanel';
 import { MaterialIcon } from './MaterialIcon';
+import { ModalDialog } from './ModalDialog';
 import { SidePanel } from './SidePanel';
 
 type PanelType =
-  | { kind: 'ssh-credentials'; device: Device }
-  | { kind: 'backup'; device: Device }
-  | { kind: 'backup-history'; device: Device }
-  | { kind: 'config-viewer'; device: Device }
+  | { kind: 'ssh-credentials'; deviceId: string }
+  | { kind: 'backup'; deviceId: string }
+  | { kind: 'backup-history'; deviceId: string }
+  | { kind: 'config-viewer'; deviceId: string }
   | { kind: 'vendor-settings' }
   | { kind: 'bulk-backup' };
 
@@ -47,7 +52,7 @@ export function Dashboard({
   selectedAreaId,
   onAreaSelect,
   onOpenMap,
-  loading = devices.length === 0,
+  loading = false,
 }: DashboardProps) {
   const { resolvedTheme } = useTheme();
   const [panel, setPanel] = useState<PanelType | null>(null);
@@ -58,6 +63,7 @@ export function Dashboard({
   const [deleteTarget, setDeleteTarget] = useState<Device | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteInFlightRef = useRef(false);
 
   // Current credential profile ID for the open ssh-credentials panel.
   // Fetched via fetchDeviceCredentialProfiles when the panel opens (Option A: live source of truth
@@ -135,40 +141,63 @@ export function Dashboard({
   const activeSnapshot = inventoryScope === 'unassigned' ? null : snapshot;
   const activeLoading = inventoryScope === 'unassigned' ? orphanLoading : loading;
 
-  const rows = useMemo(
-    () => buildRuntimeDeviceRows({ devices: activeDevices, snapshot: activeSnapshot }),
-    [activeDevices, activeSnapshot],
+  const staticRows = useMemo(
+    () => buildStaticDeviceRows(activeDevices, areaMap),
+    [activeDevices, areaMap],
   );
 
-  const rowsWithAreaSortNames = useMemo(
-    () =>
-      rows.map((row) => ({
-        ...row,
-        areaSortName: row.areaIds[0] ? (areaMap.get(row.areaIds[0])?.name ?? '') : '',
-      })),
-    [areaMap, rows],
+  const previousRowsRef = useRef<RuntimeDeviceRow[]>([]);
+  const rows = useMemo(() => {
+    const prevRows = previousRowsRef.current;
+    const prevById = new Map<string, RuntimeDeviceRow>();
+    for (const row of prevRows) {
+      prevById.set(row.id, row);
+    }
+    const nextRows = applyRuntimeOverlayToDeviceRows(staticRows, activeSnapshot, prevById);
+    if (
+      nextRows.length === prevRows.length &&
+      nextRows.every((row, index) => row === prevRows[index])
+    ) {
+      return prevRows;
+    }
+    return nextRows;
+  }, [activeSnapshot, staticRows]);
+
+  useEffect(() => {
+    previousRowsRef.current = rows;
+  }, [rows]);
+
+  const panelDeviceId = panel && 'deviceId' in panel ? panel.deviceId : null;
+  const activePanelDevice = useMemo(
+    () => (panelDeviceId ? (activeDevices.find((d) => d.id === panelDeviceId) ?? null) : null),
+    [activeDevices, panelDeviceId],
   );
 
-  const filteredRows = useMemo(
-    () =>
-      rowsWithAreaSortNames.filter((row) => {
-        if (statusFilter !== 'all' && row.statusState.dotStatus !== statusFilter) return false;
-        if (typeFilter !== 'all' && row.deviceType !== typeFilter) return false;
-        if (inventoryScope === 'all' && areaFilter !== 'all') {
-          if (areaFilter === 'unassigned') {
-            if (row.areaIds.length) return false;
-          } else {
-            if (!row.areaIds.includes(areaFilter)) return false;
-          }
+  useEffect(() => {
+    if (panelDeviceId && !activePanelDevice) {
+      sshProfileRequestSeqRef.current += 1;
+      setPanel(null);
+    }
+  }, [activePanelDevice, panelDeviceId]);
+
+  const filteredRows = useMemo(() => {
+    const normalizedSearch = search.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (statusFilter !== 'all' && row.statusState.dotStatus !== statusFilter) return false;
+      if (typeFilter !== 'all' && row.deviceType !== typeFilter) return false;
+      if (inventoryScope === 'all' && areaFilter !== 'all') {
+        if (areaFilter === 'unassigned') {
+          if (row.areaIds.length) return false;
+        } else if (!row.areaIds.includes(areaFilter)) {
+          return false;
         }
-        if (search) {
-          const s = search.toLowerCase();
-          if (!row.searchText.includes(s)) return false;
-        }
-        return true;
-      }),
-    [areaFilter, inventoryScope, rowsWithAreaSortNames, search, statusFilter, typeFilter],
-  );
+      }
+      if (normalizedSearch && !row.searchText.includes(normalizedSearch)) {
+        return false;
+      }
+      return true;
+    });
+  }, [areaFilter, inventoryScope, rows, search, statusFilter, typeFilter]);
 
   const types = useMemo(
     () => [...new Set(activeDevices.map((d) => d.device_type))].sort(),
@@ -182,6 +211,7 @@ export function Dashboard({
       { value: 'down', label: 'Down' },
       { value: 'probing', label: 'Probing' },
       { value: 'unknown', label: 'Unknown' },
+      { value: 'polling_disabled', label: 'Polling off' },
       { value: 'unmonitored', label: 'Unmonitored' },
     ],
     [],
@@ -206,30 +236,37 @@ export function Dashboard({
   );
 
   async function handleConfirmPermanentDelete() {
-    if (!deleteTarget) {
+    if (!deleteTarget || deleteLoading || deleteInFlightRef.current) {
       return;
     }
 
+    deleteInFlightRef.current = true;
     setDeleteLoading(true);
     setDeleteError(null);
     try {
-      await deleteDevice(deleteTarget.id);
       const deletedID = deleteTarget.id;
+      await deleteDevice(deletedID);
       setOrphanDevices((current) => current.filter((device) => device.id !== deletedID));
       setDeleteTarget(null);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to delete device';
       setDeleteError(message);
     } finally {
+      deleteInFlightRef.current = false;
       setDeleteLoading(false);
     }
   }
+
+  const handleClosePanel = useCallback(() => {
+    sshProfileRequestSeqRef.current += 1;
+    setPanel(null);
+  }, []);
 
   const handleSSHCredentials = useCallback((device: Device) => {
     // Fetch current credential profile assignment when opening the panel
     // (Option A: live source of truth after ssh_profile_id removal)
     setSSHPanelProfileId(undefined);
-    setPanel({ kind: 'ssh-credentials', device });
+    setPanel({ kind: 'ssh-credentials', deviceId: device.id });
     const seq = ++sshProfileRequestSeqRef.current;
     void fetchDeviceCredentialProfiles(device.id)
       .then((profiles) => {
@@ -245,15 +282,15 @@ export function Dashboard({
   }, []);
 
   const handleBackup = useCallback((device: Device) => {
-    setPanel({ kind: 'backup', device });
+    setPanel({ kind: 'backup', deviceId: device.id });
   }, []);
 
   const handleBackupHistory = useCallback((device: Device) => {
-    setPanel({ kind: 'backup-history', device });
+    setPanel({ kind: 'backup-history', deviceId: device.id });
   }, []);
 
   const handleViewConfig = useCallback((device: Device) => {
-    setPanel({ kind: 'config-viewer', device });
+    setPanel({ kind: 'config-viewer', deviceId: device.id });
   }, []);
 
   const handleDeletePermanently = useCallback((device: Device) => {
@@ -319,12 +356,14 @@ export function Dashboard({
           options={typeOptions}
           label="Type"
         />
-        <FilterSelect
-          value={areaFilter}
-          onChange={handleAreaFilterChange}
-          options={areaOptions}
-          label="Area"
-        />
+        {inventoryScope === 'all' && (
+          <FilterSelect
+            value={areaFilter}
+            onChange={handleAreaFilterChange}
+            options={areaOptions}
+            label="Area"
+          />
+        )}
 
         <div
           data-testid="devices-search-field"
@@ -419,27 +458,39 @@ export function Dashboard({
       </div>
 
       {/* Side panel */}
-      <SidePanel open={panel !== null} onClose={() => setPanel(null)} title={panelTitle}>
-        {panel?.kind === 'ssh-credentials' && (
+      <SidePanel
+        open={panel !== null && (!panelDeviceId || activePanelDevice !== null)}
+        onClose={handleClosePanel}
+        title={panelTitle}
+      >
+        {panel?.kind === 'ssh-credentials' && activePanelDevice && (
           <SSHCredentialForm
-            key={panel.device.id}
-            deviceId={panel.device.id}
+            key={activePanelDevice.id}
+            deviceId={activePanelDevice.id}
             currentProfileId={sshPanelProfileId}
             onProfileChanged={(profileId) => {
-              // Update local panel profile state so Save/Test reflect the new assignment
+              // Invalidate any in-flight profile fetch so late responses cannot overwrite the user's save.
+              sshProfileRequestSeqRef.current += 1;
               setSSHPanelProfileId(profileId);
             }}
           />
         )}
-        {panel?.kind === 'backup' && <BackupPanel device={panel.device} />}
-        {panel?.kind === 'backup-history' && (
+        {panel?.kind === 'backup' && activePanelDevice && (
+          <BackupPanel key={activePanelDevice.id} device={activePanelDevice} />
+        )}
+        {panel?.kind === 'backup-history' && activePanelDevice && (
           <BackupHistoryTable
-            deviceId={panel.device.id}
-            onViewConfig={() => setPanel({ kind: 'config-viewer', device: panel.device })}
+            key={activePanelDevice.id}
+            deviceId={activePanelDevice.id}
+            onViewConfig={() => setPanel({ kind: 'config-viewer', deviceId: activePanelDevice.id })}
           />
         )}
-        {panel?.kind === 'config-viewer' && <ConfigViewer deviceId={panel.device.id} />}
-        {panel?.kind === 'bulk-backup' && <BulkBackupPanel devices={activeDevices} />}
+        {panel?.kind === 'config-viewer' && activePanelDevice && (
+          <ConfigViewer key={activePanelDevice.id} deviceId={activePanelDevice.id} />
+        )}
+        {panel?.kind === 'bulk-backup' && (
+          <BulkBackupPanel devices={activeDevices} snapshot={activeSnapshot} />
+        )}
         {panel?.kind === 'vendor-settings' && <VendorSettingsPanel />}
       </SidePanel>
 
@@ -487,31 +538,31 @@ function SkeletonTable() {
         {[0, 1, 2, 3, 4, 5, 6, 7].map((rowNumber) => (
           <tr key={rowNumber} className={rowNumber % 2 === 0 ? '' : 'bg-surface-high/30'}>
             <td className="px-3 py-2.5">
-              <div className="h-4 w-28 bg-surface-high rounded animate-pulse" />
+              <div className="h-4 w-28 bg-surface-high rounded animate-pulse motion-reduce:animate-none" />
             </td>
             <td className="px-3 py-2.5">
-              <div className="h-4 w-24 bg-surface-high rounded animate-pulse" />
+              <div className="h-4 w-24 bg-surface-high rounded animate-pulse motion-reduce:animate-none" />
             </td>
             <td className="px-3 py-2.5">
-              <div className="h-4 w-14 bg-surface-high rounded animate-pulse" />
+              <div className="h-4 w-14 bg-surface-high rounded animate-pulse motion-reduce:animate-none" />
             </td>
             <td className="px-3 py-2.5">
-              <div className="h-4 w-20 bg-surface-high rounded animate-pulse" />
+              <div className="h-4 w-20 bg-surface-high rounded animate-pulse motion-reduce:animate-none" />
             </td>
             <td className="px-3 py-2.5">
-              <div className="h-4 w-20 bg-surface-high rounded animate-pulse" />
+              <div className="h-4 w-20 bg-surface-high rounded animate-pulse motion-reduce:animate-none" />
             </td>
             <td className="px-3 py-2.5">
-              <div className="h-4 w-8 bg-surface-high rounded animate-pulse" />
+              <div className="h-4 w-8 bg-surface-high rounded animate-pulse motion-reduce:animate-none" />
             </td>
             <td className="px-3 py-2.5">
-              <div className="h-4 w-14 bg-surface-high rounded animate-pulse" />
+              <div className="h-4 w-14 bg-surface-high rounded animate-pulse motion-reduce:animate-none" />
             </td>
             <td className="px-3 py-2.5">
-              <div className="h-4 w-20 bg-surface-high rounded animate-pulse" />
+              <div className="h-4 w-20 bg-surface-high rounded animate-pulse motion-reduce:animate-none" />
             </td>
             <td className="px-3 py-2.5">
-              <div className="h-4 w-24 bg-surface-high rounded animate-pulse" />
+              <div className="h-4 w-24 bg-surface-high rounded animate-pulse motion-reduce:animate-none" />
             </td>
           </tr>
         ))}
@@ -551,63 +602,63 @@ function DeleteOrphanDeviceDialog({
   onClose: () => void;
   onDelete: () => void;
 }) {
-  if (!device) {
-    return null;
-  }
-
-  const deviceLabel = device.hostname || device.ip || device.id;
+  const deviceLabel = device ? device.hostname || device.ip || device.id : '';
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 px-4">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="delete-orphan-device-title"
-        className="w-full max-w-md rounded-lg border border-outline bg-surface p-5 shadow-panel"
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="delete-orphan-device-title" className="text-base font-semibold text-on-bg">
-              Delete device permanently
-            </h2>
-            <p className="mt-1 text-sm text-on-bg-secondary">{deviceLabel}</p>
-          </div>
-          <button
-            type="button"
-            aria-label="Close delete device dialog"
-            onClick={onClose}
-            disabled={deleting}
-            className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-50"
-          >
-            <MaterialIcon name="close" size={18} />
-          </button>
+    <ModalDialog
+      open={device !== null}
+      onClose={onClose}
+      titleId="delete-orphan-device-title"
+      closeDisabled={deleting}
+      overlayClassName="fixed inset-0 z-40 flex items-center justify-center bg-black/40 px-4"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 id="delete-orphan-device-title" className="text-base font-semibold text-on-bg">
+            Delete device permanently
+          </h2>
+          <p className="mt-1 text-sm text-on-bg-secondary">{deviceLabel}</p>
         </div>
-
-        <p className="mt-5 text-sm text-on-bg-secondary">
-          This permanently deletes {deviceLabel} from the global inventory and cannot be undone. The
-          device is not present in any saved map.
-        </p>
-        {error && <p className="mt-3 text-sm text-status-down">{error}</p>}
-
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={deleting}
-            className="rounded-lg border border-outline px-3 py-2 text-sm font-medium text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-50"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onDelete}
-            disabled={deleting}
-            className="rounded-lg bg-status-down px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-status-down/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-          >
-            {deleting ? 'Deleting...' : 'Delete permanently'}
-          </button>
-        </div>
+        <button
+          type="button"
+          aria-label="Close delete device dialog"
+          onClick={onClose}
+          disabled={deleting}
+          className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-50"
+        >
+          <MaterialIcon name="close" size={18} />
+        </button>
       </div>
-    </div>
+
+      <p className="mt-5 text-sm text-on-bg-secondary">
+        This permanently deletes {deviceLabel} from the global inventory and cannot be undone. The
+        device is not present in any saved map.
+      </p>
+      {error && (
+        <p role="alert" className="mt-3 text-sm text-status-down">
+          {error}
+        </p>
+      )}
+
+      <div className="mt-5 flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={deleting}
+          data-autofocus=""
+          className="rounded-lg border border-outline px-3 py-2 text-sm font-medium text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-50"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={onDelete}
+          disabled={deleting}
+          className="rounded-lg bg-status-down px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-status-down/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+        >
+          {deleting ? 'Deleting...' : 'Delete permanently'}
+        </button>
+      </div>
+    </ModalDialog>
   );
 }

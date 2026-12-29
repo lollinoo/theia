@@ -2,12 +2,24 @@
  * Defines vendor settings panel behavior for the operations dashboard.
  * Keeps table, backup, and device-management responsibilities isolated by module.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { fetchVendorConfig, updateVendorConfig } from '../../api/client';
-import { type VendorConfig } from '../../types/api';
+import type { VendorConfig } from '../../types/api';
 
 interface VendorSettingsPanelProps {
   vendorName?: string;
+}
+
+function parseTemperatureScale(raw: string): { value: number | null; error: string } {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return { value: null, error: 'Temperature scale is required' };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return { value: null, error: 'Temperature scale must be a non-negative number' };
+  }
+  return { value: parsed, error: '' };
 }
 
 /** Renders the VendorSettingsPanel component within the operations dashboard. */
@@ -17,6 +29,7 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  const [scaleError, setScaleError] = useState('');
 
   // Prometheus queries
   const [promCpu, setPromCpu] = useState('');
@@ -26,14 +39,50 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
 
   // SNMP OIDs
   const [snmpTempOid, setSnmpTempOid] = useState('');
-  const [snmpTempScale, setSnmpTempScale] = useState(0.1);
+  const [snmpTempScaleDraft, setSnmpTempScaleDraft] = useState('0.1');
   const [snmpCpuOid, setSnmpCpuOid] = useState('');
   const [snmpMemUsedOid, setSnmpMemUsedOid] = useState('');
   const [snmpMemTotalOid, setSnmpMemTotalOid] = useState('');
 
+  const mountedRef = useRef(false);
+  const activeVendorRef = useRef(vendorName);
+  const saveRequestSeqRef = useRef(0);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fieldIdPrefix = useId();
+
+  const clearSavedTimer = () => {
+    if (savedTimerRef.current !== null) {
+      clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearSavedTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    activeVendorRef.current = vendorName;
+    saveRequestSeqRef.current += 1;
+    clearSavedTimer();
+
+    setLoading(true);
+    setVendor(null);
+    setSaving(false);
+    setSaved(false);
+    setError('');
+    setScaleError('');
+
     fetchVendorConfig(vendorName)
       .then((v) => {
+        if (cancelled || !mountedRef.current || activeVendorRef.current !== vendorName) {
+          return;
+        }
         setVendor(v);
         const c = v.config;
         // Prometheus
@@ -43,19 +92,42 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
         setPromUptime(c.metrics.prometheus.uptime || '');
         // SNMP
         setSnmpTempOid(c.snmp.temperature_oid || '');
-        setSnmpTempScale(c.snmp.temperature_scale || 0);
+        setSnmpTempScaleDraft(String(c.snmp.temperature_scale ?? 0));
         setSnmpCpuOid(c.snmp.cpu_oid || '');
         setSnmpMemUsedOid(c.snmp.memory_used_oid || '');
         setSnmpMemTotalOid(c.snmp.memory_total_oid || '');
       })
-      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load vendor config'))
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (cancelled || !mountedRef.current || activeVendorRef.current !== vendorName) {
+          return;
+        }
+        setError(err instanceof Error ? err.message : 'Failed to load vendor config');
+      })
+      .finally(() => {
+        if (!cancelled && mountedRef.current && activeVendorRef.current === vendorName) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [vendorName]);
 
   const handleSave = async () => {
-    if (!vendor) return;
+    if (!vendor || saving) return;
+    const parsedScale = parseTemperatureScale(snmpTempScaleDraft);
+    if (parsedScale.value === null) {
+      setScaleError(parsedScale.error);
+      return;
+    }
+
+    const requestedVendor = vendorName;
+    const requestSeq = ++saveRequestSeqRef.current;
+    clearSavedTimer();
     setSaving(true);
     setError('');
+    setScaleError('');
     setSaved(false);
     try {
       const updated: VendorConfig['config'] = {
@@ -70,21 +142,47 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
         },
         snmp: {
           temperature_oid: snmpTempOid,
-          temperature_scale: snmpTempScale,
+          temperature_scale: parsedScale.value,
           cpu_oid: snmpCpuOid,
           memory_used_oid: snmpMemUsedOid,
           memory_total_oid: snmpMemTotalOid,
         },
         backup: vendor.config.backup,
       };
-      const result = await updateVendorConfig(vendorName, updated);
+      const result = await updateVendorConfig(requestedVendor, updated);
+      if (
+        !mountedRef.current ||
+        activeVendorRef.current !== requestedVendor ||
+        saveRequestSeqRef.current !== requestSeq
+      ) {
+        return;
+      }
       setVendor(result);
+      setSnmpTempScaleDraft(String(result.config.snmp.temperature_scale ?? parsedScale.value));
       setSaved(true);
-      setTimeout(() => setSaved(false), 3000);
+      savedTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) {
+          setSaved(false);
+        }
+        savedTimerRef.current = null;
+      }, 3000);
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        activeVendorRef.current !== requestedVendor ||
+        saveRequestSeqRef.current !== requestSeq
+      ) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Failed to save');
     } finally {
-      setSaving(false);
+      if (
+        mountedRef.current &&
+        activeVendorRef.current === requestedVendor &&
+        saveRequestSeqRef.current === requestSeq
+      ) {
+        setSaving(false);
+      }
     }
   };
 
@@ -98,6 +196,18 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
   }
 
   if (!vendor) {
+    if (error) {
+      return (
+        <div className="p-4">
+          <div
+            role="alert"
+            className="rounded-md border border-status-down/20 bg-status-down/5 p-3 text-xs text-status-down"
+          >
+            {error}
+          </div>
+        </div>
+      );
+    }
     return <div className="text-xs text-on-bg-secondary p-4">Vendor not found</div>;
   }
 
@@ -116,32 +226,44 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
         </p>
         <div className="space-y-2">
           <div>
-            <label className={labelClass}>CPU</label>
+            <label htmlFor={`${fieldIdPrefix}-prom-cpu`} className={labelClass}>
+              CPU
+            </label>
             <textarea
+              id={`${fieldIdPrefix}-prom-cpu`}
               value={promCpu}
               onChange={(e) => setPromCpu(e.target.value)}
               className={textareaClass}
             />
           </div>
           <div>
-            <label className={labelClass}>Memory</label>
+            <label htmlFor={`${fieldIdPrefix}-prom-memory`} className={labelClass}>
+              Memory
+            </label>
             <textarea
+              id={`${fieldIdPrefix}-prom-memory`}
               value={promMemory}
               onChange={(e) => setPromMemory(e.target.value)}
               className={textareaClass}
             />
           </div>
           <div>
-            <label className={labelClass}>Temperature</label>
+            <label htmlFor={`${fieldIdPrefix}-prom-temp`} className={labelClass}>
+              Temperature
+            </label>
             <textarea
+              id={`${fieldIdPrefix}-prom-temp`}
               value={promTemp}
               onChange={(e) => setPromTemp(e.target.value)}
               className={textareaClass}
             />
           </div>
           <div>
-            <label className={labelClass}>Uptime</label>
+            <label htmlFor={`${fieldIdPrefix}-prom-uptime`} className={labelClass}>
+              Uptime
+            </label>
             <textarea
+              id={`${fieldIdPrefix}-prom-uptime`}
               value={promUptime}
               onChange={(e) => setPromUptime(e.target.value)}
               className={textareaClass}
@@ -157,8 +279,11 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
         </div>
         <div className="space-y-2">
           <div>
-            <label className={labelClass}>Temperature OID</label>
+            <label htmlFor={`${fieldIdPrefix}-snmp-temp-oid`} className={labelClass}>
+              Temperature OID
+            </label>
             <input
+              id={`${fieldIdPrefix}-snmp-temp-oid`}
               type="text"
               value={snmpTempOid}
               onChange={(e) => setSnmpTempOid(e.target.value)}
@@ -166,18 +291,39 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
             />
           </div>
           <div>
-            <label className={labelClass}>Temperature Scale</label>
+            <label htmlFor={`${fieldIdPrefix}-snmp-temp-scale`} className={labelClass}>
+              Temperature Scale
+            </label>
             <input
-              type="number"
-              step="0.01"
-              value={snmpTempScale}
-              onChange={(e) => setSnmpTempScale(parseFloat(e.target.value) || 0)}
+              id={`${fieldIdPrefix}-snmp-temp-scale`}
+              type="text"
+              inputMode="decimal"
+              value={snmpTempScaleDraft}
+              onChange={(e) => {
+                const nextValue = e.target.value;
+                setSnmpTempScaleDraft(nextValue);
+                if (scaleError && parseTemperatureScale(nextValue).value !== null) {
+                  setScaleError('');
+                }
+              }}
+              onBlur={() => {
+                setScaleError(parseTemperatureScale(snmpTempScaleDraft).error);
+              }}
+              aria-invalid={scaleError !== ''}
               className={inputClass}
             />
+            {scaleError && (
+              <p role="alert" className="mt-1 text-[10px] text-status-down">
+                {scaleError}
+              </p>
+            )}
           </div>
           <div>
-            <label className={labelClass}>CPU OID</label>
+            <label htmlFor={`${fieldIdPrefix}-snmp-cpu-oid`} className={labelClass}>
+              CPU OID
+            </label>
             <input
+              id={`${fieldIdPrefix}-snmp-cpu-oid`}
               type="text"
               value={snmpCpuOid}
               onChange={(e) => setSnmpCpuOid(e.target.value)}
@@ -185,8 +331,11 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
             />
           </div>
           <div>
-            <label className={labelClass}>Memory Used OID</label>
+            <label htmlFor={`${fieldIdPrefix}-snmp-mem-used-oid`} className={labelClass}>
+              Memory Used OID
+            </label>
             <input
+              id={`${fieldIdPrefix}-snmp-mem-used-oid`}
               type="text"
               value={snmpMemUsedOid}
               onChange={(e) => setSnmpMemUsedOid(e.target.value)}
@@ -194,8 +343,11 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
             />
           </div>
           <div>
-            <label className={labelClass}>Memory Total OID</label>
+            <label htmlFor={`${fieldIdPrefix}-snmp-mem-total-oid`} className={labelClass}>
+              Memory Total OID
+            </label>
             <input
+              id={`${fieldIdPrefix}-snmp-mem-total-oid`}
               type="text"
               value={snmpMemTotalOid}
               onChange={(e) => setSnmpMemTotalOid(e.target.value)}
@@ -224,7 +376,10 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
 
       {/* Actions */}
       {error && (
-        <div className="rounded-md border border-status-down/20 bg-status-down/5 p-3 text-xs text-status-down">
+        <div
+          role="alert"
+          className="rounded-md border border-status-down/20 bg-status-down/5 p-3 text-xs text-status-down"
+        >
           {error}
         </div>
       )}
@@ -232,7 +387,9 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
       <div className="flex gap-2">
         <button
           type="button"
-          onClick={handleSave}
+          onClick={() => {
+            void handleSave();
+          }}
           disabled={saving}
           className="flex-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50 transition-colors"
         >

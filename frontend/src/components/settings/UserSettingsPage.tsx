@@ -2,7 +2,7 @@
  * Defines user settings page behavior for settings screens.
  * Keeps validation, saved-state display, and defaults close to the controls that use them.
  */
-import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   type BridgeConnectorDownload,
   type BridgeCredentialMetadata,
@@ -15,13 +15,14 @@ import {
   type UserSettingsResponse,
   updateUserSettings,
 } from '../../api/client';
+import { useAuth } from '../../contexts/AuthContext';
+import { copyTextToClipboard } from '../../utils/clipboard';
+import { formatTimestamp } from '../../utils/freshness';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { MaterialIcon } from '../MaterialIcon';
 
 function formatDate(value?: string): string {
-  if (!value) return 'Never';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString();
+  return formatTimestamp(value, 'Never');
 }
 
 function credentialStatus(credential?: BridgeCredentialMetadata): string {
@@ -100,84 +101,102 @@ function withCurrentOption(
   return [{ value: current, label: current }, ...options];
 }
 
-async function copyTextToClipboard(value: string): Promise<void> {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(value);
-      return;
-    } catch {
-      // Fall back below when the browser exposes Clipboard API but blocks it.
-    }
-  }
-
-  if (!copyTextWithTextarea(value)) {
-    throw new Error('clipboard unavailable');
-  }
-}
-
-function copyTextWithTextarea(value: string): boolean {
-  if (typeof document.execCommand !== 'function') {
-    return false;
-  }
-  const textarea = document.createElement('textarea');
-  textarea.value = value;
-  textarea.setAttribute('readonly', 'true');
-  textarea.style.position = 'fixed';
-  textarea.style.left = '-9999px';
-  textarea.style.top = '0';
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  try {
-    return document.execCommand('copy');
-  } finally {
-    document.body.removeChild(textarea);
-  }
-}
-
 /** Renders the UserSettingsPage component within the settings workflow. */
 export function UserSettingsPage() {
+  const { refresh } = useAuth();
   const [settings, setSettings] = useState<UserSettingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [loadingConfig, setLoadingConfig] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [oneTimeSecret, setOneTimeSecret] = useState<string | null>(null);
   const [configSnippet, setConfigSnippet] = useState('');
   const [connectorDownloads, setConnectorDownloads] = useState<BridgeConnectorDownload[]>([]);
+  const [profileForm, setProfileForm] = useState({
+    display_name: '',
+    username: '',
+    email: '',
+    timezone: 'UTC',
+    locale: 'en-US',
+  });
   const [passwordForm, setPasswordForm] = useState({ current_password: '', new_password: '' });
   const [bridgeMenuOpen, setBridgeMenuOpen] = useState(false);
+  const [pendingSecretAction, setPendingSecretAction] = useState<'rotate' | 'revoke' | null>(null);
   const [useGlobalBridgePort, setUseGlobalBridgePort] = useState(true);
   const [bridgePortDraft, setBridgePortDraft] = useState('1337');
   const [secretCopyStatus, setSecretCopyStatus] = useState<'idle' | 'copied'>('idle');
+
+  const currentPasswordId = useId();
+  const newPasswordId = useId();
   const bridgeMenuRef = useRef<HTMLDivElement | null>(null);
   const secretCopyFeedbackTimeoutRef = useRef<number | null>(null);
+  const mountedRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const savingRef = useRef(false);
 
-  function applySettings(next: UserSettingsResponse) {
+  const applySettings = useCallback((next: UserSettingsResponse) => {
     const override = next.preferences.bridge_port_override;
     setSettings(next);
+    setProfileForm({
+      display_name: next.user.display_name ?? '',
+      username: next.user.username ?? '',
+      email: next.user.email ?? '',
+      timezone: next.preferences.timezone || 'UTC',
+      locale: next.preferences.locale || 'en-US',
+    });
     setUseGlobalBridgePort(override == null);
     setBridgePortDraft(String(override ?? next.preferences.bridge_port ?? 1337));
-  }
+  }, []);
 
-  function clearSecretCopyFeedbackTimeout() {
+  const clearSecretCopyFeedbackTimeout = useCallback(() => {
     if (secretCopyFeedbackTimeoutRef.current !== null) {
       window.clearTimeout(secretCopyFeedbackTimeoutRef.current);
       secretCopyFeedbackTimeoutRef.current = null;
     }
-  }
+  }, []);
+
+  const loadInitialSettings = useCallback(() => {
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setLoadError(null);
+    setError(null);
+
+    fetchUserSettings()
+      .then((next) => {
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        applySettings(next);
+      })
+      .catch((err: unknown) => {
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        setLoadError(err instanceof Error ? err.message : 'Failed to load settings');
+      })
+      .finally(() => {
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        setLoading(false);
+      });
+
+    fetchBridgeConnectorConfig()
+      .then((result) => {
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        setConnectorDownloads(result.downloads);
+      })
+      .catch(() => {
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        setConnectorDownloads([]);
+      });
+  }, [applySettings]);
 
   useEffect(() => {
-    fetchUserSettings()
-      .then(applySettings)
-      .catch((err: unknown) =>
-        setError(err instanceof Error ? err.message : 'Failed to load settings'),
-      )
-      .finally(() => setLoading(false));
-    fetchBridgeConnectorConfig()
-      .then((result) => setConnectorDownloads(result.downloads))
-      .catch(() => setConnectorDownloads([]));
-  }, []);
+    mountedRef.current = true;
+    loadInitialSettings();
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      clearSecretCopyFeedbackTimeout();
+    };
+  }, [clearSecretCopyFeedbackTimeout, loadInitialSettings]);
 
   useEffect(() => {
     if (!bridgeMenuOpen) return;
@@ -201,10 +220,6 @@ export function UserSettingsPage() {
     };
   }, [bridgeMenuOpen]);
 
-  useEffect(() => {
-    return clearSecretCopyFeedbackTimeout;
-  }, []);
-
   const profile = useMemo(() => {
     return {
       display_name: settings?.user.display_name ?? '',
@@ -218,85 +233,126 @@ export function UserSettingsPage() {
   }, [settings]);
 
   const timezoneSelectOptions = useMemo(
-    () => withCurrentOption(timezoneOptions, profile.timezone),
-    [profile.timezone],
+    () => withCurrentOption(timezoneOptions, profileForm.timezone),
+    [profileForm.timezone],
   );
   const localeSelectOptions = useMemo(
-    () => withCurrentOption(localeOptions, profile.locale),
-    [profile.locale],
+    () => withCurrentOption(localeOptions, profileForm.locale),
+    [profileForm.locale],
   );
 
   async function reload() {
     const next = await fetchUserSettings();
-    applySettings(next);
+    if (mountedRef.current) {
+      applySettings(next);
+    }
     return next;
   }
 
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    if (saving || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     setMessage(null);
     try {
       const next = await updateUserSettings({
-        display_name: String(form.get('display_name') ?? ''),
-        username: String(form.get('username') ?? ''),
-        email: String(form.get('email') ?? ''),
-        timezone: String(form.get('timezone') ?? ''),
-        locale: String(form.get('locale') ?? ''),
+        display_name: profileForm.display_name,
+        username: profileForm.username,
+        email: profileForm.email,
+        timezone: profileForm.timezone,
+        locale: profileForm.locale,
       });
+      if (!mountedRef.current) return;
       applySettings(next);
+      await refresh();
+      if (!mountedRef.current) return;
       setMessage('Settings saved');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save settings');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Failed to save settings');
+      }
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   }
 
   async function saveBridgePort(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSaving(true);
+    if (saving || savingRef.current) return;
     setError(null);
     setMessage(null);
+    const parsedBridgePort = Number.parseInt(bridgePortDraft, 10);
+    const invalidBridgePort =
+      !/^\d+$/.test(bridgePortDraft.trim()) ||
+      Number.isNaN(parsedBridgePort) ||
+      parsedBridgePort < 1 ||
+      parsedBridgePort > 65535;
+    if (!useGlobalBridgePort && invalidBridgePort) {
+      setError('Bridge port must be between 1 and 65535');
+      return;
+    }
+
+    savingRef.current = true;
+    setSaving(true);
     try {
-      const parsedBridgePort = Number.parseInt(bridgePortDraft, 10);
-      const invalidBridgePort =
-        Number.isNaN(parsedBridgePort) || parsedBridgePort < 1 || parsedBridgePort > 65535;
-      if (!useGlobalBridgePort && invalidBridgePort) {
-        setError('Bridge port must be between 1 and 65535');
-        return;
-      }
       const next = await updateUserSettings({
         bridge_port_override: useGlobalBridgePort ? null : parsedBridgePort,
       });
+      if (!mountedRef.current) return;
       applySettings(next);
+      setConfigSnippet('');
       setMessage('Bridge port saved');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save Bridge port');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Failed to save Bridge port');
+      }
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   }
 
   async function submitPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSaving(true);
+    if (saving || savingRef.current) return;
     setError(null);
     setMessage(null);
+    if (passwordForm.current_password.trim() === '' || passwordForm.new_password.trim() === '') {
+      setError('Current password and new password are required');
+      return;
+    }
+
+    savingRef.current = true;
+    setSaving(true);
     try {
       await changePassword(passwordForm);
+      if (!mountedRef.current) return;
       setPasswordForm({ current_password: '', new_password: '' });
+      await reload();
+      if (!mountedRef.current) return;
       setMessage('Password changed');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to change password');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Failed to change password');
+      }
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   }
 
   async function handleSecret(action: 'generate' | 'rotate' | 'revoke') {
+    if (saving || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     setMessage(null);
@@ -306,34 +362,55 @@ export function UserSettingsPage() {
     try {
       if (action === 'generate') {
         const result = await generateBridgeSecret();
+        if (!mountedRef.current) return;
         setOneTimeSecret(result.secret);
       } else if (action === 'rotate') {
         const result = await rotateBridgeSecret();
+        if (!mountedRef.current) return;
         setOneTimeSecret(result.secret);
       } else {
         await revokeBridgeSecret();
+        if (!mountedRef.current) return;
         setOneTimeSecret(null);
       }
+      setConfigSnippet('');
       await reload();
+      if (!mountedRef.current) return;
       setMessage(
         action === 'revoke'
           ? 'Bridge Secret revoked'
           : 'Copy the Bridge Secret now. You will not be able to see it again.',
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bridge Secret operation failed');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Bridge Secret operation failed');
+      }
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+        setPendingSecretAction(null);
+      }
     }
   }
 
   async function loadConfigSnippet() {
+    if (loadingConfig) return;
+    setLoadingConfig(true);
+    setError(null);
     try {
       const result = await fetchBridgeConnectorConfig();
+      if (!mountedRef.current) return;
       setConnectorDownloads(result.downloads);
       setConfigSnippet(JSON.stringify(result.config, null, 2));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load connector config');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Failed to load connector config');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoadingConfig(false);
+      }
     }
   }
 
@@ -342,17 +419,27 @@ export function UserSettingsPage() {
     setMessage(null);
     try {
       await copyTextToClipboard(secret);
+      if (!mountedRef.current) return;
       clearSecretCopyFeedbackTimeout();
       setSecretCopyStatus('copied');
       secretCopyFeedbackTimeoutRef.current = window.setTimeout(() => {
+        if (!mountedRef.current) return;
         setSecretCopyStatus('idle');
         secretCopyFeedbackTimeoutRef.current = null;
       }, 1500);
       setMessage('Bridge Secret copied');
     } catch {
-      setSecretCopyStatus('idle');
-      setError('Failed to copy Bridge Secret');
+      if (mountedRef.current) {
+        setSecretCopyStatus('idle');
+        setError('Failed to copy Bridge Secret');
+      }
     }
+  }
+
+  function dismissOneTimeSecret() {
+    clearSecretCopyFeedbackTimeout();
+    setSecretCopyStatus('idle');
+    setOneTimeSecret(null);
   }
 
   function openLocalConnectorSetup() {
@@ -368,8 +455,25 @@ export function UserSettingsPage() {
     );
   }
 
-  const credential = settings?.bridge.credential;
-  const configured = settings?.bridge.configured === true;
+  if (settings === null) {
+    return (
+      <main className="min-h-full px-4 pb-10 pt-24 text-on-bg sm:px-8">
+        <div className="mx-auto flex max-w-2xl flex-col gap-4 rounded-lg border border-critical/40 bg-critical/10 p-5">
+          <div role="alert" className="text-sm text-critical">
+            {loadError ?? 'Failed to load settings'}
+          </div>
+          <div>
+            <button type="button" onClick={loadInitialSettings} className="theia-button-secondary">
+              Retry
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  const credential = settings.bridge.credential;
+  const configured = settings.bridge.configured === true;
   const bridgeStatus = credentialStatus(credential);
   const activeCredential = bridgeStatus === 'Active';
   const downloadTargets =
@@ -397,6 +501,7 @@ export function UserSettingsPage() {
 
         {(message || error) && (
           <div
+            role={error ? 'alert' : 'status'}
             className={`rounded-lg border px-4 py-3 text-sm ${
               error
                 ? 'border-critical/40 bg-critical/10 text-critical'
@@ -432,26 +537,62 @@ export function UserSettingsPage() {
                   <span className="text-on-bg-secondary">Display name</span>
                   <input
                     name="display_name"
-                    defaultValue={profile.display_name}
+                    value={profileForm.display_name}
+                    disabled={saving}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({
+                        ...current,
+                        display_name: event.target.value,
+                      }))
+                    }
                     className="theia-input"
                   />
                 </label>
                 <label className="grid gap-1 text-sm">
                   <span className="text-on-bg-secondary">Username</span>
-                  <input name="username" defaultValue={profile.username} className="theia-input" />
+                  <input
+                    name="username"
+                    value={profileForm.username}
+                    disabled={saving}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({
+                        ...current,
+                        username: event.target.value,
+                      }))
+                    }
+                    className="theia-input"
+                  />
                 </label>
                 <label className="grid gap-1 text-sm">
                   <span className="text-on-bg-secondary">Email</span>
                   <input
                     name="email"
                     type="email"
-                    defaultValue={profile.email}
+                    value={profileForm.email}
+                    disabled={saving}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({
+                        ...current,
+                        email: event.target.value,
+                      }))
+                    }
                     className="theia-input"
                   />
                 </label>
                 <label className="grid gap-1 text-sm">
                   <span className="text-on-bg-secondary">Timezone</span>
-                  <select name="timezone" defaultValue={profile.timezone} className="theia-input">
+                  <select
+                    name="timezone"
+                    value={profileForm.timezone}
+                    disabled={saving}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({
+                        ...current,
+                        timezone: event.target.value,
+                      }))
+                    }
+                    className="theia-input"
+                  >
                     {timezoneSelectOptions.map((option) => (
                       <option key={option.value} value={option.value}>
                         {option.label}
@@ -461,7 +602,18 @@ export function UserSettingsPage() {
                 </label>
                 <label className="grid gap-1 text-sm">
                   <span className="text-on-bg-secondary">Locale</span>
-                  <select name="locale" defaultValue={profile.locale} className="theia-input">
+                  <select
+                    name="locale"
+                    value={profileForm.locale}
+                    disabled={saving}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({
+                        ...current,
+                        locale: event.target.value,
+                      }))
+                    }
+                    className="theia-input"
+                  >
                     {localeSelectOptions.map((option) => (
                       <option key={option.value} value={option.value}>
                         {option.label}
@@ -499,42 +651,58 @@ export function UserSettingsPage() {
                 <div className="grid gap-3 text-sm text-on-bg-secondary sm:border-r sm:border-outline-subtle sm:pr-4">
                   <div>
                     <span className="block text-xs uppercase text-on-bg-muted">Last login</span>
-                    <span className="text-on-bg">{formatDate(settings?.user.last_login_at)}</span>
+                    <span className="text-on-bg">{formatDate(settings.user.last_login_at)}</span>
                   </div>
                   <div>
                     <span className="block text-xs uppercase text-on-bg-muted">
                       Password changed
                     </span>
                     <span className="text-on-bg">
-                      {formatDate(settings?.user.password_changed_at)}
+                      {formatDate(settings.user.password_changed_at)}
                     </span>
                   </div>
                 </div>
-                <form className="grid gap-3" onSubmit={submitPassword}>
-                  <input
-                    className="theia-input"
-                    type="password"
-                    placeholder="Current password"
-                    value={passwordForm.current_password}
-                    onChange={(event) =>
-                      setPasswordForm((current) => ({
-                        ...current,
-                        current_password: event.target.value,
-                      }))
-                    }
-                  />
-                  <input
-                    className="theia-input"
-                    type="password"
-                    placeholder="New password"
-                    value={passwordForm.new_password}
-                    onChange={(event) =>
-                      setPasswordForm((current) => ({
-                        ...current,
-                        new_password: event.target.value,
-                      }))
-                    }
-                  />
+                <form className="grid gap-3" noValidate onSubmit={submitPassword}>
+                  <div className="grid gap-1 text-sm">
+                    <label htmlFor={currentPasswordId} className="text-on-bg-secondary">
+                      Current password
+                    </label>
+                    <input
+                      id={currentPasswordId}
+                      className="theia-input"
+                      type="password"
+                      autoComplete="current-password"
+                      placeholder="Current password"
+                      disabled={saving}
+                      value={passwordForm.current_password}
+                      onChange={(event) =>
+                        setPasswordForm((current) => ({
+                          ...current,
+                          current_password: event.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                  <div className="grid gap-1 text-sm">
+                    <label htmlFor={newPasswordId} className="text-on-bg-secondary">
+                      New password
+                    </label>
+                    <input
+                      id={newPasswordId}
+                      className="theia-input"
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder="New password"
+                      disabled={saving}
+                      value={passwordForm.new_password}
+                      onChange={(event) =>
+                        setPasswordForm((current) => ({
+                          ...current,
+                          new_password: event.target.value,
+                        }))
+                      }
+                    />
+                  </div>
                   <button type="submit" disabled={saving} className="theia-button-secondary">
                     Change Password
                   </button>
@@ -581,6 +749,7 @@ export function UserSettingsPage() {
                   <input
                     type="checkbox"
                     checked={useGlobalBridgePort}
+                    disabled={saving}
                     className="h-4 w-4 accent-primary"
                     onChange={(event) => {
                       const checked = event.target.checked;
@@ -603,7 +772,7 @@ export function UserSettingsPage() {
                   min={1}
                   max={65535}
                   value={bridgePortDraft}
-                  disabled={useGlobalBridgePort}
+                  disabled={useGlobalBridgePort || saving}
                   onChange={(event) => setBridgePortDraft(event.target.value)}
                   className="theia-input font-mono"
                 />
@@ -636,8 +805,18 @@ export function UserSettingsPage() {
 
             {oneTimeSecret && (
               <div className="mt-4 rounded-lg border border-warning/50 bg-warning/10 p-3">
-                <div className="text-sm font-semibold">
-                  Copy this now. You will not be able to see it again.
+                <div className="flex items-start justify-between gap-2">
+                  <div className="text-sm font-semibold">
+                    Copy this now. You will not be able to see it again.
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Dismiss Bridge Secret"
+                    onClick={dismissOneTimeSecret}
+                    className="rounded px-2 py-0.5 text-xs font-medium text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  >
+                    Dismiss
+                  </button>
                 </div>
                 <div className="mt-2 flex gap-2">
                   <code className="min-w-0 flex-1 overflow-x-auto rounded bg-surface-container-high px-3 py-2 text-sm">
@@ -702,7 +881,10 @@ export function UserSettingsPage() {
                           type="button"
                           role="menuitem"
                           className={bridgeMenuItemClass}
-                          onClick={() => void handleSecret('rotate')}
+                          onClick={() => {
+                            setBridgeMenuOpen(false);
+                            setPendingSecretAction('rotate');
+                          }}
                         >
                           <MaterialIcon name="sync" className="text-[18px]" />
                           <span className="min-w-0 flex-1 truncate">Rotate Secret</span>
@@ -711,7 +893,10 @@ export function UserSettingsPage() {
                           type="button"
                           role="menuitem"
                           className={bridgeMenuDangerItemClass}
-                          onClick={() => void handleSecret('revoke')}
+                          onClick={() => {
+                            setBridgeMenuOpen(false);
+                            setPendingSecretAction('revoke');
+                          }}
                         >
                           <MaterialIcon name="delete" className="text-[18px]" />
                           <span className="min-w-0 flex-1 truncate">Revoke Secret</span>
@@ -754,10 +939,11 @@ export function UserSettingsPage() {
               )}
               <button
                 type="button"
+                disabled={loadingConfig}
                 className="theia-button-secondary"
                 onClick={() => void loadConfigSnippet()}
               >
-                Show Config
+                {loadingConfig ? 'Loading Config...' : 'Show Config'}
               </button>
               <button
                 type="button"
@@ -777,8 +963,37 @@ export function UserSettingsPage() {
           </section>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={pendingSecretAction !== null}
+        title={pendingSecretAction === 'rotate' ? 'Rotate Bridge Secret' : 'Revoke Bridge Secret'}
+        message={
+          pendingSecretAction === 'rotate'
+            ? 'Rotating this secret immediately invalidates your active WinBox Bridge Connector credential. Local WinBox connectivity will stop until you update the connector with the new secret.'
+            : 'Revoking this secret immediately invalidates your active WinBox Bridge Connector credential and disconnects local WinBox access until a new secret is generated.'
+        }
+        confirmLabel={
+          pendingSecretAction === 'rotate'
+            ? saving
+              ? 'Rotating...'
+              : 'Rotate Secret'
+            : saving
+              ? 'Revoking...'
+              : 'Revoke Secret'
+        }
+        tone="danger"
+        busy={saving}
+        onConfirm={() => {
+          if (pendingSecretAction) {
+            void handleSecret(pendingSecretAction);
+          }
+        }}
+        onCancel={() => {
+          if (!saving) {
+            setPendingSecretAction(null);
+          }
+        }}
+      />
     </main>
   );
 }
-
-export default UserSettingsPage;

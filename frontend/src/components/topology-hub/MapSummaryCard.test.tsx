@@ -66,6 +66,8 @@ describe('MapSummaryCard', () => {
     const selectButton = screen.getByRole('button', { name: 'Select map Backbone' });
     expect(selectButton.className).toContain('absolute');
     expect(selectButton.className).toContain('inset-0');
+    expect(selectButton).toHaveAttribute('aria-pressed', 'true');
+    expect(selectButton).toHaveAttribute('aria-current', 'true');
 
     fireEvent.click(selectButton);
     expect(onSelect).toHaveBeenCalledWith(map);
@@ -97,6 +99,13 @@ describe('MapSummaryCard', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Open map Default' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Select map Default' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    expect(screen.getByRole('button', { name: 'Select map Default' })).not.toHaveAttribute(
+      'aria-current',
+    );
     expect(screen.getByRole('button', { name: 'Rename Default' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Duplicate Default' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Delete Default' })).not.toBeInTheDocument();

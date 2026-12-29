@@ -2,6 +2,7 @@
  * Defines polling settings section behavior for settings screens.
  * Keeps validation, saved-state display, and defaults close to the controls that use them.
  */
+import { memo } from 'react';
 import { SavedIndicator } from './SavedIndicator';
 import type { WorkerSetting, WorkerSettingKey } from './settingsConstants';
 import { POLLING_PRESETS } from './settingsConstants';
@@ -19,7 +20,8 @@ interface PollingSettingsSectionProps {
   workerSectionOpen: boolean;
   workerSettings: Record<WorkerSettingKey, string>;
   savedWorkerSettings: Record<WorkerSettingKey, boolean>;
-  fieldErrors: Record<string, string>;
+  fieldErrors: Partial<Record<WorkerSettingKey, string>>;
+  disabled?: boolean;
   onPollingPresetChange: (value: string) => void;
   onCustomPollingChange: (value: string) => void;
   onCustomPollingBlur: () => void;
@@ -31,7 +33,7 @@ interface PollingSettingsSectionProps {
 }
 
 /** Renders the PollingSettingsSection component within the settings workflow. */
-export function PollingSettingsSection({
+export const PollingSettingsSection = memo(function PollingSettingsSection({
   pollingValue,
   customPolling,
   networkProbePorts,
@@ -43,6 +45,7 @@ export function PollingSettingsSection({
   workerSettings,
   savedWorkerSettings,
   fieldErrors,
+  disabled = false,
   onPollingPresetChange,
   onCustomPollingChange,
   onCustomPollingBlur,
@@ -61,6 +64,7 @@ export function PollingSettingsSection({
         </span>
         <select
           value={pollingValue}
+          disabled={disabled}
           onChange={(e) => onPollingPresetChange(e.target.value)}
           className={controlClass()}
         >
@@ -85,6 +89,7 @@ export function PollingSettingsSection({
                 max={3600}
                 value={customPolling}
                 placeholder="Seconds (5-3600)"
+                disabled={disabled}
                 onChange={(e) => onCustomPollingChange(e.target.value)}
                 onBlur={onCustomPollingBlur}
                 className={controlClass(Boolean(customPollingError))}
@@ -110,6 +115,7 @@ export function PollingSettingsSection({
           inputMode="numeric"
           value={networkProbePorts}
           placeholder="22,8291,80,443"
+          disabled={disabled}
           onChange={(e) => onNetworkProbePortsChange(e.target.value)}
           onBlur={onNetworkProbePortsBlur}
           className={controlClass(Boolean(networkProbePortsError))}
@@ -124,10 +130,11 @@ export function PollingSettingsSection({
         workerSettings={workerSettings}
         savedWorkerSettings={savedWorkerSettings}
         fieldErrors={fieldErrors}
+        disabled={disabled}
         onToggle={onWorkerSectionToggle}
         onSettingChange={onWorkerSettingChange}
         onSettingBlur={onWorkerSettingBlur}
       />
     </div>
   );
-}
+});

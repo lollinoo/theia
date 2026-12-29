@@ -13,6 +13,7 @@ import {
   type BulkBackupRunStatus,
   type BulkOperationStatus,
 } from '../types/api';
+import { sanitizeDownloadUrl } from '../utils/downloadUrl';
 import { finiteNumberField, recordField } from './parsers';
 
 // parseBackupFile normalizes backup file rows while preserving empty-string and zero defaults.
@@ -186,10 +187,11 @@ export function parseBackupFileContent(
   const data = recordField(value) ?? {};
   const content = typeof data.content === 'string' ? data.content : '';
   const inline = data.inline !== false;
-  const downloadURL =
-    typeof data.download_url === 'string' && data.download_url
-      ? data.download_url
-      : fallbackDownloadUrl;
+  const safeFallback = sanitizeDownloadUrl(fallbackDownloadUrl, '');
+  const downloadURL = sanitizeDownloadUrl(
+    typeof data.download_url === 'string' ? data.download_url : null,
+    safeFallback,
+  );
   const reason = typeof data.reason === 'string' ? data.reason : undefined;
 
   return {

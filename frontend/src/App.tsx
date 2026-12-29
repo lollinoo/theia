@@ -135,11 +135,14 @@ function App() {
   const [canvasMapsError, setCanvasMapsError] = useState<string | null>(null);
   const [createMapDialogOpen, setCreateMapDialogOpen] = useState(false);
   const [createMapSourceArea, setCreateMapSourceArea] = useState<Area | null>(null);
+  const [createMapLoading, setCreateMapLoading] = useState(false);
   const [renameMapSource, setRenameMapSource] = useState<CanvasMap | null>(null);
   const [renameMapLoading, setRenameMapLoading] = useState(false);
   const [duplicateMapSource, setDuplicateMapSource] = useState<CanvasMap | null>(null);
+  const [duplicateMapLoading, setDuplicateMapLoading] = useState(false);
   const [deleteMapSource, setDeleteMapSource] = useState<CanvasMap | null>(null);
   const [deleteMapLoading, setDeleteMapLoading] = useState(false);
+  const [mapDialogError, setMapDialogError] = useState<string | null>(null);
   const [fitViewRevision, setFitViewRevision] = useState(0);
   const [topologyRefreshRevision, setTopologyRefreshRevision] = useState(0);
   const [importedNodePlacementRequest, setImportedNodePlacementRequest] =
@@ -420,45 +423,57 @@ function App() {
   }, []);
 
   const handleCreateMapFromArea = useCallback((area: Area) => {
+    setMapDialogError(null);
     setCanvasMapsError(null);
     setCreateMapSourceArea(area);
     setCreateMapDialogOpen(true);
   }, []);
 
   const handleCreateEmptyMap = useCallback(() => {
+    setMapDialogError(null);
     setCanvasMapsError(null);
     setCreateMapSourceArea(null);
     setCreateMapDialogOpen(true);
   }, []);
 
   const handleDuplicateMap = useCallback((map: CanvasMap) => {
+    setMapDialogError(null);
     setCanvasMapsError(null);
     setDuplicateMapSource(map);
   }, []);
 
   const handleRenameMap = useCallback((map: CanvasMap) => {
+    setMapDialogError(null);
     setCanvasMapsError(null);
     setRenameMapSource(map);
   }, []);
 
   const handleCloseCreateMapDialog = useCallback(() => {
-    setCreateMapDialogOpen(false);
-    setCreateMapSourceArea(null);
-  }, []);
+    if (!createMapLoading) {
+      setCreateMapDialogOpen(false);
+      setCreateMapSourceArea(null);
+      setMapDialogError(null);
+    }
+  }, [createMapLoading]);
 
   const handleCloseDuplicateMapDialog = useCallback(() => {
-    setDuplicateMapSource(null);
-  }, []);
+    if (!duplicateMapLoading) {
+      setDuplicateMapSource(null);
+      setMapDialogError(null);
+    }
+  }, [duplicateMapLoading]);
 
   const handleCloseRenameMapDialog = useCallback(() => {
     if (!renameMapLoading) {
       setRenameMapSource(null);
+      setMapDialogError(null);
     }
   }, [renameMapLoading]);
 
   const handleCloseDeleteMapDialog = useCallback(() => {
     if (!deleteMapLoading) {
       setDeleteMapSource(null);
+      setMapDialogError(null);
     }
   }, [deleteMapLoading]);
 
@@ -469,7 +484,8 @@ function App() {
       }
 
       createMapInFlightRef.current = true;
-      setCanvasMapsError(null);
+      setMapDialogError(null);
+      setCreateMapLoading(true);
 
       try {
         const sourceMapId = sourceArea
@@ -493,12 +509,14 @@ function App() {
         invalidateInFlightMapLoads();
         setCreateMapDialogOpen(false);
         setCreateMapSourceArea(null);
+        setMapDialogError(null);
         setCanvasMaps((maps) => upsertCanvasMap(maps, createdMap));
         handleOpenMap(createdMap);
       } catch (error) {
-        setCanvasMapsError(canvasMapErrorMessage(error, 'Failed to create map'));
+        setMapDialogError(canvasMapErrorMessage(error, 'Failed to create map'));
       } finally {
         createMapInFlightRef.current = false;
+        setCreateMapLoading(false);
       }
     },
     [handleOpenMap, invalidateInFlightMapLoads],
@@ -511,18 +529,21 @@ function App() {
       }
 
       duplicateMapInFlightRef.current = true;
-      setCanvasMapsError(null);
+      setMapDialogError(null);
+      setDuplicateMapLoading(true);
 
       try {
         const duplicatedMap = await duplicateCanvasMap(sourceMap.id, { name });
         invalidateInFlightMapLoads();
         setDuplicateMapSource(null);
+        setMapDialogError(null);
         setCanvasMaps((maps) => upsertCanvasMap(maps, duplicatedMap));
         handleOpenMap(duplicatedMap);
       } catch (error) {
-        setCanvasMapsError(canvasMapErrorMessage(error, 'Failed to duplicate map'));
+        setMapDialogError(canvasMapErrorMessage(error, 'Failed to duplicate map'));
       } finally {
         duplicateMapInFlightRef.current = false;
+        setDuplicateMapLoading(false);
       }
     },
     [handleOpenMap, invalidateInFlightMapLoads],
@@ -535,13 +556,14 @@ function App() {
       }
 
       renameMapInFlightRef.current = true;
-      setCanvasMapsError(null);
+      setMapDialogError(null);
       setRenameMapLoading(true);
 
       try {
         const renamedMap = await updateCanvasMap(map.id, { name });
         invalidateInFlightMapLoads();
         setRenameMapSource(null);
+        setMapDialogError(null);
         setCanvasMaps((maps) => upsertCanvasMap(maps, renamedMap));
         if (
           selectedMapIdRef.current === map.id ||
@@ -550,7 +572,7 @@ function App() {
           setSelectedMapId(renamedMap.id);
         }
       } catch (error) {
-        setCanvasMapsError(canvasMapErrorMessage(error, 'Failed to rename map'));
+        setMapDialogError(canvasMapErrorMessage(error, 'Failed to rename map'));
       } finally {
         renameMapInFlightRef.current = false;
         setRenameMapLoading(false);
@@ -586,6 +608,7 @@ function App() {
       return;
     }
 
+    setMapDialogError(null);
     setCanvasMapsError(null);
     setDeleteMapSource(map);
   }, []);
@@ -597,13 +620,14 @@ function App() {
       }
 
       deleteMapInFlightRef.current = true;
-      setCanvasMapsError(null);
+      setMapDialogError(null);
       setDeleteMapLoading(true);
 
       try {
         await deleteCanvasMap(map.id);
         invalidateInFlightMapLoads();
         setDeleteMapSource(null);
+        setMapDialogError(null);
         const remainingForFallback = canvasMapsRef.current.filter(
           (candidate) => candidate.id !== map.id,
         );
@@ -615,7 +639,7 @@ function App() {
           setCanvasTopologyAreas([]);
         }
       } catch (error) {
-        setCanvasMapsError(canvasMapErrorMessage(error, 'Failed to delete map'));
+        setMapDialogError(canvasMapErrorMessage(error, 'Failed to delete map'));
       } finally {
         deleteMapInFlightRef.current = false;
         setDeleteMapLoading(false);
@@ -667,7 +691,6 @@ function App() {
                 mapsError={canvasMapsError}
                 selectedMapId={selectedMapId}
                 selectedMapName={selectedMapName}
-                savedMapsEnabled
                 onOpenArea={handleOpenArea}
                 onSelectMap={handleSelectMapContext}
                 onOpenMap={handleOpenMap}
@@ -791,6 +814,8 @@ function App() {
             <CreateMapDialog
               open={createMapDialogOpen}
               sourceArea={createMapSourceArea}
+              submitting={createMapLoading}
+              error={mapDialogError}
               onCreate={handleCreateMap}
               onClose={handleCloseCreateMapDialog}
             />
@@ -803,6 +828,8 @@ function App() {
             <DuplicateMapDialog
               open
               sourceMap={duplicateMapSource}
+              submitting={duplicateMapLoading}
+              error={mapDialogError}
               onDuplicate={handleDuplicateMapSubmit}
               onClose={handleCloseDuplicateMapDialog}
             />
@@ -815,7 +842,8 @@ function App() {
             <RenameMapDialog
               open
               map={renameMapSource}
-              renaming={renameMapLoading}
+              submitting={renameMapLoading}
+              error={mapDialogError}
               onRename={handleRenameMapSubmit}
               onClose={handleCloseRenameMapDialog}
             />
@@ -828,7 +856,8 @@ function App() {
             <DeleteMapDialog
               open
               map={deleteMapSource}
-              deleting={deleteMapLoading}
+              submitting={deleteMapLoading}
+              error={mapDialogError}
               onDelete={handleDeleteMapConfirm}
               onClose={handleCloseDeleteMapDialog}
             />

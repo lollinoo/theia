@@ -57,17 +57,15 @@ describe('FilterSelect', () => {
     fireEvent.click(screen.getByRole('button'));
 
     // Click an option
-    const downButtons = screen.getAllByRole('button');
-    // Find the "Down" option button (not the trigger)
-    const downOption = downButtons.find((btn) => btn.textContent?.includes('Down'));
-    expect(downOption).toBeTruthy();
-    fireEvent.click(downOption!);
+    const downOption = screen.getByRole('option', { name: 'Down' });
+    expect(downOption).toHaveAttribute('aria-selected', 'false');
+    fireEvent.click(downOption);
 
     expect(onChange).toHaveBeenCalledWith('down');
 
     // Dropdown should be closed - "Up" option should no longer be visible
     // (the trigger still shows "All" since value prop hasn't changed)
-    expect(screen.queryAllByText('Up').length).toBeLessThanOrEqual(1);
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
   });
 
   it('clicking outside the dropdown closes it', () => {
@@ -138,5 +136,36 @@ describe('FilterSelect', () => {
 
     const trigger = container.querySelector('button');
     expect(trigger?.className).not.toMatch(/bg-primary/);
+  });
+
+  it('exposes listbox ARIA attributes and supports keyboard navigation and Escape (F-29)', () => {
+    const onChange = vi.fn();
+    render(<FilterSelect value="all" onChange={onChange} options={statusOptions} label="Status" />);
+
+    const trigger = screen.getByRole('button', { name: /Status:/i });
+    expect(trigger).toHaveAttribute('aria-haspopup', 'listbox');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('listbox', { name: 'Status' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+
+    // Navigate down from trigger/options and select with Enter
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const upOption = screen.getByRole('option', { name: 'Up' });
+    fireEvent.keyDown(upOption, { key: 'ArrowDown' });
+    const downOption = screen.getByRole('option', { name: 'Down' });
+    fireEvent.keyDown(downOption, { key: 'Enter' });
+
+    expect(onChange).toHaveBeenCalledWith('down');
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+
+    // Open again and dismiss with Escape
+    fireEvent.click(trigger);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
   });
 });

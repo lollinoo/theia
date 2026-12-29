@@ -2,6 +2,7 @@
  * Defines worker settings section behavior for settings screens.
  * Keeps validation, saved-state display, and defaults close to the controls that use them.
  */
+import { memo } from 'react';
 import { MaterialIcon } from '../MaterialIcon';
 import {
   WORKER_SETTING_GROUPS,
@@ -14,18 +15,20 @@ interface WorkerSettingsSectionProps {
   open: boolean;
   workerSettings: Record<WorkerSettingKey, string>;
   savedWorkerSettings: Record<WorkerSettingKey, boolean>;
-  fieldErrors: Record<string, string>;
+  fieldErrors: Partial<Record<WorkerSettingKey, string>>;
+  disabled?: boolean;
   onToggle: () => void;
   onSettingChange: (key: WorkerSettingKey, value: string) => void;
   onSettingBlur: (setting: WorkerSetting) => void;
 }
 
 /** Renders the WorkerSettingsSection component within the settings workflow. */
-export function WorkerSettingsSection({
+export const WorkerSettingsSection = memo(function WorkerSettingsSection({
   open,
   workerSettings,
   savedWorkerSettings,
   fieldErrors,
+  disabled = false,
   onToggle,
   onSettingChange,
   onSettingBlur,
@@ -62,6 +65,7 @@ export function WorkerSettingsSection({
                     value={workerSettings[setting.key]}
                     saved={savedWorkerSettings[setting.key]}
                     error={fieldErrors[setting.key]}
+                    disabled={disabled}
                     onChange={onSettingChange}
                     onBlur={onSettingBlur}
                   />
@@ -73,22 +77,24 @@ export function WorkerSettingsSection({
       )}
     </div>
   );
-}
+});
 
 interface WorkerSettingFieldProps {
   setting: WorkerSetting;
   value: string;
   saved: boolean;
   error?: string;
+  disabled: boolean;
   onChange: (key: WorkerSettingKey, value: string) => void;
   onBlur: (setting: WorkerSetting) => void;
 }
 
-function WorkerSettingField({
+const WorkerSettingField = memo(function WorkerSettingField({
   setting,
   value,
   saved,
   error,
+  disabled,
   onChange,
   onBlur,
 }: WorkerSettingFieldProps) {
@@ -108,6 +114,7 @@ function WorkerSettingField({
         max={setting.max}
         step={1}
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(setting.key, e.target.value)}
         onBlur={() => onBlur(setting)}
         className={controlClass(Boolean(error))}
@@ -118,4 +125,4 @@ function WorkerSettingField({
       {error && <p className="text-[10px] text-status-down">{error}</p>}
     </div>
   );
-}
+});

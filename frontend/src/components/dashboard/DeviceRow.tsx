@@ -14,17 +14,19 @@ export interface DeviceRowProps {
   row: RuntimeDeviceRow;
   areaMap: Map<string, Area>;
   resolvedTheme: ResolvedTheme;
-  onSSHCredentials: (device?: Device) => void;
-  onBackup: (device?: Device) => void;
-  onBackupHistory: (device?: Device) => void;
-  onViewConfig: (device?: Device) => void;
-  onDeletePermanently?: (device?: Device) => void;
+  onSSHCredentials: (device: Device) => void;
+  onBackup: (device: Device) => void;
+  onBackupHistory: (device: Device) => void;
+  onViewConfig: (device: Device) => void;
+  onDeletePermanently?: (device: Device) => void;
 }
 
 function areDeviceRowPropsEqual(prev: DeviceRowProps, next: DeviceRowProps): boolean {
   if (prev.row !== next.row) {
     if (
       prev.row.id !== next.row.id ||
+      prev.row.deviceType !== next.row.deviceType ||
+      prev.row.device !== next.row.device ||
       prev.row.displayName !== next.row.displayName ||
       prev.row.sysName !== next.row.sysName ||
       prev.row.ip !== next.row.ip ||
@@ -43,7 +45,11 @@ function areDeviceRowPropsEqual(prev: DeviceRowProps, next: DeviceRowProps): boo
   return (
     prev.resolvedTheme === next.resolvedTheme &&
     prev.areaMap === next.areaMap &&
-    Boolean(prev.onDeletePermanently) === Boolean(next.onDeletePermanently)
+    prev.onSSHCredentials === next.onSSHCredentials &&
+    prev.onBackup === next.onBackup &&
+    prev.onBackupHistory === next.onBackupHistory &&
+    prev.onViewConfig === next.onViewConfig &&
+    prev.onDeletePermanently === next.onDeletePermanently
   );
 }
 
@@ -184,6 +190,7 @@ function IconAction({
         if (!disabled) onClick();
       }}
       title={title}
+      aria-label={title}
       disabled={disabled}
       className={`p-1.5 rounded-md transition-colors ${
         disabled

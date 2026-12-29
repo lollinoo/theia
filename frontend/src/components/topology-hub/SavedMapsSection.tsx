@@ -2,6 +2,7 @@
  * Defines saved maps section behavior for the topology hub.
  * Keeps saved-map and area workflows separate from the live canvas surface.
  */
+import { memo, useEffect, useState } from 'react';
 import type { CanvasMap } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
 import { MapSummaryCard } from './MapSummaryCard';
@@ -12,6 +13,7 @@ export interface SavedMapsSectionProps {
   selectedMapId: string | null;
   loading: boolean;
   error: string | null;
+  onDismissError?: () => void;
   onCreateEmptyMap: () => void;
   onSelectMap: (map: CanvasMap) => void;
   onOpenMap: (map: CanvasMap) => void;
@@ -22,11 +24,12 @@ export interface SavedMapsSectionProps {
 }
 
 /** Renders the SavedMapsSection component within the topology hub. */
-export function SavedMapsSection({
+export const SavedMapsSection = memo(function SavedMapsSection({
   maps,
   selectedMapId,
   loading,
   error,
+  onDismissError,
   onCreateEmptyMap,
   onSelectMap,
   onOpenMap,
@@ -36,6 +39,20 @@ export function SavedMapsSection({
   onSetPrimaryMap,
 }: SavedMapsSectionProps) {
   const hasMaps = maps.length > 0;
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (error === null) {
+      setDismissedError(null);
+    }
+  }, [error]);
+
+  const visibleError = error && error !== dismissedError ? error : null;
+
+  const handleDismissError = () => {
+    setDismissedError(error);
+    onDismissError?.();
+  };
 
   return (
     <section className="flex flex-col gap-3" aria-labelledby="saved-maps-heading">
@@ -62,12 +79,32 @@ export function SavedMapsSection({
         </div>
       </div>
 
+      {hasMaps && visibleError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-2 rounded-lg border border-status-down/40 bg-surface px-3.5 py-2.5 text-xs text-critical"
+        >
+          <span className="flex-1">{visibleError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss map error"
+            onClick={handleDismissError}
+            className="shrink-0 rounded p-0.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          >
+            <MaterialIcon name="close" size={14} />
+          </button>
+        </div>
+      )}
+
       {loading && !hasMaps ? (
         <div className="rounded-lg border border-outline bg-surface p-4 text-sm text-on-bg-secondary">
           Loading maps
         </div>
-      ) : error ? (
-        <div className="rounded-lg border border-status-down/40 bg-surface p-4 text-sm text-critical">
+      ) : !hasMaps && error ? (
+        <div
+          role="alert"
+          className="rounded-lg border border-status-down/40 bg-surface p-4 text-sm text-critical"
+        >
           {error}
         </div>
       ) : maps.length === 0 ? (
@@ -98,6 +135,4 @@ export function SavedMapsSection({
       )}
     </section>
   );
-}
-
-export default SavedMapsSection;
+});

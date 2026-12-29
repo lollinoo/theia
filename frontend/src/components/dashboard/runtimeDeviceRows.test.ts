@@ -3,11 +3,13 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import type { Device } from '../../types/api';
+import type { Area, Device } from '../../types/api';
 import type { DeviceRuntimeDTO, SnapshotPayload } from '../../types/metrics';
+import { runSessionResetHandlers } from '../../utils/sessionReset';
 import {
+  applyRuntimeOverlayToDeviceRows,
   buildRuntimeDeviceRows,
-  computeAreaHealthSummary,
+  buildStaticDeviceRows,
   getCachedOsVersion,
   osVersionCache,
 } from './runtimeDeviceRows';
@@ -166,15 +168,54 @@ describe('runtimeDeviceRows', () => {
     expect(rows[0]?.osVersion).toBe('RouterOS 7.15.1');
   });
 
-  it('computes aggregate area health from runtime-aware status labels only', () => {
-    const summary = computeAreaHealthSummary([
-      { statusState: { label: 'Up', dotStatus: 'up', labelClass: '' } },
-      { statusState: { label: 'Up', dotStatus: 'up', labelClass: '' } },
-      { statusState: { label: 'Down', dotStatus: 'down', labelClass: '' } },
+  it('reuses previous row references when runtime status and uptime are unchanged across snapshots (F-15)', () => {
+    const areaMap = new Map<string, Area>([
+      [
+        'area-1',
+        {
+          id: 'area-1',
+          name: 'Core',
+          description: '',
+          color: '#00E676',
+          device_count: 2,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+      ],
     ]);
+    const devices = [
+      mockDevice({ id: 'dev-1', hostname: 'router-01', area_ids: ['area-1'] }),
+      mockDevice({ id: 'dev-2', hostname: 'router-02', area_ids: ['area-1'] }),
+    ];
+    const staticRows = buildStaticDeviceRows(devices, areaMap);
+    const snapshotA: SnapshotPayload = {
+      devices: {
+        'dev-1': mockRuntimeDevice({ device_id: 'dev-1', cpu_percent: 10, uptime_secs: 7200 }),
+        'dev-2': mockRuntimeDevice({ device_id: 'dev-2', cpu_percent: 20, uptime_secs: 3600 }),
+      },
+      links: {},
+    };
+    const firstRows = applyRuntimeOverlayToDeviceRows(staticRows, snapshotA);
+    const prevById = new Map(firstRows.map((row) => [row.id, row]));
 
-    expect(summary.percentage).toBeCloseTo(66.67, 1);
-    expect(summary.label).toBe('Critical');
+    // CPU-only delta on dev-1 and status change on dev-2
+    const snapshotB: SnapshotPayload = {
+      devices: {
+        'dev-1': mockRuntimeDevice({ device_id: 'dev-1', cpu_percent: 85, uptime_secs: 7200 }),
+        'dev-2': mockRuntimeDevice({
+          device_id: 'dev-2',
+          operational_status: 'down',
+          uptime_secs: null,
+        }),
+      },
+      links: {},
+    };
+    const secondRows = applyRuntimeOverlayToDeviceRows(staticRows, snapshotB, prevById);
+
+    expect(secondRows[0]).toBe(firstRows[0]);
+    expect(secondRows[0]?.areaSortName).toBe('Core');
+    expect(secondRows[1]).not.toBe(firstRows[1]);
+    expect(secondRows[1]?.statusState.dotStatus).toBe('down');
   });
 
   it('caches resolved OS version in osVersionCache across repeated calls', () => {
@@ -189,7 +230,7 @@ describe('runtimeDeviceRows', () => {
     expect(second).toBe('RouterOS 7.14.3');
   });
 
-  it('clears osVersionCache when reaching the 2000 entry limit', () => {
+  it('FIFO-evicts only the oldest osVersionCache entry at the 2000 limit and clears on session reset (F-36)', () => {
     osVersionCache.clear();
     for (let i = 0; i < 2000; i++) {
       osVersionCache.set(`dummy-${i}`, `v${i}`);
@@ -198,7 +239,12 @@ describe('runtimeDeviceRows', () => {
 
     const result = getCachedOsVersion(undefined, 'RouterOS 7.15.1');
     expect(result).toBe('RouterOS 7.15.1');
-    expect(osVersionCache.size).toBe(1);
+    expect(osVersionCache.size).toBe(2000);
+    expect(osVersionCache.has('dummy-0')).toBe(false);
+    expect(osVersionCache.has('dummy-1')).toBe(true);
     expect(osVersionCache.get('RouterOS 7.15.1')).toBe('RouterOS 7.15.1');
+
+    runSessionResetHandlers();
+    expect(osVersionCache.size).toBe(0);
   });
 });

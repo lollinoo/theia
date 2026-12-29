@@ -203,4 +203,39 @@ describe('SNMPProfileManager ProfileForm — backend typed error display', () =>
       expect(screen.getByText('network failure')).toBeInTheDocument();
     });
   });
+
+  it('surfaces load errors with retry and handles delete failures visibly with accessible form labels', async () => {
+    const { deleteSNMPProfile, fetchSNMPProfiles } = await import('../api/client');
+    vi.mocked(fetchSNMPProfiles)
+      .mockRejectedValueOnce(new Error('SNMP profiles unavailable'))
+      .mockResolvedValue([
+        {
+          id: 'p1',
+          name: 'Core SNMP',
+          description: '',
+          snmp: { version: '2c', community: 'public' },
+          created_at: '',
+          updated_at: '',
+        },
+      ]);
+    vi.mocked(deleteSNMPProfile).mockRejectedValueOnce(new Error('Profile is still in use'));
+
+    render(<SNMPProfileManager />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('SNMP profiles unavailable');
+    expect(screen.queryByText(/no profiles yet/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Core SNMP')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete profile Core SNMP' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Profile is still in use');
+
+    // Verify form uses noValidate and associated labels.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit profile Core SNMP' }));
+    const nameInput = screen.getByLabelText(/profile name/i);
+    expect(nameInput).toHaveValue('Core SNMP');
+    expect(nameInput.closest('form')).toHaveAttribute('novalidate');
+  });
 });
