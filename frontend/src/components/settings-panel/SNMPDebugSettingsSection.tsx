@@ -2,6 +2,7 @@
  * Defines SNMP debug settings section behavior for settings screens.
  * Keeps runtime tuning controls grouped for production troubleshooting.
  */
+import { memo } from 'react';
 import { MaterialIcon } from '../MaterialIcon';
 import { SavedIndicator } from './SavedIndicator';
 import {
@@ -16,18 +17,20 @@ interface SNMPDebugSettingsSectionProps {
   open: boolean;
   settings: Record<SNMPDebugSettingKey, string>;
   savedSettings: Record<SNMPDebugSettingKey, boolean>;
-  fieldErrors: Record<string, string>;
+  fieldErrors: Partial<Record<SNMPDebugSettingKey, string>>;
+  disabled?: boolean;
   onToggle: () => void;
   onSettingChange: (key: SNMPDebugSettingKey, value: string) => void;
   onSettingBlur: (setting: SNMPDebugSetting) => void;
 }
 
 /** Renders the SNMPDebugSettingsSection component within the settings workflow. */
-export function SNMPDebugSettingsSection({
+export const SNMPDebugSettingsSection = memo(function SNMPDebugSettingsSection({
   open,
   settings,
   savedSettings,
   fieldErrors,
+  disabled = false,
   onToggle,
   onSettingChange,
   onSettingBlur,
@@ -79,6 +82,7 @@ export function SNMPDebugSettingsSection({
                     value={settings[setting.key]}
                     saved={savedSettings[setting.key]}
                     error={fieldErrors[setting.key]}
+                    disabled={disabled}
                     onChange={onSettingChange}
                     onBlur={onSettingBlur}
                   />
@@ -90,22 +94,24 @@ export function SNMPDebugSettingsSection({
       )}
     </div>
   );
-}
+});
 
 interface SNMPDebugSettingFieldProps {
   setting: SNMPDebugSetting;
   value: string;
   saved: boolean;
   error?: string;
+  disabled: boolean;
   onChange: (key: SNMPDebugSettingKey, value: string) => void;
   onBlur: (setting: SNMPDebugSetting) => void;
 }
 
-function SNMPDebugSettingField({
+const SNMPDebugSettingField = memo(function SNMPDebugSettingField({
   setting,
   value,
   saved,
   error,
+  disabled,
   onChange,
   onBlur,
 }: SNMPDebugSettingFieldProps) {
@@ -126,6 +132,7 @@ function SNMPDebugSettingField({
           max={setting.max}
           step={1}
           value={value}
+          disabled={disabled}
           onChange={(e) => onChange(setting.key, e.target.value)}
           onBlur={() => onBlur(setting)}
           className={controlClass(Boolean(error))}
@@ -138,4 +145,4 @@ function SNMPDebugSettingField({
       {error && <p className="text-[10px] text-status-down">{error}</p>}
     </div>
   );
-}
+});

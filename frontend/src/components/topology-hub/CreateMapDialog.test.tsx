@@ -67,4 +67,50 @@ describe('CreateMapDialog', () => {
 
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('closes on Escape when idle, locks controls while submitting, renders inline errors, and keeps input across sourceArea refreshes', () => {
+    const onClose = vi.fn();
+    const onCreate = vi.fn();
+    const area = mockArea({ id: 'area-1', name: 'Backbone' });
+
+    const { rerender } = render(
+      <CreateMapDialog open={true} sourceArea={area} onCreate={onCreate} onClose={onClose} />,
+    );
+
+    const input = screen.getByLabelText('Map name');
+    fireEvent.change(input, { target: { value: 'Custom Typed Name' } });
+
+    // Background refresh yields a new Area object with the same id; typed input must stay intact.
+    rerender(
+      <CreateMapDialog
+        open={true}
+        sourceArea={mockArea({ id: 'area-1', name: 'Backbone', device_count: 9 })}
+        onCreate={onCreate}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByLabelText('Map name')).toHaveValue('Custom Typed Name');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <CreateMapDialog
+        open={true}
+        sourceArea={area}
+        submitting={true}
+        error="Map name already exists"
+        onCreate={onCreate}
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Map name already exists');
+    expect(screen.getByRole('button', { name: 'Creating...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.submit(screen.getByLabelText('Map name').closest('form')!);
+    expect(onCreate).not.toHaveBeenCalled();
+  });
 });

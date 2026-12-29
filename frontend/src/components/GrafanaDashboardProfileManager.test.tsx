@@ -93,4 +93,66 @@ describe('GrafanaDashboardProfileManager', () => {
       });
     });
   });
+
+  it('rejects empty or whitespace-only URL templates, trims valid padded URLs, surfaces load errors with retry, and handles delete failures visibly', async () => {
+    const {
+      createGrafanaDashboardProfile,
+      deleteGrafanaDashboardProfile,
+      fetchGrafanaDashboardConfig,
+    } = await import('../api/client');
+    vi.mocked(fetchGrafanaDashboardConfig)
+      .mockRejectedValueOnce(new Error('Grafana config load failed'))
+      .mockResolvedValue({
+        profiles: [
+          {
+            id: 'profile-1',
+            name: 'RouterBoard shared',
+            url_template: 'https://grafana.example/d/router?var-device={{hostname}}',
+            variable_source: 'hostname',
+          },
+        ],
+        default_profile_id: 'profile-1',
+        device_overrides: {},
+      });
+    vi.mocked(deleteGrafanaDashboardProfile).mockRejectedValueOnce(
+      new Error('Cannot delete default profile'),
+    );
+
+    render(<GrafanaDashboardProfileManager />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Grafana config load failed');
+    expect(screen.queryByText(/no grafana dashboard profiles yet/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('RouterBoard shared')).toBeInTheDocument();
+
+    // Delete failure surfaces visible alert instead of unhandled rejection.
+    fireEvent.click(screen.getByRole('button', { name: 'Delete profile RouterBoard shared' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Cannot delete default profile');
+
+    // Open create form: blank and whitespace URLs must be rejected, padded valid URL accepted.
+    fireEvent.click(screen.getByRole('button', { name: /new/i }));
+    fireEvent.change(screen.getByLabelText('Profile Name'), { target: { value: 'Core' } });
+    const urlInput = screen.getByLabelText('Dashboard URL Template');
+    expect(urlInput.closest('form')).toHaveAttribute('novalidate');
+
+    fireEvent.change(urlInput, { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Profile' }));
+    expect(await screen.findByText('Dashboard URL template is required')).toBeInTheDocument();
+    expect(createGrafanaDashboardProfile).not.toHaveBeenCalled();
+
+    fireEvent.change(urlInput, {
+      target: { value: '  https://grafana.example/d/1?x={{hostname}}  ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Profile' }));
+    await waitFor(() => {
+      expect(createGrafanaDashboardProfile).toHaveBeenCalledWith({
+        name: 'Core',
+        url_template: 'https://grafana.example/d/1?x={{hostname}}',
+        variable_source: 'hostname',
+        is_default: false,
+      });
+    });
+  });
 });

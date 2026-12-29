@@ -195,8 +195,6 @@ describe('SSHCredentialForm — SSH host-key mismatch recovery', () => {
       port: 22,
       removed: true,
     });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
-
     render(<SSHCredentialForm deviceId="dev-1" currentProfileId="profile-1" />);
 
     await waitFor(() => {
@@ -209,8 +207,12 @@ describe('SSHCredentialForm — SSH host-key mismatch recovery', () => {
 
     expect(await screen.findByText('SSH host key changed')).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole('button', { name: /reset ssh host key/i }));
+    expect(screen.getByRole('dialog', { name: 'Reset SSH host key' })).toBeInTheDocument();
+    expect(resetSSHHostKey).not.toHaveBeenCalled();
+
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /reset ssh host key/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reset host key' }));
     });
 
     expect(resetSSHHostKey).toHaveBeenCalledWith('dev-1');
@@ -286,5 +288,74 @@ describe('SSHCredentialForm — SSH host-key mismatch recovery', () => {
     await waitFor(() => {
       expect(screen.queryByText('Connection successful')).not.toBeInTheDocument();
     });
+  });
+});
+
+describe('SSHCredentialForm — profile creation validation, load errors, and labels (F-25, F-29)', () => {
+  it('surfaces fetchCredentialProfiles failures in an alert', async () => {
+    const { fetchCredentialProfiles } = await import('../../api/client');
+    (fetchCredentialProfiles as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('profiles service down'),
+    );
+
+    render(<SSHCredentialForm deviceId="dev-1" />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('profiles service down');
+    expect(screen.getByLabelText('SSH Profile')).toBeInTheDocument();
+  });
+
+  it('validates port range and required secret on create, then appends and selects the new profile directly', async () => {
+    const { createCredentialProfile, fetchCredentialProfiles } = await import('../../api/client');
+    (fetchCredentialProfiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce([]);
+    const created = mockProfile({ id: 'profile-new', name: 'Core SSH', port: 2222 });
+    (createCredentialProfile as ReturnType<typeof vi.fn>).mockResolvedValueOnce(created);
+
+    render(<SSHCredentialForm deviceId="dev-1" />);
+    await waitFor(() => {
+      expect(fetchCredentialProfiles).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /create new profile/i }));
+    expect(
+      screen.getByRole('button', { name: 'Back to SSH profile selection' }),
+    ).toBeInTheDocument();
+
+    // Missing name
+    fireEvent.click(screen.getByRole('button', { name: 'Create Profile' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Profile name is required');
+    expect(createCredentialProfile).not.toHaveBeenCalled();
+
+    // Invalid port (out of range)
+    fireEvent.change(screen.getByLabelText(/^Name/i), { target: { value: 'Core SSH' } });
+    fireEvent.change(screen.getByLabelText('Port'), { target: { value: '99999' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Profile' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Port must be between 1 and 65535');
+    expect(createCredentialProfile).not.toHaveBeenCalled();
+
+    // Valid port but empty password
+    fireEvent.change(screen.getByLabelText('Port'), { target: { value: '2222' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Profile' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Password is required');
+    expect(createCredentialProfile).not.toHaveBeenCalled();
+
+    // Fill secret and submit
+    fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: 's3cret' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Profile' }));
+
+    await waitFor(() => {
+      expect(createCredentialProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Core SSH',
+          port: 2222,
+          auth_method: 'password',
+          secret: 's3cret',
+        }),
+      );
+    });
+
+    // Newly created profile appears in selector immediately without needing a reload
+    const select = (await screen.findByLabelText('SSH Profile')) as HTMLSelectElement;
+    expect(select.value).toBe('profile-new');
+    expect(screen.getByText('Core SSH (admin:2222)')).toBeInTheDocument();
   });
 });

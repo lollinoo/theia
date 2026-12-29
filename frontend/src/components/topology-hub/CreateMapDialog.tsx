@@ -2,9 +2,10 @@
  * Defines create map dialog behavior for the topology hub.
  * Keeps saved-map and area workflows separate from the live canvas surface.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Area } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
+import { ModalDialog } from '../ModalDialog';
 
 /** Describes the create map dialog submit contract used by the topology hub. */
 export interface CreateMapDialogSubmit {
@@ -16,35 +17,45 @@ export interface CreateMapDialogSubmit {
 export interface CreateMapDialogProps {
   open: boolean;
   sourceArea: Area | null;
+  submitting?: boolean;
+  error?: string | null;
   onCreate: (payload: CreateMapDialogSubmit) => void;
   onClose: () => void;
 }
 
 /** Renders the CreateMapDialog component within the topology hub. */
-export function CreateMapDialog({ open, sourceArea, onCreate, onClose }: CreateMapDialogProps) {
+export function CreateMapDialog({
+  open,
+  sourceArea,
+  submitting = false,
+  error = null,
+  onCreate,
+  onClose,
+}: CreateMapDialogProps) {
   const [name, setName] = useState(() => (open && sourceArea ? `${sourceArea.name} Map` : ''));
   const trimmedName = name.trim();
+  const sourceAreaId = sourceArea?.id ?? null;
+  const sourceAreaNameRef = useRef(sourceArea?.name ?? '');
+  sourceAreaNameRef.current = sourceArea?.name ?? '';
 
   useEffect(() => {
     if (open) {
-      setName(sourceArea ? `${sourceArea.name} Map` : '');
+      setName(sourceAreaId ? `${sourceAreaNameRef.current} Map` : '');
     }
-  }, [open, sourceArea]);
-
-  if (!open) {
-    return null;
-  }
+  }, [open, sourceAreaId]);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 px-4">
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      titleId="create-map-title"
+      closeDisabled={submitting}
+      overlayClassName="fixed inset-0 z-40 flex items-center justify-center bg-black/40 px-4"
+    >
       <form
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="create-map-title"
-        className="w-full max-w-md rounded-lg border border-outline bg-surface p-5 shadow-panel"
         onSubmit={(event) => {
           event.preventDefault();
-          if (trimmedName.length === 0) {
+          if (trimmedName.length === 0 || submitting) {
             return;
           }
           onCreate({ name: trimmedName, sourceArea });
@@ -61,11 +72,21 @@ export function CreateMapDialog({ open, sourceArea, onCreate, onClose }: CreateM
             type="button"
             aria-label="Close create map dialog"
             onClick={onClose}
-            className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+            disabled={submitting}
+            className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-50"
           >
             <MaterialIcon name="close" size={18} />
           </button>
         </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-status-down/40 bg-status-down/10 px-3 py-2 text-xs text-critical"
+          >
+            {error}
+          </div>
+        )}
 
         <label className="mt-5 block text-sm font-medium text-on-bg" htmlFor="create-map-name">
           Map name
@@ -74,28 +95,29 @@ export function CreateMapDialog({ open, sourceArea, onCreate, onClose }: CreateM
           id="create-map-name"
           value={name}
           onChange={(event) => setName(event.target.value)}
-          className="mt-2 h-10 w-full rounded-lg border border-outline-subtle bg-surface-container px-3 text-sm text-on-bg outline-none transition-colors focus:ring-2 focus:ring-focus-ring"
+          disabled={submitting}
+          data-autofocus=""
+          className="mt-2 h-10 w-full rounded-lg border border-outline-subtle bg-surface-container px-3 text-sm text-on-bg outline-none transition-colors focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
         />
 
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-outline px-3 py-2 text-sm font-medium text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+            disabled={submitting}
+            className="rounded-lg border border-outline px-3 py-2 text-sm font-medium text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-50"
           >
             Cancel
           </button>
           <button
             type="submit"
-            disabled={trimmedName.length === 0}
+            disabled={trimmedName.length === 0 || submitting}
             className="rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-on-primary transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
           >
-            Create map
+            {submitting ? 'Creating...' : 'Create map'}
           </button>
         </div>
       </form>
-    </div>
+    </ModalDialog>
   );
 }
-
-export default CreateMapDialog;

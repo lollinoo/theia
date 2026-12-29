@@ -394,4 +394,101 @@ describe('AreaManager', () => {
     expect(mockUpdateDevice).not.toHaveBeenCalled();
     expect(onAreasChange).toHaveBeenCalled();
   });
+
+  it('skips fetching when both areas and devices props are provided in global mode', () => {
+    render(
+      <AreaManager
+        areas={[
+          {
+            id: 'a1',
+            name: 'Preloaded Area',
+            description: '',
+            color: '#00E676',
+            device_count: 0,
+            created_at: '',
+            updated_at: '',
+          },
+        ]}
+        devices={[]}
+      />,
+    );
+
+    expect(screen.getByText('Preloaded Area')).toBeInTheDocument();
+    expect(mockFetchAreas).not.toHaveBeenCalled();
+    expect(mockFetchDevices).not.toHaveBeenCalled();
+  });
+
+  it('shows load error with retry instead of empty state, blocks whitespace-only area names, and surfaces delete/device mutation errors', async () => {
+    mockFetchAreas.mockRejectedValueOnce(new Error('Areas API down')).mockResolvedValue([
+      {
+        id: 'a1',
+        name: 'Core',
+        description: '',
+        color: '#2979FF',
+        device_count: 1,
+        created_at: '',
+        updated_at: '',
+      },
+    ]);
+    mockFetchDevices.mockResolvedValue([
+      {
+        id: 'dev-1',
+        hostname: 'router-1',
+        ip: '10.0.0.1',
+        notes: '',
+        device_type: 'router',
+        status: 'up',
+        sys_name: 'router-1',
+        sys_descr: '',
+        hardware_model: '',
+        vendor: 'mikrotik',
+        managed: true,
+        backup_supported: true,
+        poll_class: 'standard',
+        poll_interval_override: null,
+        polling_enabled: true,
+        metrics_source: 'none',
+        prometheus_label_name: '',
+        prometheus_label_value: '',
+        topology_discovery_mode: 'inherit',
+        effective_topology_discovery_mode: 'off',
+        topology_bootstrap_state: 'idle',
+        last_topology_discovery_at: null,
+        last_topology_discovery_result: '',
+        area_ids: ['a1'],
+        interfaces: [],
+        tags: {},
+        created_at: '',
+        updated_at: '',
+      },
+    ]);
+    mockDeleteArea.mockRejectedValueOnce(new Error('Area delete forbidden'));
+    mockUpdateDevice.mockRejectedValueOnce(new Error('Device unassign failed'));
+
+    render(<AreaManager />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Areas API down');
+    expect(screen.queryByText(/no areas yet/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Core')).toBeInTheDocument();
+
+    // Whitespace-only name must be rejected client-side.
+    fireEvent.click(screen.getByRole('button', { name: /new area/i }));
+    fireEvent.change(screen.getByLabelText(/name/i), { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Area' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Area name is required');
+    expect(mockCreateArea).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Delete failure surfaces visible alert without unhandled rejection.
+    fireEvent.click(screen.getByRole('button', { name: 'Delete area Core' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Area delete forbidden');
+
+    // Device remove failure surfaces visible alert.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit area Core' }));
+    fireEvent.click(screen.getByRole('button', { name: /remove device router-1/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Device unassign failed');
+  });
 });

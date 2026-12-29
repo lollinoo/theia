@@ -118,4 +118,37 @@ describe('SavedMapsSection', () => {
     expect(screen.getByText('Branch')).toBeInTheDocument();
     expect(screen.getByText('Refreshing')).toBeInTheDocument();
   });
+
+  it('renders a dismissible alert banner above the saved maps list without hiding existing maps', () => {
+    const savedMap = mockMap({ id: 'map-2', name: 'Branch' });
+    const onDismissError = vi.fn();
+
+    render(
+      <SavedMapsSection
+        maps={[savedMap]}
+        selectedMapId="map-2"
+        loading={false}
+        error="Failed to set primary map"
+        onDismissError={onDismissError}
+        onCreateEmptyMap={vi.fn()}
+        onSelectMap={vi.fn()}
+        onOpenMap={vi.fn()}
+        onRenameMap={vi.fn()}
+        onDuplicateMap={vi.fn()}
+        onDeleteMap={vi.fn()}
+      />,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Failed to set primary map');
+    const list = screen.getByRole('list', { name: 'Saved maps list' });
+    expect(list).toBeInTheDocument();
+    expect(screen.getByText('Branch')).toBeInTheDocument();
+    expect(alert.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss map error' }));
+    expect(onDismissError).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('Branch')).toBeInTheDocument();
+  });
 });

@@ -2,7 +2,7 @@
  * Defines sshcredential form behavior for the operations dashboard.
  * Keeps table, backup, and device-management responsibilities isolated by module.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   assignCredentialProfile,
   createCredentialProfile,
@@ -12,6 +12,8 @@ import {
   unassignCredentialProfile,
 } from '../../api/client';
 import type { CredentialProfile } from '../../types/api';
+import { validatePort, validateRequired } from '../../utils/validation';
+import { ConfirmDialog } from '../ConfirmDialog';
 
 interface SSHCredentialFormProps {
   deviceId: string;
@@ -31,6 +33,7 @@ export function SSHCredentialForm({
   onProfileChanged,
 }: SSHCredentialFormProps) {
   const [profiles, setProfiles] = useState<CredentialProfile[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState(currentProfileId || '');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -40,6 +43,7 @@ export function SSHCredentialForm({
   const [hostKeyResetMessage, setHostKeyResetMessage] = useState<string | null>(null);
   const [hostKeyResetError, setHostKeyResetError] = useState<string | null>(null);
   const [resettingHostKey, setResettingHostKey] = useState(false);
+  const [confirmResetHostKeyOpen, setConfirmResetHostKeyOpen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
 
@@ -53,12 +57,32 @@ export function SSHCredentialForm({
   const [createLoading, setCreateLoading] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
+  const mountedRef = useRef(false);
+  const activeDeviceIdRef = useRef(deviceId);
+  const loadRequestSeqRef = useRef(0);
+  const saveRequestSeqRef = useRef(0);
+  const testRequestSeqRef = useRef(0);
+  const hostKeyRequestSeqRef = useRef(0);
+  const createRequestSeqRef = useRef(0);
+  const fieldIdPrefix = useId();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++loadRequestSeqRef.current;
     try {
       const profs = await fetchCredentialProfiles();
+      if (!mountedRef.current || loadRequestSeqRef.current !== seq) return;
       setProfiles(profs);
-    } catch {
-      // non-fatal
+      setLoadError(null);
+    } catch (err) {
+      if (!mountedRef.current || loadRequestSeqRef.current !== seq) return;
+      setLoadError(err instanceof Error ? err.message : 'Failed to load SSH credential profiles');
     }
   }, []);
 
@@ -71,6 +95,14 @@ export function SSHCredentialForm({
   }, [currentProfileId]);
 
   useEffect(() => {
+    activeDeviceIdRef.current = deviceId;
+    saveRequestSeqRef.current += 1;
+    testRequestSeqRef.current += 1;
+    hostKeyRequestSeqRef.current += 1;
+    setSaving(false);
+    setTesting(false);
+    setResettingHostKey(false);
+    setConfirmResetHostKeyOpen(false);
     setTestResult(null);
     setMessage(null);
     setHostKeyResetMessage(null);
@@ -81,7 +113,9 @@ export function SSHCredentialForm({
   const hasProfile = selectedProfileId !== '';
 
   const handleSave = async () => {
-    if (!hasChanged) return;
+    if (!hasChanged || saving) return;
+    const requestedDeviceId = deviceId;
+    const seq = ++saveRequestSeqRef.current;
     setSaving(true);
     setMessage(null);
     let unassignedCurrent = false;
@@ -91,58 +125,121 @@ export function SSHCredentialForm({
       if (selectedProfileId) {
         // Unassign previous profile first if one was set
         if (currentProfileId) {
-          await unassignCredentialProfile(deviceId, currentProfileId);
+          await unassignCredentialProfile(requestedDeviceId, currentProfileId);
           unassignedCurrent = true;
         }
-        await assignCredentialProfile(deviceId, selectedProfileId);
+        await assignCredentialProfile(requestedDeviceId, selectedProfileId);
       } else if (currentProfileId) {
         // Unassign — no new profile selected
-        await unassignCredentialProfile(deviceId, currentProfileId);
+        await unassignCredentialProfile(requestedDeviceId, currentProfileId);
         unassignedCurrent = true;
+      }
+      if (
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== requestedDeviceId ||
+        saveRequestSeqRef.current !== seq
+      ) {
+        return;
       }
       onProfileChanged?.(selectedProfileId || undefined);
       setMessage(hasProfile ? 'SSH profile assigned' : 'SSH profile unassigned');
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== requestedDeviceId ||
+        saveRequestSeqRef.current !== seq
+      ) {
+        return;
+      }
       if (unassignedCurrent) {
         onProfileChanged?.(undefined);
       }
       setMessage(err instanceof Error ? err.message : 'Save failed');
     } finally {
-      setSaving(false);
+      if (
+        mountedRef.current &&
+        activeDeviceIdRef.current === requestedDeviceId &&
+        saveRequestSeqRef.current === seq
+      ) {
+        setSaving(false);
+      }
     }
   };
 
   const handleTest = async () => {
+    if (testing) return;
+    const requestedDeviceId = deviceId;
+    const seq = ++testRequestSeqRef.current;
     setTesting(true);
     setTestResult(null);
     setHostKeyResetMessage(null);
     setHostKeyResetError(null);
     try {
-      const result = await testSSHConnection(deviceId);
+      const result = await testSSHConnection(requestedDeviceId);
+      if (
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== requestedDeviceId ||
+        testRequestSeqRef.current !== seq
+      ) {
+        return;
+      }
       setTestResult(result);
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== requestedDeviceId ||
+        testRequestSeqRef.current !== seq
+      ) {
+        return;
+      }
       setTestResult({ success: false, error: err instanceof Error ? err.message : 'Test failed' });
     } finally {
-      setTesting(false);
+      if (
+        mountedRef.current &&
+        activeDeviceIdRef.current === requestedDeviceId &&
+        testRequestSeqRef.current === seq
+      ) {
+        setTesting(false);
+      }
     }
   };
 
-  const handleResetSSHHostKey = async () => {
-    const confirmed = window.confirm(
-      'Reset the saved SSH host key for this device? Continue only if the node was intentionally replaced.',
-    );
-    if (!confirmed) return;
-
+  const handleConfirmResetSSHHostKey = async () => {
+    if (resettingHostKey) return;
+    const requestedDeviceId = deviceId;
+    const seq = ++hostKeyRequestSeqRef.current;
     setResettingHostKey(true);
     setHostKeyResetMessage(null);
     setHostKeyResetError(null);
     try {
-      await resetSSHHostKey(deviceId);
+      await resetSSHHostKey(requestedDeviceId);
+      if (
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== requestedDeviceId ||
+        hostKeyRequestSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setConfirmResetHostKeyOpen(false);
       setHostKeyResetMessage('SSH host key reset. Run Test again to trust the new key.');
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== requestedDeviceId ||
+        hostKeyRequestSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setConfirmResetHostKeyOpen(false);
       setHostKeyResetError(err instanceof Error ? err.message : 'Failed to reset SSH host key');
     } finally {
-      setResettingHostKey(false);
+      if (
+        mountedRef.current &&
+        activeDeviceIdRef.current === requestedDeviceId &&
+        hostKeyRequestSeqRef.current === seq
+      ) {
+        setResettingHostKey(false);
+      }
     }
   };
 
@@ -156,12 +253,30 @@ export function SSHCredentialForm({
     setCreateError(null);
   }
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) {
-      setCreateError('Profile name is required.');
+    if (createLoading) return;
+
+    const nameError = validateRequired(newName, 'Profile name');
+    if (nameError) {
+      setCreateError(nameError);
       return;
     }
+
+    const portError = validatePort(newPort, 'Port');
+    if (portError) {
+      setCreateError(portError);
+      return;
+    }
+
+    const secretLabel = newAuthMethod === 'password' ? 'Password' : 'Private key';
+    const secretError = validateRequired(newSecret, secretLabel);
+    if (secretError) {
+      setCreateError(secretError);
+      return;
+    }
+
+    const seq = ++createRequestSeqRef.current;
     setCreateLoading(true);
     setCreateError(null);
     try {
@@ -169,19 +284,28 @@ export function SSHCredentialForm({
         name: newName.trim(),
         description: newDescription.trim(),
         username: newUsername.trim() || 'admin',
-        port: parseInt(newPort, 10) || 22,
+        port: Number.parseInt(newPort.trim(), 10),
         auth_method: newAuthMethod,
         secret: newSecret,
         role: 'Admin',
       });
-      await load();
+      if (!mountedRef.current || createRequestSeqRef.current !== seq) {
+        return;
+      }
+      setProfiles((prev) => (prev.some((p) => p.id === profile.id) ? prev : [...prev, profile]));
+      setLoadError(null);
       setSelectedProfileId(profile.id);
       setShowCreate(false);
       resetCreateForm();
     } catch (err) {
+      if (!mountedRef.current || createRequestSeqRef.current !== seq) {
+        return;
+      }
       setCreateError(err instanceof Error ? err.message : 'Failed to create profile.');
     } finally {
-      setCreateLoading(false);
+      if (mountedRef.current && createRequestSeqRef.current === seq) {
+        setCreateLoading(false);
+      }
     }
   };
 
@@ -195,13 +319,20 @@ export function SSHCredentialForm({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            aria-label="Back to SSH profile selection"
             onClick={() => {
               setShowCreate(false);
               resetCreateForm();
             }}
             className="text-on-bg-secondary hover:text-on-bg"
           >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg
+              aria-hidden="true"
+              className="w-4 h-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -216,27 +347,34 @@ export function SSHCredentialForm({
         </div>
 
         <form
+          noValidate
           onSubmit={(e) => {
             void handleCreate(e);
           }}
           className="space-y-3"
         >
           <div className="space-y-1">
-            <label className="text-xs text-on-bg-secondary">
+            <label htmlFor={`${fieldIdPrefix}-name`} className="text-xs text-on-bg-secondary">
               Name <span className="text-status-down">*</span>
             </label>
             <input
+              id={`${fieldIdPrefix}-name`}
               type="text"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               placeholder="e.g. MikroTik Admin"
-              required
               className={inputClass}
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs text-on-bg-secondary">Description</label>
+            <label
+              htmlFor={`${fieldIdPrefix}-description`}
+              className="text-xs text-on-bg-secondary"
+            >
+              Description
+            </label>
             <input
+              id={`${fieldIdPrefix}-description`}
               type="text"
               value={newDescription}
               onChange={(e) => setNewDescription(e.target.value)}
@@ -245,8 +383,11 @@ export function SSHCredentialForm({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs text-on-bg-secondary">Username</label>
+            <label htmlFor={`${fieldIdPrefix}-username`} className="text-xs text-on-bg-secondary">
+              Username
+            </label>
             <input
+              id={`${fieldIdPrefix}-username`}
               type="text"
               value={newUsername}
               onChange={(e) => setNewUsername(e.target.value)}
@@ -255,8 +396,11 @@ export function SSHCredentialForm({
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs text-on-bg-secondary">Port</label>
+            <label htmlFor={`${fieldIdPrefix}-port`} className="text-xs text-on-bg-secondary">
+              Port
+            </label>
             <input
+              id={`${fieldIdPrefix}-port`}
               type="number"
               value={newPort}
               onChange={(e) => setNewPort(e.target.value)}
@@ -264,31 +408,45 @@ export function SSHCredentialForm({
               className={`${inputClass} font-mono`}
             />
           </div>
-          <div className="space-y-1">
-            <label className="text-xs text-on-bg-secondary">Auth Method</label>
+          <fieldset className="space-y-1">
+            <legend className="text-xs text-on-bg-secondary">Auth Method</legend>
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setNewAuthMethod('password')}
+                aria-pressed={newAuthMethod === 'password'}
+                onClick={() => {
+                  if (newAuthMethod !== 'password') {
+                    setNewAuthMethod('password');
+                    setNewSecret('');
+                  }
+                }}
                 className={`flex-1 rounded-md border px-3 py-2 text-xs font-medium transition-colors ${newAuthMethod === 'password' ? 'border-primary bg-primary/15 text-primary' : 'border-outline-subtle text-on-bg-secondary hover:text-on-bg'}`}
               >
                 Password
               </button>
               <button
                 type="button"
-                onClick={() => setNewAuthMethod('key')}
+                aria-pressed={newAuthMethod === 'key'}
+                onClick={() => {
+                  if (newAuthMethod !== 'key') {
+                    setNewAuthMethod('key');
+                    setNewSecret('');
+                  }
+                }}
                 className={`flex-1 rounded-md border px-3 py-2 text-xs font-medium transition-colors ${newAuthMethod === 'key' ? 'border-primary bg-primary/15 text-primary' : 'border-outline-subtle text-on-bg-secondary hover:text-on-bg'}`}
               >
                 Private Key
               </button>
             </div>
-          </div>
+          </fieldset>
           <div className="space-y-1">
-            <label className="text-xs text-on-bg-secondary">
-              {newAuthMethod === 'password' ? 'Password' : 'Private Key'}
+            <label htmlFor={`${fieldIdPrefix}-secret`} className="text-xs text-on-bg-secondary">
+              {newAuthMethod === 'password' ? 'Password' : 'Private Key'}{' '}
+              <span className="text-status-down">*</span>
             </label>
             {newAuthMethod === 'password' ? (
               <input
+                id={`${fieldIdPrefix}-secret`}
                 type="password"
                 value={newSecret}
                 onChange={(e) => setNewSecret(e.target.value)}
@@ -298,6 +456,7 @@ export function SSHCredentialForm({
               />
             ) : (
               <textarea
+                id={`${fieldIdPrefix}-secret`}
                 value={newSecret}
                 onChange={(e) => setNewSecret(e.target.value)}
                 placeholder="Paste private key"
@@ -308,7 +467,10 @@ export function SSHCredentialForm({
           </div>
 
           {createError && (
-            <p className="rounded-md border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down">
+            <p
+              role="alert"
+              className="rounded-md border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+            >
               {createError}
             </p>
           )}
@@ -339,9 +501,24 @@ export function SSHCredentialForm({
 
   return (
     <div className="space-y-4 transition-colors duration-200">
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-md border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+        >
+          {loadError}
+        </div>
+      )}
+
       <div>
-        <label className="block text-xs text-on-bg-secondary mb-1">SSH Profile</label>
+        <label
+          htmlFor={`${fieldIdPrefix}-profile`}
+          className="block text-xs text-on-bg-secondary mb-1"
+        >
+          SSH Profile
+        </label>
         <select
+          id={`${fieldIdPrefix}-profile`}
           value={selectedProfileId}
           onChange={(e) => setSelectedProfileId(e.target.value)}
           className={selectClass}
@@ -360,7 +537,13 @@ export function SSHCredentialForm({
         onClick={() => setShowCreate(true)}
         className="flex items-center gap-1.5 text-xs text-primary hover:text-primary/80 transition-colors"
       >
-        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <svg
+          aria-hidden="true"
+          className="w-3.5 h-3.5"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+        >
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
         </svg>
         Create new profile
@@ -425,9 +608,7 @@ export function SSHCredentialForm({
           </div>
           <button
             type="button"
-            onClick={() => {
-              void handleResetSSHHostKey();
-            }}
+            onClick={() => setConfirmResetHostKeyOpen(true)}
             disabled={resettingHostKey}
             className="mt-2 rounded px-2 py-1 text-[10px] font-medium text-warning border border-warning/40 hover:bg-warning/10 disabled:opacity-50 transition-colors"
           >
@@ -437,13 +618,31 @@ export function SSHCredentialForm({
             <div className="mt-2 text-[10px] text-status-up">{hostKeyResetMessage}</div>
           )}
           {hostKeyResetError && (
-            <div className="mt-2 text-[10px] text-status-down">{hostKeyResetError}</div>
+            <div role="alert" className="mt-2 text-[10px] text-status-down">
+              {hostKeyResetError}
+            </div>
           )}
         </div>
       )}
 
       {/* Status message */}
       {message && <div className="text-xs text-on-bg-secondary">{message}</div>}
+
+      <ConfirmDialog
+        open={confirmResetHostKeyOpen}
+        title="Reset SSH host key"
+        message="Reset the saved SSH host key for this device? Continue only if the node was intentionally replaced."
+        confirmLabel={resettingHostKey ? 'Resetting...' : 'Reset host key'}
+        busy={resettingHostKey}
+        onConfirm={() => {
+          void handleConfirmResetSSHHostKey();
+        }}
+        onCancel={() => {
+          if (!resettingHostKey) {
+            setConfirmResetHostKeyOpen(false);
+          }
+        }}
+      />
     </div>
   );
 }

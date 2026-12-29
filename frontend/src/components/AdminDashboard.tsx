@@ -2,7 +2,16 @@
  * Renders admin dashboard UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   type AdminAuditLog,
   type AdminDashboardResponse,
@@ -24,12 +33,20 @@ import {
 } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 import type { CanvasMap } from '../types/api';
+import { ConfirmDialog } from './ConfirmDialog';
 import type { ImportedNodePlacementRequest } from './canvas/importedNodePlacementRequest';
 import { DeviceImportPanel } from './DeviceImportPanel';
 import { MaterialIcon } from './MaterialIcon';
 import { SettingsPanel } from './SettingsPanel';
 
 type AdminTab = 'overview' | 'users' | 'roles' | 'audit' | 'settings' | 'node-import';
+type AdminSection = 'dashboard' | 'users' | 'roles' | 'permissions' | 'audit' | 'settings';
+
+type PendingConfirmAction =
+  | { kind: 'change-status'; user: AuthUser; status: string }
+  | { kind: 'assign-role'; user: AuthUser; roleId: string; roleName: string }
+  | { kind: 'remove-role'; user: AuthUser; roleId: string; roleName: string }
+  | { kind: 'reset-password'; user: AuthUser };
 
 const overviewTab = { id: 'overview', label: 'Overview' } as const;
 const usersTab = { id: 'users', label: 'Users' } as const;
@@ -50,8 +67,21 @@ const emptyDashboard: AdminDashboardResponse = {
   recent_audit_logs: [],
 };
 
+const INITIAL_SECTION_LOADING: Record<AdminSection, boolean> = {
+  dashboard: false,
+  users: false,
+  roles: false,
+  permissions: false,
+  audit: false,
+  settings: false,
+};
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
 }
 
 function StatTile({ label, value }: { label: string; value: number }) {
@@ -71,14 +101,44 @@ function userDisplayName(user: AuthUser): string {
   return user.display_name || user.username || user.email || 'Unknown user';
 }
 
-function normalizeTimezone(value?: string): string {
-  if (!value) return 'UTC';
+function createAuditDateFormatter(value?: string): {
+  timezone: string;
+  formatter: Intl.DateTimeFormat;
+} {
+  const candidate = value?.trim() || 'UTC';
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value }).format(new Date());
-    return value;
+    return {
+      timezone: candidate,
+      formatter: new Intl.DateTimeFormat('en-US', {
+        timeZone: candidate,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      }),
+    };
   } catch {
-    return 'UTC';
+    return {
+      timezone: 'UTC',
+      formatter: new Intl.DateTimeFormat('en-US', {
+        timeZone: 'UTC',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      }),
+    };
   }
+}
+
+function normalizeTimezone(value?: string): string {
+  return createAuditDateFormatter(value).timezone;
 }
 
 function timezoneFromSettings(value: unknown): string {
@@ -89,27 +149,21 @@ function timezoneFromSettings(value: unknown): string {
   return normalizeTimezone(typeof timezone === 'string' ? timezone : undefined);
 }
 
-function formatAuditTime(value: string, timezone: string): string {
+function formatAuditTime(
+  value: string,
+  formatter: Intl.DateTimeFormat,
+  timezoneLabel: string,
+): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
     return value;
   }
-  const normalizedTimezone = normalizeTimezone(timezone);
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: normalizedTimezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
+  const parts = formatter.formatToParts(date);
   const part = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((candidate) => candidate.type === type)?.value ?? '00';
   return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part(
     'minute',
-  )}:${part('second')} ${normalizedTimezone}`;
+  )}:${part('second')} ${timezoneLabel}`;
 }
 
 function humanizeResource(value?: string): string {
@@ -147,6 +201,23 @@ function auditResourceLabel(log: AdminAuditLog, usersById: Map<string, AuthUser>
   return `${resourceName}: ${log.resource_id}`;
 }
 
+function updateStatsForStatusTransition(
+  stats: AdminDashboardResponse['stats'],
+  fromStatus: string,
+  toStatus: string,
+): AdminDashboardResponse['stats'] {
+  if (fromStatus === toStatus) return stats;
+  const next = { ...stats };
+  if (fromStatus === 'active') next.active_users = Math.max(0, next.active_users - 1);
+  else if (fromStatus === 'disabled') next.disabled_users = Math.max(0, next.disabled_users - 1);
+  else if (fromStatus === 'locked') next.locked_users = Math.max(0, next.locked_users - 1);
+
+  if (toStatus === 'active') next.active_users += 1;
+  else if (toStatus === 'disabled') next.disabled_users += 1;
+  else if (toStatus === 'locked') next.locked_users += 1;
+  return next;
+}
+
 interface AdminDashboardProps {
   visible?: boolean;
   onOpenMap?: (map: CanvasMap, placementRequest?: ImportedNodePlacementRequest) => void;
@@ -165,7 +236,11 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
   const [roleSaveMessage, setRoleSaveMessage] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [timezone, setTimezone] = useState('UTC');
-  const [loading, setLoading] = useState(true);
+  const [sectionLoading, setSectionLoading] =
+    useState<Record<AdminSection, boolean>>(INITIAL_SECTION_LOADING);
+  const [loadedSections, setLoadedSections] = useState<ReadonlySet<AdminSection>>(() => new Set());
+  const [sectionErrors, setSectionErrors] = useState<Partial<Record<AdminSection, string>>>({});
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -177,12 +252,28 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
     must_change_password: true,
   });
   const [selectedRoleByUser, setSelectedRoleByUser] = useState<Record<string, string>>({});
-  const [savingUserId, setSavingUserId] = useState<string | null>(null);
+  const [savingUserIds, setSavingUserIds] = useState<ReadonlySet<string>>(() => new Set());
   const [creatingUser, setCreatingUser] = useState(false);
   const [resetToken, setResetToken] = useState<{
     username: string;
     token: string;
   } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmAction | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const mountedRef = useRef(false);
+  const loadedSectionsRef = useRef<Set<AdminSection>>(new Set());
+  const savingUserCountsRef = useRef<Map<string, number>>(new Map());
+  const abortControllersRef = useRef<Partial<Record<AdminSection, AbortController>>>({});
+  const requestSeqRef = useRef<Record<AdminSection, number>>({
+    dashboard: 0,
+    users: 0,
+    roles: 0,
+    permissions: 0,
+    audit: 0,
+    settings: 0,
+  });
+  const tabRefs = useRef<Partial<Record<AdminTab, HTMLButtonElement | null>>>({});
 
   const canReadUsers = hasPermission('users:read');
   const canCreateUsers = hasPermission('users:create');
@@ -222,49 +313,246 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
     return nextTabs;
   }, [canImportNodes, canManageSettings, canReadAuditLogs, canReadRoles, canReadUsers]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setResetToken(null);
-    setRoleSaveMessage(null);
-    try {
-      const [nextDashboard, nextUsers, nextRoles, nextPermissions, nextAuditLogs, nextSettings] =
-        await Promise.all([
-          fetchAdminDashboard(),
-          canReadUsers ? fetchAdminUsers() : Promise.resolve<AuthUser[]>([]),
-          canReadRoles ? fetchAdminRoles() : Promise.resolve<AdminRole[]>([]),
-          canReadRoles ? fetchAdminPermissions() : Promise.resolve<string[]>([]),
-          canReadAuditLogs ? fetchAdminAuditLogs() : Promise.resolve<AdminAuditLog[]>([]),
-          canReadSettings ? fetchSettings().catch(() => ({})) : Promise.resolve({}),
-        ]);
-      setDashboard(nextDashboard);
-      setUsers(nextUsers);
-      setRoles(nextRoles);
-      setRolePermissionDrafts(
-        Object.fromEntries(nextRoles.map((role) => [role.id, [...role.permissions]])),
-      );
-      setPermissions(nextPermissions);
-      setAuditLogs(nextAuditLogs);
-      setTimezone(timezoneFromSettings(nextSettings));
-    } catch (loadError) {
-      setError(errorMessage(loadError, 'Failed to load admin data'));
-    } finally {
-      setLoading(false);
+  const abortAllSectionRequests = useCallback(() => {
+    const controllers = abortControllersRef.current;
+    for (const key of Object.keys(controllers) as AdminSection[]) {
+      controllers[key]?.abort();
+      delete controllers[key];
     }
-  }, [canReadAuditLogs, canReadRoles, canReadSettings, canReadUsers]);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortAllSectionRequests();
+    };
+  }, [abortAllSectionRequests]);
+
+  const beginSavingUser = useCallback((userId: string) => {
+    const counts = savingUserCountsRef.current;
+    counts.set(userId, (counts.get(userId) ?? 0) + 1);
+    setSavingUserIds(new Set(counts.keys()));
+  }, []);
+
+  const endSavingUser = useCallback((userId: string) => {
+    const counts = savingUserCountsRef.current;
+    const nextCount = (counts.get(userId) ?? 1) - 1;
+    if (nextCount <= 0) {
+      counts.delete(userId);
+    } else {
+      counts.set(userId, nextCount);
+    }
+    if (mountedRef.current) {
+      setSavingUserIds(new Set(counts.keys()));
+    }
+  }, []);
+
+  const sectionsForTab = useCallback(
+    (tab: AdminTab): AdminSection[] => {
+      switch (tab) {
+        case 'overview': {
+          const list: AdminSection[] = ['dashboard'];
+          if (canReadUsers) list.push('users');
+          if (canReadSettings) list.push('settings');
+          return list;
+        }
+        case 'users': {
+          const list: AdminSection[] = [];
+          if (canReadUsers) list.push('users');
+          if (canAssignRoles && canReadRoles) list.push('roles');
+          return list;
+        }
+        case 'roles':
+          return canReadRoles ? ['roles', 'permissions'] : [];
+        case 'audit': {
+          const list: AdminSection[] = [];
+          if (canReadAuditLogs) list.push('audit');
+          if (canReadUsers) list.push('users');
+          if (canReadSettings) list.push('settings');
+          return list;
+        }
+        case 'settings':
+        case 'node-import':
+          return [];
+      }
+    },
+    [canAssignRoles, canReadAuditLogs, canReadRoles, canReadSettings, canReadUsers],
+  );
+
+  const loadSections = useCallback(
+    async (sections: AdminSection[], options?: { force?: boolean; isRefresh?: boolean }) => {
+      const force = options?.force ?? false;
+      const refresh = options?.isRefresh ?? false;
+      const uniqueSections = [...new Set(sections)].filter(
+        (section) => force || !loadedSectionsRef.current.has(section),
+      );
+
+      if (refresh) {
+        setResetToken(null);
+        setRoleSaveMessage(null);
+        setError(null);
+      }
+
+      if (uniqueSections.length === 0) {
+        return;
+      }
+
+      if (refresh) {
+        setIsRefreshing(true);
+      }
+
+      const sectionContexts = uniqueSections.map((section) => {
+        abortControllersRef.current[section]?.abort();
+        const controller = new AbortController();
+        abortControllersRef.current[section] = controller;
+        const seq = ++requestSeqRef.current[section];
+        return { section, controller, seq };
+      });
+
+      setSectionLoading((current) => {
+        const next = { ...current };
+        for (const { section } of sectionContexts) {
+          if (!loadedSectionsRef.current.has(section)) {
+            next[section] = true;
+          }
+        }
+        return next;
+      });
+
+      await Promise.allSettled(
+        sectionContexts.map(async ({ section, controller, seq }) => {
+          try {
+            if (section === 'dashboard') {
+              const nextDashboard = await fetchAdminDashboard(controller.signal);
+              if (
+                !mountedRef.current ||
+                requestSeqRef.current.dashboard !== seq ||
+                controller.signal.aborted
+              ) {
+                return;
+              }
+              setDashboard(nextDashboard);
+            } else if (section === 'users') {
+              const nextUsers = await fetchAdminUsers(controller.signal);
+              if (
+                !mountedRef.current ||
+                requestSeqRef.current.users !== seq ||
+                controller.signal.aborted
+              ) {
+                return;
+              }
+              setUsers(nextUsers);
+            } else if (section === 'roles') {
+              const nextRoles = await fetchAdminRoles(controller.signal);
+              if (
+                !mountedRef.current ||
+                requestSeqRef.current.roles !== seq ||
+                controller.signal.aborted
+              ) {
+                return;
+              }
+              setRoles(nextRoles);
+              setRolePermissionDrafts((current) => {
+                if (force) {
+                  return Object.fromEntries(
+                    nextRoles.map((role) => [role.id, [...role.permissions]]),
+                  );
+                }
+                const next = { ...current };
+                for (const role of nextRoles) {
+                  if (next[role.id] === undefined) {
+                    next[role.id] = [...role.permissions];
+                  }
+                }
+                return next;
+              });
+            } else if (section === 'permissions') {
+              const nextPermissions = await fetchAdminPermissions(controller.signal);
+              if (
+                !mountedRef.current ||
+                requestSeqRef.current.permissions !== seq ||
+                controller.signal.aborted
+              ) {
+                return;
+              }
+              setPermissions(nextPermissions);
+            } else if (section === 'audit') {
+              const nextAuditLogs = await fetchAdminAuditLogs(controller.signal);
+              if (
+                !mountedRef.current ||
+                requestSeqRef.current.audit !== seq ||
+                controller.signal.aborted
+              ) {
+                return;
+              }
+              setAuditLogs(nextAuditLogs);
+            } else if (section === 'settings') {
+              const nextSettings = await fetchSettings(controller.signal).catch(() => ({}));
+              if (
+                !mountedRef.current ||
+                requestSeqRef.current.settings !== seq ||
+                controller.signal.aborted
+              ) {
+                return;
+              }
+              setTimezone(timezoneFromSettings(nextSettings));
+            }
+
+            loadedSectionsRef.current.add(section);
+            setLoadedSections(new Set(loadedSectionsRef.current));
+            setSectionErrors((current) => {
+              if (current[section] === undefined) return current;
+              const next = { ...current };
+              delete next[section];
+              return next;
+            });
+          } catch (loadError) {
+            if (
+              !mountedRef.current ||
+              requestSeqRef.current[section] !== seq ||
+              controller.signal.aborted ||
+              isAbortError(loadError)
+            ) {
+              return;
+            }
+            if (section !== 'settings') {
+              setSectionErrors((current) => ({
+                ...current,
+                [section]: errorMessage(loadError, 'Failed to load admin data'),
+              }));
+            }
+          } finally {
+            if (abortControllersRef.current[section] === controller) {
+              delete abortControllersRef.current[section];
+            }
+            if (mountedRef.current && requestSeqRef.current[section] === seq) {
+              setSectionLoading((current) =>
+                current[section] ? { ...current, [section]: false } : current,
+              );
+            }
+          }
+        }),
+      );
+
+      if (refresh && mountedRef.current) {
+        setIsRefreshing(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!visible) {
+      abortAllSectionRequests();
+      loadedSectionsRef.current.clear();
+      setLoadedSections(new Set());
+      setSectionLoading(INITIAL_SECTION_LOADING);
+      setResetToken(null);
       return;
     }
-    void load();
-  }, [load, visible]);
-
-  useEffect(() => {
-    if (!visible) {
-      setResetToken(null);
-    }
-  }, [visible]);
+    void loadSections(sectionsForTab(activeTab), { force: false });
+  }, [abortAllSectionRequests, activeTab, loadSections, sectionsForTab, visible]);
 
   useEffect(() => {
     if (activeTab !== 'users') {
@@ -291,15 +579,15 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
     return new Map(users.map((user) => [user.id, user]));
   }, [users]);
 
-  function handleSettingsChange(changed?: { timezone?: string }) {
+  const handleSettingsChange = useCallback((changed?: { timezone?: string }) => {
     if (changed?.timezone) {
       setTimezone(normalizeTimezone(changed.timezone));
     }
-  }
+  }, []);
 
   async function handleCreateUser(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canCreateUsers) {
+    if (!canCreateUsers || creatingUser) {
       return;
     }
     setCreatingUser(true);
@@ -312,7 +600,31 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
         password: newUser.password,
         must_change_password: newUser.must_change_password,
       });
-      setUsers((current) => [...current, createdUser]);
+      if (!mountedRef.current) return;
+      setUsers((current) =>
+        current.some((candidate) => candidate.id === createdUser.id)
+          ? current
+          : [...current, createdUser],
+      );
+      setDashboard((current) => ({
+        ...current,
+        stats: {
+          ...current.stats,
+          total_users: current.stats.total_users + 1,
+          active_users:
+            createdUser.status === 'active'
+              ? current.stats.active_users + 1
+              : current.stats.active_users,
+          disabled_users:
+            createdUser.status === 'disabled'
+              ? current.stats.disabled_users + 1
+              : current.stats.disabled_users,
+          locked_users:
+            createdUser.status === 'locked'
+              ? current.stats.locked_users + 1
+              : current.stats.locked_users,
+        },
+      }));
       setNewUser({
         username: '',
         email: '',
@@ -320,57 +632,55 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
         password: '',
         must_change_password: true,
       });
-      void load();
     } catch (createError) {
-      setError(errorMessage(createError, 'Failed to create user'));
+      if (mountedRef.current) {
+        setError(errorMessage(createError, 'Failed to create user'));
+      }
     } finally {
-      setCreatingUser(false);
+      if (mountedRef.current) {
+        setCreatingUser(false);
+      }
     }
   }
 
-  async function patchUser(user: AuthUser, payload: { display_name?: string; email?: string }) {
+  async function patchUser(
+    user: AuthUser,
+    payload: { display_name?: string; email?: string },
+  ): Promise<boolean> {
     if (!canUpdateUsers) {
-      return;
+      return false;
     }
-    setSavingUserId(user.id);
+    beginSavingUser(user.id);
     setError(null);
     try {
       const updatedUser = await updateAdminUser(user.id, payload);
-      setUsers((current) =>
-        current.map((candidate) => (candidate.id === updatedUser.id ? updatedUser : candidate)),
-      );
+      if (mountedRef.current) {
+        setUsers((current) =>
+          current.map((candidate) => (candidate.id === updatedUser.id ? updatedUser : candidate)),
+        );
+      }
+      return true;
     } catch (updateError) {
-      setError(errorMessage(updateError, 'Failed to update user'));
+      if (mountedRef.current) {
+        setError(errorMessage(updateError, 'Failed to update user'));
+      }
+      return false;
     } finally {
-      setSavingUserId(null);
+      endSavingUser(user.id);
     }
   }
 
-  async function changeStatus(user: AuthUser, status: string) {
+  function requestChangeStatus(user: AuthUser, status: string) {
     if (!canUpdateUsers || ((status === 'disabled' || status === 'locked') && !canDisableUsers)) {
       return;
     }
     if (status === user.status) {
       return;
     }
-    if (!window.confirm(`Change ${user.username} status to ${status}?`)) {
-      return;
-    }
-    setSavingUserId(user.id);
-    setError(null);
-    try {
-      const updatedUser = await setAdminUserStatus(user.id, status);
-      setUsers((current) =>
-        current.map((candidate) => (candidate.id === updatedUser.id ? updatedUser : candidate)),
-      );
-    } catch (statusError) {
-      setError(errorMessage(statusError, 'Failed to update status'));
-    } finally {
-      setSavingUserId(null);
-    }
+    setPendingConfirm({ kind: 'change-status', user, status });
   }
 
-  async function assignRole(user: AuthUser) {
+  function requestAssignRole(user: AuthUser) {
     if (!canAssignRoles) {
       return;
     }
@@ -379,70 +689,108 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
       return;
     }
     const role = roles.find((candidate) => candidate.id === roleId);
-    if (!window.confirm(`Assign ${role?.name ?? 'role'} to ${user.username}?`)) {
-      return;
-    }
-    setSavingUserId(user.id);
-    setError(null);
-    try {
-      const updatedUser = await assignAdminUserRole(user.id, roleId);
-      setUsers((current) =>
-        current.map((candidate) => (candidate.id === updatedUser.id ? updatedUser : candidate)),
-      );
-    } catch (roleError) {
-      setError(errorMessage(roleError, 'Failed to assign role'));
-    } finally {
-      setSavingUserId(null);
-    }
+    setPendingConfirm({
+      kind: 'assign-role',
+      user,
+      roleId,
+      roleName: role?.name ?? 'role',
+    });
   }
 
-  async function removeRole(user: AuthUser, roleName: string) {
+  function requestRemoveRole(user: AuthUser, roleName: string) {
     if (!canAssignRoles) {
       return;
     }
     const role = roles.find(
       (candidate) => candidate.name === roleName || candidate.id === roleName,
     );
-    if (!role || !window.confirm(`Remove ${role.name} from ${user.username}?`)) {
+    if (!role) {
       return;
     }
-    setSavingUserId(user.id);
-    setError(null);
-    try {
-      await removeAdminUserRole(user.id, role.id);
-      setUsers((current) =>
-        current.map((candidate) =>
-          candidate.id === user.id
-            ? {
-                ...candidate,
-                roles: candidate.roles.filter((name) => name !== roleName),
-              }
-            : candidate,
-        ),
-      );
-    } catch (roleError) {
-      setError(errorMessage(roleError, 'Failed to remove role'));
-    } finally {
-      setSavingUserId(null);
-    }
+    setPendingConfirm({
+      kind: 'remove-role',
+      user,
+      roleId: role.id,
+      roleName: role.name,
+    });
   }
 
-  async function resetPassword(user: AuthUser) {
+  function requestResetPassword(user: AuthUser) {
     if (!canUpdateUsers) {
       return;
     }
-    if (!window.confirm(`Create a one-time password reset token for ${user.username}?`)) {
-      return;
-    }
-    setSavingUserId(user.id);
+    setPendingConfirm({ kind: 'reset-password', user });
+  }
+
+  async function executePendingConfirm() {
+    if (!pendingConfirm || confirmBusy) return;
+    const action = pendingConfirm;
+    setConfirmBusy(true);
+    beginSavingUser(action.user.id);
     setError(null);
     try {
-      const response = await createAdminPasswordReset(user.id);
-      setResetToken({ username: user.username, token: response.reset_token });
-    } catch (resetError) {
-      setError(errorMessage(resetError, 'Failed to create reset token'));
+      if (action.kind === 'change-status') {
+        const updatedUser = await setAdminUserStatus(action.user.id, action.status);
+        if (mountedRef.current) {
+          setUsers((current) =>
+            current.map((candidate) => (candidate.id === updatedUser.id ? updatedUser : candidate)),
+          );
+          setDashboard((current) => ({
+            ...current,
+            stats: updateStatsForStatusTransition(
+              current.stats,
+              action.user.status,
+              updatedUser.status,
+            ),
+          }));
+        }
+      } else if (action.kind === 'assign-role') {
+        const updatedUser = await assignAdminUserRole(action.user.id, action.roleId);
+        if (mountedRef.current) {
+          setUsers((current) =>
+            current.map((candidate) => (candidate.id === updatedUser.id ? updatedUser : candidate)),
+          );
+        }
+      } else if (action.kind === 'remove-role') {
+        await removeAdminUserRole(action.user.id, action.roleId);
+        if (mountedRef.current) {
+          setUsers((current) =>
+            current.map((candidate) =>
+              candidate.id === action.user.id
+                ? {
+                    ...candidate,
+                    roles: candidate.roles.filter(
+                      (name) => name !== action.roleName && name !== action.roleId,
+                    ),
+                  }
+                : candidate,
+            ),
+          );
+        }
+      } else if (action.kind === 'reset-password') {
+        const response = await createAdminPasswordReset(action.user.id);
+        if (mountedRef.current) {
+          setResetToken({ username: action.user.username, token: response.reset_token });
+        }
+      }
+    } catch (actionError) {
+      if (mountedRef.current) {
+        const fallback =
+          action.kind === 'change-status'
+            ? 'Failed to update status'
+            : action.kind === 'assign-role'
+              ? 'Failed to assign role'
+              : action.kind === 'remove-role'
+                ? 'Failed to remove role'
+                : 'Failed to create reset token';
+        setError(errorMessage(actionError, fallback));
+      }
     } finally {
-      setSavingUserId(null);
+      endSavingUser(action.user.id);
+      if (mountedRef.current) {
+        setConfirmBusy(false);
+        setPendingConfirm(null);
+      }
     }
   }
 
@@ -468,6 +816,7 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
     setRoleSaveMessage(null);
     try {
       const updatedRole = await updateAdminRolePermissions(role.id, nextPermissions);
+      if (!mountedRef.current) return;
       setRoles((current) =>
         current.map((candidate) => (candidate.id === updatedRole.id ? updatedRole : candidate)),
       );
@@ -477,11 +826,82 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
       }));
       setRoleSaveMessage('Role permissions saved.');
     } catch (roleError) {
-      setError(errorMessage(roleError, 'Failed to update role permissions'));
+      if (mountedRef.current) {
+        setError(errorMessage(roleError, 'Failed to update role permissions'));
+      }
     } finally {
-      setSavingRoleId(null);
+      if (mountedRef.current) {
+        setSavingRoleId(null);
+      }
     }
   }
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (visibleTabs.length === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (index + 1) % visibleTabs.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + visibleTabs.length) % visibleTabs.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = visibleTabs.length - 1;
+    }
+    if (nextIndex !== null) {
+      event.preventDefault();
+      const nextTab = visibleTabs[nextIndex];
+      setActiveTab(nextTab.id);
+      tabRefs.current[nextTab.id]?.focus();
+    }
+  };
+
+  const activeTabSections = sectionsForTab(activeTab);
+  const activeTabErrors = [
+    ...new Set(
+      activeTabSections
+        .map((section) => sectionErrors[section])
+        .filter((msg): msg is string => Boolean(msg)),
+    ),
+  ];
+
+  const isActiveTabInitialLoading =
+    (activeTab === 'overview' && sectionLoading.dashboard && !loadedSections.has('dashboard')) ||
+    (activeTab === 'users' && sectionLoading.users && !loadedSections.has('users')) ||
+    (activeTab === 'roles' &&
+      (sectionLoading.roles || sectionLoading.permissions) &&
+      (!loadedSections.has('roles') || !loadedSections.has('permissions'))) ||
+    (activeTab === 'audit' && sectionLoading.audit && !loadedSections.has('audit'));
+
+  const confirmDialogConfig = pendingConfirm
+    ? pendingConfirm.kind === 'change-status'
+      ? {
+          title: 'Confirm status change',
+          message: `Change ${pendingConfirm.user.username} status to ${pendingConfirm.status}?`,
+          confirmLabel: 'Change status',
+          tone: (pendingConfirm.status === 'active' ? 'primary' : 'danger') as 'primary' | 'danger',
+        }
+      : pendingConfirm.kind === 'assign-role'
+        ? {
+            title: 'Assign role',
+            message: `Assign ${pendingConfirm.roleName} to ${pendingConfirm.user.username}?`,
+            confirmLabel: 'Assign role',
+            tone: 'primary' as const,
+          }
+        : pendingConfirm.kind === 'remove-role'
+          ? {
+              title: 'Remove role',
+              message: `Remove ${pendingConfirm.roleName} from ${pendingConfirm.user.username}?`,
+              confirmLabel: 'Remove role',
+              tone: 'danger' as const,
+            }
+          : {
+              title: 'Reset password',
+              message: `Create a one-time password reset token for ${pendingConfirm.user.username}?`,
+              confirmLabel: 'Create reset token',
+              tone: 'danger' as const,
+            }
+    : null;
 
   return (
     <div className="min-h-full px-4 pt-24 pb-10 sm:px-6">
@@ -493,22 +913,32 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
           </div>
           <button
             type="button"
-            onClick={() => void load()}
-            className="inline-flex items-center gap-2 rounded-md border border-outline-subtle bg-surface-container px-3 py-2 text-sm text-on-bg transition-colors hover:bg-surface-container-high"
+            disabled={isRefreshing}
+            onClick={() =>
+              void loadSections(sectionsForTab(activeTab), { force: true, isRefresh: true })
+            }
+            className="inline-flex items-center gap-2 rounded-md border border-outline-subtle bg-surface-container px-3 py-2 text-sm text-on-bg transition-colors hover:bg-surface-container-high disabled:opacity-60"
           >
             <MaterialIcon name="refresh" size={18} />
-            Refresh
+            {isRefreshing ? 'Refreshing...' : 'Refresh'}
           </button>
         </div>
 
         <div className="flex flex-wrap gap-2" role="tablist" aria-label="Admin sections">
-          {visibleTabs.map((tab) => (
+          {visibleTabs.map((tab, index) => (
             <button
               key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el;
+              }}
+              id={`admin-tab-${tab.id}`}
               type="button"
               role="tab"
               aria-selected={activeTab === tab.id}
+              aria-controls={`admin-tabpanel-${tab.id}`}
+              tabIndex={activeTab === tab.id ? 0 : -1}
               onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(event) => handleTabKeyDown(event, index)}
               className={`rounded-md border px-3 py-2 text-sm transition-colors ${
                 activeTab === tab.id
                   ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg'
@@ -521,10 +951,23 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
         </div>
 
         {error && (
-          <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning">
+          <div
+            role="alert"
+            className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning"
+          >
             {error}
           </div>
         )}
+
+        {activeTabErrors.map((sectionError) => (
+          <div
+            key={sectionError}
+            role="alert"
+            className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning"
+          >
+            {sectionError}
+          </div>
+        ))}
 
         {resetToken && (
           <div className="rounded-lg border border-outline-subtle bg-surface-container px-4 py-3">
@@ -552,190 +995,222 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
           </div>
         )}
 
-        {activeTab === 'node-import' && canImportNodes ? (
-          <DeviceImportPanel canReadCredentials={canReadCredentials} onOpenMap={onOpenMap} />
-        ) : loading ? (
-          <div className="rounded-lg border border-outline-subtle bg-surface p-6 text-sm text-on-bg-secondary">
-            Loading admin data
-          </div>
-        ) : (
-          <>
-            {activeTab === 'overview' && (
-              <section className="flex flex-col gap-4">
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-                  <StatTile label="Total users" value={dashboard.stats.total_users} />
-                  <StatTile label="Active" value={dashboard.stats.active_users} />
-                  <StatTile label="Disabled" value={dashboard.stats.disabled_users} />
-                  <StatTile label="Locked" value={dashboard.stats.locked_users} />
-                  <StatTile label="Recent logins" value={dashboard.stats.recent_logins} />
-                  <StatTile
-                    label="Failed attempts"
-                    value={dashboard.stats.recent_failed_login_attempts}
+        <div
+          id={`admin-tabpanel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`admin-tab-${activeTab}`}
+        >
+          {activeTab === 'node-import' && canImportNodes ? (
+            <DeviceImportPanel canReadCredentials={canReadCredentials} onOpenMap={onOpenMap} />
+          ) : isActiveTabInitialLoading ? (
+            <div className="rounded-lg border border-outline-subtle bg-surface p-6 text-sm text-on-bg-secondary">
+              Loading admin data
+            </div>
+          ) : (
+            <>
+              {activeTab === 'overview' && (
+                <section className="flex flex-col gap-4">
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+                    <StatTile label="Total users" value={dashboard.stats.total_users} />
+                    <StatTile label="Active" value={dashboard.stats.active_users} />
+                    <StatTile label="Disabled" value={dashboard.stats.disabled_users} />
+                    <StatTile label="Locked" value={dashboard.stats.locked_users} />
+                    <StatTile label="Recent logins" value={dashboard.stats.recent_logins} />
+                    <StatTile
+                      label="Failed attempts"
+                      value={dashboard.stats.recent_failed_login_attempts}
+                    />
+                  </div>
+                  <AuditTable
+                    logs={dashboard.recent_audit_logs}
+                    usersById={usersById}
+                    timezone={timezone}
+                    compact
                   />
-                </div>
-                <AuditTable
-                  logs={dashboard.recent_audit_logs}
-                  usersById={usersById}
-                  timezone={timezone}
-                  compact
-                />
-              </section>
-            )}
+                </section>
+              )}
 
-            {activeTab === 'users' && (
-              <section className="flex flex-col gap-4">
-                {canCreateUsers && (
-                  <form
-                    className="grid gap-3 rounded-lg border border-outline-subtle bg-surface p-4 md:grid-cols-6"
-                    onSubmit={handleCreateUser}
-                  >
-                    <input
-                      aria-label="New username"
-                      className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm outline-none focus:border-primary"
-                      placeholder="Username"
-                      value={newUser.username}
-                      onChange={(event) =>
-                        setNewUser((current) => ({
-                          ...current,
-                          username: event.target.value,
-                        }))
-                      }
-                    />
-                    <input
-                      aria-label="New email"
-                      className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm outline-none focus:border-primary"
-                      placeholder="Email"
-                      value={newUser.email}
-                      onChange={(event) =>
-                        setNewUser((current) => ({
-                          ...current,
-                          email: event.target.value,
-                        }))
-                      }
-                    />
-                    <input
-                      aria-label="New display name"
-                      className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm outline-none focus:border-primary"
-                      placeholder="Display name"
-                      value={newUser.display_name}
-                      onChange={(event) =>
-                        setNewUser((current) => ({
-                          ...current,
-                          display_name: event.target.value,
-                        }))
-                      }
-                    />
-                    <input
-                      aria-label="Initial password"
-                      className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm outline-none focus:border-primary"
-                      placeholder="Initial password"
-                      type="password"
-                      value={newUser.password}
-                      onChange={(event) =>
-                        setNewUser((current) => ({
-                          ...current,
-                          password: event.target.value,
-                        }))
-                      }
-                    />
-                    <label className="flex items-center gap-2 text-sm text-on-bg-secondary">
+              {activeTab === 'users' && (
+                <section className="flex flex-col gap-4">
+                  {canCreateUsers && (
+                    <form
+                      className="grid gap-3 rounded-lg border border-outline-subtle bg-surface p-4 md:grid-cols-6"
+                      onSubmit={(event) => {
+                        void handleCreateUser(event);
+                      }}
+                    >
                       <input
-                        type="checkbox"
-                        checked={newUser.must_change_password}
+                        aria-label="New username"
+                        className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm outline-none focus:border-primary"
+                        placeholder="Username"
+                        value={newUser.username}
                         onChange={(event) =>
                           setNewUser((current) => ({
                             ...current,
-                            must_change_password: event.target.checked,
+                            username: event.target.value,
                           }))
                         }
                       />
-                      Require change
-                    </label>
-                    <button
-                      type="submit"
-                      disabled={creatingUser || !newUser.username.trim() || !newUser.password}
-                      className="rounded-md bg-primary px-3 py-2 text-sm font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-60"
+                      <input
+                        aria-label="New email"
+                        className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm outline-none focus:border-primary"
+                        placeholder="Email"
+                        value={newUser.email}
+                        onChange={(event) =>
+                          setNewUser((current) => ({
+                            ...current,
+                            email: event.target.value,
+                          }))
+                        }
+                      />
+                      <input
+                        aria-label="New display name"
+                        className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm outline-none focus:border-primary"
+                        placeholder="Display name"
+                        value={newUser.display_name}
+                        onChange={(event) =>
+                          setNewUser((current) => ({
+                            ...current,
+                            display_name: event.target.value,
+                          }))
+                        }
+                      />
+                      <input
+                        aria-label="Initial password"
+                        className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm outline-none focus:border-primary"
+                        placeholder="Initial password"
+                        type="password"
+                        value={newUser.password}
+                        onChange={(event) =>
+                          setNewUser((current) => ({
+                            ...current,
+                            password: event.target.value,
+                          }))
+                        }
+                      />
+                      <label className="flex items-center gap-2 text-sm text-on-bg-secondary">
+                        <input
+                          type="checkbox"
+                          checked={newUser.must_change_password}
+                          onChange={(event) =>
+                            setNewUser((current) => ({
+                              ...current,
+                              must_change_password: event.target.checked,
+                            }))
+                          }
+                        />
+                        Require change
+                      </label>
+                      <button
+                        type="submit"
+                        disabled={creatingUser || !newUser.username.trim() || !newUser.password}
+                        className="rounded-md bg-primary px-3 py-2 text-sm font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        Create user
+                      </button>
+                    </form>
+                  )}
+
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      aria-label="Search users"
+                      className="min-w-64 rounded-md border border-outline-subtle bg-surface px-3 py-2 text-sm outline-none focus:border-primary"
+                      placeholder="Search users"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                    />
+                    <select
+                      aria-label="Filter users by status"
+                      className="rounded-md border border-outline-subtle bg-surface px-3 py-2 text-sm outline-none focus:border-primary"
+                      value={statusFilter}
+                      onChange={(event) => setStatusFilter(event.target.value)}
                     >
-                      Create user
-                    </button>
-                  </form>
-                )}
+                      <option value="all">All statuses</option>
+                      <option value="active">Active</option>
+                      <option value="disabled">Disabled</option>
+                      <option value="locked">Locked</option>
+                    </select>
+                  </div>
 
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    aria-label="Search users"
-                    className="min-w-64 rounded-md border border-outline-subtle bg-surface px-3 py-2 text-sm outline-none focus:border-primary"
-                    placeholder="Search users"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
+                  <UserTable
+                    users={filteredUsers}
+                    roles={roles}
+                    savingUserIds={savingUserIds}
+                    selectedRoleByUser={selectedRoleByUser}
+                    onSelectedRoleChange={(userId, roleId) =>
+                      setSelectedRoleByUser((current) => ({
+                        ...current,
+                        [userId]: roleId,
+                      }))
+                    }
+                    onPatchUser={patchUser}
+                    onChangeStatus={requestChangeStatus}
+                    onAssignRole={requestAssignRole}
+                    onRemoveRole={requestRemoveRole}
+                    onResetPassword={requestResetPassword}
+                    canUpdateUsers={canUpdateUsers}
+                    canDisableUsers={canDisableUsers}
+                    canAssignRoles={canAssignRoles}
                   />
-                  <select
-                    aria-label="Filter users by status"
-                    className="rounded-md border border-outline-subtle bg-surface px-3 py-2 text-sm outline-none focus:border-primary"
-                    value={statusFilter}
-                    onChange={(event) => setStatusFilter(event.target.value)}
-                  >
-                    <option value="all">All statuses</option>
-                    <option value="active">Active</option>
-                    <option value="disabled">Disabled</option>
-                    <option value="locked">Locked</option>
-                  </select>
-                </div>
+                </section>
+              )}
 
-                <UserTable
-                  users={filteredUsers}
+              {activeTab === 'roles' && (
+                <RolesTable
                   roles={roles}
-                  savingUserId={savingUserId}
-                  selectedRoleByUser={selectedRoleByUser}
-                  onSelectedRoleChange={(userId, roleId) =>
-                    setSelectedRoleByUser((current) => ({
-                      ...current,
-                      [userId]: roleId,
-                    }))
-                  }
-                  onPatchUser={patchUser}
-                  onChangeStatus={changeStatus}
-                  onAssignRole={assignRole}
-                  onRemoveRole={removeRole}
-                  onResetPassword={resetPassword}
-                  canUpdateUsers={canUpdateUsers}
-                  canDisableUsers={canDisableUsers}
-                  canAssignRoles={canAssignRoles}
+                  permissions={permissions}
+                  canUpdateRoles={canUpdateRoles}
+                  drafts={rolePermissionDrafts}
+                  savingRoleId={savingRoleId}
+                  saveMessage={roleSaveMessage}
+                  onTogglePermission={toggleRolePermission}
+                  onSaveRole={saveRolePermissions}
                 />
-              </section>
-            )}
-
-            {activeTab === 'roles' && (
-              <RolesTable
-                roles={roles}
-                permissions={permissions}
-                canUpdateRoles={canUpdateRoles}
-                drafts={rolePermissionDrafts}
-                savingRoleId={savingRoleId}
-                saveMessage={roleSaveMessage}
-                onTogglePermission={toggleRolePermission}
-                onSaveRole={saveRolePermissions}
-              />
-            )}
-            {activeTab === 'audit' && (
-              <AuditTable logs={auditLogs} usersById={usersById} timezone={timezone} />
-            )}
-            {activeTab === 'settings' && canManageSettings && (
-              <section className="rounded-lg border border-outline-subtle bg-surface">
-                <SettingsPanel onSettingsChange={handleSettingsChange} />
-              </section>
-            )}
-          </>
-        )}
+              )}
+              {activeTab === 'audit' && (
+                <AuditTable logs={auditLogs} usersById={usersById} timezone={timezone} />
+              )}
+              {activeTab === 'settings' && canManageSettings && (
+                <section className="rounded-lg border border-outline-subtle bg-surface">
+                  <SettingsPanel onSettingsChange={handleSettingsChange} />
+                </section>
+              )}
+            </>
+          )}
+        </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmDialogConfig !== null}
+        title={confirmDialogConfig?.title ?? ''}
+        message={confirmDialogConfig?.message ?? ''}
+        confirmLabel={confirmDialogConfig?.confirmLabel}
+        tone={confirmDialogConfig?.tone ?? 'danger'}
+        busy={confirmBusy}
+        onConfirm={() => {
+          void executePendingConfirm();
+        }}
+        onCancel={() => {
+          if (!confirmBusy) {
+            setPendingConfirm(null);
+          }
+        }}
+      />
     </div>
   );
 }
 
+type UserProfileDraft = {
+  display_name?: string;
+  email?: string;
+  baseDisplayName: string;
+  baseEmail: string;
+};
+
 function UserTable({
   users,
   roles,
-  savingUserId,
+  savingUserIds,
   selectedRoleByUser,
   onSelectedRoleChange,
   onPatchUser,
@@ -749,10 +1224,13 @@ function UserTable({
 }: {
   users: AuthUser[];
   roles: AdminRole[];
-  savingUserId: string | null;
+  savingUserIds: ReadonlySet<string>;
   selectedRoleByUser: Record<string, string>;
   onSelectedRoleChange: (userId: string, roleId: string) => void;
-  onPatchUser: (user: AuthUser, payload: { display_name?: string; email?: string }) => void;
+  onPatchUser: (
+    user: AuthUser,
+    payload: { display_name?: string; email?: string },
+  ) => Promise<boolean>;
   onChangeStatus: (user: AuthUser, status: string) => void;
   onAssignRole: (user: AuthUser) => void;
   onRemoveRole: (user: AuthUser, roleName: string) => void;
@@ -761,6 +1239,107 @@ function UserTable({
   canDisableUsers: boolean;
   canAssignRoles: boolean;
 }) {
+  const [draftsByUserId, setDraftsByUserId] = useState<Record<string, UserProfileDraft>>({});
+
+  useEffect(() => {
+    setDraftsByUserId((current) => {
+      const next: Record<string, UserProfileDraft> = {};
+      let changed = false;
+      for (const user of users) {
+        const existing = current[user.id];
+        if (!existing) {
+          continue;
+        }
+        const nextDisplayName =
+          existing.baseDisplayName === user.display_name ? existing.display_name : undefined;
+        const nextEmail = existing.baseEmail === user.email ? existing.email : undefined;
+        if (nextDisplayName === undefined && nextEmail === undefined) {
+          changed = true;
+          continue;
+        }
+        if (
+          nextDisplayName !== existing.display_name ||
+          nextEmail !== existing.email ||
+          existing.baseDisplayName !== user.display_name ||
+          existing.baseEmail !== user.email
+        ) {
+          changed = true;
+          next[user.id] = {
+            ...(nextDisplayName !== undefined ? { display_name: nextDisplayName } : {}),
+            ...(nextEmail !== undefined ? { email: nextEmail } : {}),
+            baseDisplayName: user.display_name,
+            baseEmail: user.email,
+          };
+        } else {
+          next[user.id] = existing;
+        }
+      }
+      if (!changed && Object.keys(current).length === Object.keys(next).length) {
+        return current;
+      }
+      return next;
+    });
+  }, [users]);
+
+  const updateDraftField = (user: AuthUser, field: 'display_name' | 'email', value: string) => {
+    setDraftsByUserId((current) => {
+      const existing = current[user.id];
+      const nextDisplayName =
+        field === 'display_name'
+          ? value
+          : existing && existing.baseDisplayName === user.display_name
+            ? existing.display_name
+            : undefined;
+      const nextEmail =
+        field === 'email'
+          ? value
+          : existing && existing.baseEmail === user.email
+            ? existing.email
+            : undefined;
+      return {
+        ...current,
+        [user.id]: {
+          ...(nextDisplayName !== undefined ? { display_name: nextDisplayName } : {}),
+          ...(nextEmail !== undefined ? { email: nextEmail } : {}),
+          baseDisplayName: user.display_name,
+          baseEmail: user.email,
+        },
+      };
+    });
+  };
+
+  const handleProfileBlur = async (
+    user: AuthUser,
+    field: 'display_name' | 'email',
+    value: string,
+  ) => {
+    if (value === user[field]) {
+      return;
+    }
+    await onPatchUser(user, { [field]: value });
+    // Clear the patched field's draft after completion so the input always reflects
+    // the authoritative server value (including server-side normalization or rollback on failure).
+    setDraftsByUserId((current) => {
+      const existing = current[user.id];
+      if (!existing) {
+        return current;
+      }
+      const nextDraft: UserProfileDraft = { ...existing };
+      if (field === 'display_name') {
+        delete nextDraft.display_name;
+      } else {
+        delete nextDraft.email;
+      }
+      const next = { ...current };
+      if (nextDraft.display_name === undefined && nextDraft.email === undefined) {
+        delete next[user.id];
+      } else {
+        next[user.id] = nextDraft;
+      }
+      return next;
+    });
+  };
+
   if (users.length === 0) {
     return (
       <div className="rounded-lg border border-outline-subtle bg-surface p-6 text-sm text-on-bg-secondary">
@@ -783,7 +1362,18 @@ function UserTable({
         </thead>
         <tbody>
           {users.map((user) => {
-            const disabled = savingUserId === user.id;
+            const disabled = savingUserIds.has(user.id);
+            const draft = draftsByUserId[user.id];
+            const displayNameValue =
+              draft &&
+              draft.baseDisplayName === user.display_name &&
+              draft.display_name !== undefined
+                ? draft.display_name
+                : user.display_name;
+            const emailValue =
+              draft && draft.baseEmail === user.email && draft.email !== undefined
+                ? draft.email
+                : user.email;
             return (
               <tr key={user.id} className="border-t border-outline-subtle">
                 <td className="px-3 py-3 align-top">
@@ -795,25 +1385,25 @@ function UserTable({
                     <div className="flex min-w-64 flex-col gap-2">
                       <input
                         aria-label={`Display name for ${user.username}`}
-                        defaultValue={user.display_name}
-                        className="rounded-md border border-outline-subtle bg-bg px-2 py-1.5 outline-none focus:border-primary"
-                        onBlur={(event) =>
-                          event.target.value !== user.display_name
-                            ? onPatchUser(user, {
-                                display_name: event.target.value,
-                              })
-                            : undefined
+                        value={displayNameValue}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          updateDraftField(user, 'display_name', event.target.value)
                         }
+                        className="rounded-md border border-outline-subtle bg-bg px-2 py-1.5 outline-none focus:border-primary disabled:opacity-60"
+                        onBlur={(event) => {
+                          void handleProfileBlur(user, 'display_name', event.target.value);
+                        }}
                       />
                       <input
                         aria-label={`Email for ${user.username}`}
-                        defaultValue={user.email}
-                        className="rounded-md border border-outline-subtle bg-bg px-2 py-1.5 outline-none focus:border-primary"
-                        onBlur={(event) =>
-                          event.target.value !== user.email
-                            ? onPatchUser(user, { email: event.target.value })
-                            : undefined
-                        }
+                        value={emailValue}
+                        disabled={disabled}
+                        onChange={(event) => updateDraftField(user, 'email', event.target.value)}
+                        className="rounded-md border border-outline-subtle bg-bg px-2 py-1.5 outline-none focus:border-primary disabled:opacity-60"
+                        onBlur={(event) => {
+                          void handleProfileBlur(user, 'email', event.target.value);
+                        }}
                       />
                     </div>
                   ) : (
@@ -880,6 +1470,7 @@ function UserTable({
                         aria-label={`Role to assign to ${user.username}`}
                         className="max-w-40 rounded-md border border-outline-subtle bg-bg px-2 py-1.5 outline-none focus:border-primary"
                         value={selectedRoleByUser[user.id] ?? ''}
+                        disabled={disabled}
                         onChange={(event) => onSelectedRoleChange(user.id, event.target.value)}
                       >
                         <option value="">Assign role</option>
@@ -964,7 +1555,7 @@ function RolesTable({
   onTogglePermission: (roleId: string, permission: string) => void;
   onSaveRole: (role: AdminRole) => void;
 }) {
-  const groupedPermissions = groupPermissionKeys(permissions);
+  const groupedPermissions = useMemo(() => groupPermissionKeys(permissions), [permissions]);
 
   return (
     <div className="flex flex-col gap-3">
@@ -989,8 +1580,9 @@ function RolesTable({
               <tbody>
                 {roles.map((role) => {
                   const draft = drafts[role.id] ?? role.permissions;
+                  const draftSet = new Set(draft);
                   const isProtected = role.id === 'super_admin';
-                  const isDirty = !samePermissionSet(draft, role.permissions);
+                  const isDirty = !samePermissionSet(draftSet, role.permissions);
 
                   return (
                     <tr key={role.id} className="border-t border-outline-subtle">
@@ -1021,7 +1613,7 @@ function RolesTable({
                                       <input
                                         type="checkbox"
                                         aria-label={`${permission} for ${role.name}`}
-                                        checked={draft.includes(permission)}
+                                        checked={draftSet.has(permission)}
                                         disabled={savingRoleId !== null}
                                         onChange={() => onTogglePermission(role.id, permission)}
                                       />
@@ -1100,13 +1692,12 @@ function groupPermissionKeys(permissions: string[]): Array<[string, string[]]> {
   return [...groups.entries()].map(([resource, values]) => [resource, values.sort()]);
 }
 
-function samePermissionSet(left: string[], right: string[]): boolean {
-  if (left.length !== right.length) return false;
-  const rightSet = new Set(right);
-  return left.every((value) => rightSet.has(value));
+function samePermissionSet(leftSet: ReadonlySet<string>, right: readonly string[]): boolean {
+  if (leftSet.size !== right.length) return false;
+  return right.every((value) => leftSet.has(value));
 }
 
-function AuditTable({
+const AuditTable = memo(function AuditTable({
   logs,
   usersById,
   timezone,
@@ -1118,6 +1709,10 @@ function AuditTable({
   compact?: boolean;
 }) {
   const tableMinWidth = compact ? 'min-w-[42rem]' : 'min-w-[48rem]';
+  const { formatter, timezone: normalizedTimezone } = useMemo(
+    () => createAuditDateFormatter(timezone),
+    [timezone],
+  );
 
   return (
     <div className="overflow-x-auto rounded-lg border border-outline-subtle bg-surface">
@@ -1142,7 +1737,7 @@ function AuditTable({
                     className="px-3 py-3 font-mono text-xs text-on-bg-secondary"
                     title={log.created_at}
                   >
-                    {formatAuditTime(log.created_at, timezone)}
+                    {formatAuditTime(log.created_at, formatter, normalizedTimezone)}
                   </td>
                   <td className="px-3 py-3 text-on-bg" title={log.actor_user_id ?? 'system'}>
                     {auditUserLabel(log.actor_user_id, usersById)}
@@ -1164,4 +1759,4 @@ function AuditTable({
       )}
     </div>
   );
-}
+});

@@ -2,6 +2,7 @@
  * Defines bridge settings section behavior for settings screens.
  * Keeps validation, saved-state display, and defaults close to the controls that use them.
  */
+import { memo, useMemo } from 'react';
 import { SavedIndicator } from './SavedIndicator';
 import { TIMEZONES } from './settingsConstants';
 import { controlClass, fieldLabelClass } from './settingsPanelStyles';
@@ -12,22 +13,36 @@ interface BridgeSettingsSectionProps {
   savedTimezone: boolean;
   savedBridgePort: boolean;
   bridgePortError?: string;
+  disabled?: boolean;
   onTimezoneChange: (value: string) => void;
   onBridgePortChange: (value: string) => void;
   onBridgePortBlur: () => void;
 }
 
+function withCurrentOption(
+  options: readonly { label: string; value: string }[],
+  current: string,
+): readonly { label: string; value: string }[] {
+  if (!current || options.some((option) => option.value === current)) {
+    return options;
+  }
+  return [{ label: current, value: current }, ...options];
+}
+
 /** Renders the BridgeSettingsSection component within the settings workflow. */
-export function BridgeSettingsSection({
+export const BridgeSettingsSection = memo(function BridgeSettingsSection({
   timezone,
   bridgePort,
   savedTimezone,
   savedBridgePort,
   bridgePortError,
+  disabled = false,
   onTimezoneChange,
   onBridgePortChange,
   onBridgePortBlur,
 }: BridgeSettingsSectionProps) {
+  const timezoneOptions = useMemo(() => withCurrentOption(TIMEZONES, timezone), [timezone]);
+
   return (
     <div className="grid gap-4">
       <label className="grid gap-1 text-sm">
@@ -38,10 +53,11 @@ export function BridgeSettingsSection({
         <select
           aria-label="Display timezone"
           value={timezone}
+          disabled={disabled}
           onChange={(e) => onTimezoneChange(e.target.value)}
           className={controlClass()}
         >
-          {TIMEZONES.map((tz) => (
+          {timezoneOptions.map((tz) => (
             <option key={tz.value} value={tz.value}>
               {tz.label}
             </option>
@@ -63,6 +79,7 @@ export function BridgeSettingsSection({
           max={65535}
           value={bridgePort}
           placeholder="1337"
+          disabled={disabled}
           onChange={(e) => onBridgePortChange(e.target.value)}
           onBlur={onBridgePortBlur}
           className={controlClass(Boolean(bridgePortError), 'font-mono')}
@@ -75,4 +92,4 @@ export function BridgeSettingsSection({
       </label>
     </div>
   );
-}
+});

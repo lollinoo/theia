@@ -2,7 +2,7 @@
  * Renders area manager UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   createArea,
   createCanvasMapArea,
@@ -17,6 +17,7 @@ import {
 } from '../api/client';
 import { adaptAreaColor, useTheme } from '../contexts/ThemeContext';
 import type { Area, Device } from '../types/api';
+import { validateRequired } from '../utils/validation';
 import { MaterialIcon } from './MaterialIcon';
 
 const defaultAreaColor = '#00E676';
@@ -51,10 +52,23 @@ function AreaForm({ initial, onSave, onCancel, saveLabel }: AreaFormProps) {
   }));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const nameId = useId();
+  const descriptionId = useId();
+  const colorId = useId();
   const selectedColor = normalizeAreaColor(form.color);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (loading || submittingRef.current) return;
+
+    const nameError = validateRequired(form.name, 'Area name');
+    if (nameError) {
+      setError(nameError);
+      return;
+    }
+
+    submittingRef.current = true;
     setError(null);
     setLoading(true);
     try {
@@ -62,34 +76,42 @@ function AreaForm({ initial, onSave, onCancel, saveLabel }: AreaFormProps) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save area.');
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   }
 
   return (
     <form
+      noValidate
       onSubmit={(e) => {
         void handleSubmit(e);
       }}
       className="space-y-3"
     >
       <div className="space-y-1">
-        <label className={labelClass}>
+        <label htmlFor={nameId} className={labelClass}>
           Name <span className="text-status-down">*</span>
         </label>
         <input
+          id={nameId}
           type="text"
           value={form.name}
-          onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+          onChange={(e) => {
+            setForm((f) => ({ ...f, name: e.target.value }));
+            if (error) setError(null);
+          }}
           placeholder="e.g. Backbone Core"
-          required
           className={inputClass}
         />
       </div>
 
       <div className="space-y-1">
-        <label className={labelClass}>Description</label>
+        <label htmlFor={descriptionId} className={labelClass}>
+          Description
+        </label>
         <input
+          id={descriptionId}
           type="text"
           value={form.description}
           onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
@@ -99,11 +121,14 @@ function AreaForm({ initial, onSave, onCancel, saveLabel }: AreaFormProps) {
       </div>
 
       <div className="space-y-1">
-        <label className={labelClass}>Color</label>
+        <label htmlFor={colorId} className={labelClass}>
+          Color
+        </label>
         <div className="flex items-center gap-2">
           <label className="flex items-center gap-2 rounded-lg border border-outline-subtle bg-elevated px-2 py-1">
             <span className="sr-only">Custom color</span>
             <input
+              id={colorId}
               type="color"
               aria-label="Custom color"
               value={selectedColor}
@@ -121,7 +146,10 @@ function AreaForm({ initial, onSave, onCancel, saveLabel }: AreaFormProps) {
       </div>
 
       {error && (
-        <p className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down">
+        <p
+          role="alert"
+          className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+        >
           {error}
         </p>
       )}
@@ -169,7 +197,7 @@ interface AreaManagerProps {
 }
 
 /** Renders the AreaManager component within the UI component boundary. */
-export function AreaManager({
+export const AreaManager = memo(function AreaManager({
   onAreasChange,
   mapContext,
   areas: providedAreas,
@@ -181,48 +209,71 @@ export function AreaManager({
   onCreateMapFromArea,
 }: AreaManagerProps) {
   const { resolvedTheme } = useTheme();
+  const mapScoped = Boolean(mapContext);
+  const externallyProvided =
+    mapScoped || (providedAreas !== undefined && providedDevices !== undefined);
   const [loadedAreas, setLoadedAreas] = useState<Area[]>([]);
   const [loadedDevices, setLoadedDevices] = useState<Device[]>([]);
-  const [loading, setLoading] = useState(
-    providedAreas === undefined || providedDevices === undefined,
-  );
+  const [loading, setLoading] = useState(!externallyProvided);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [mode, setMode] = useState<'list' | 'create' | 'edit'>('list');
   const [editing, setEditing] = useState<Area | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [mutatingDeviceIds, setMutatingDeviceIds] = useState<Set<string>>(() => new Set());
+  const mountedRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const deletingIdRef = useRef<string | null>(null);
+  const mutatingDeviceIdsRef = useRef<Set<string>>(new Set());
+
   const areas = providedAreas ?? loadedAreas;
   const allDevices = providedDevices ?? loadedDevices;
-  const mapScoped = Boolean(mapContext);
 
-  async function load() {
-    if (mapScoped) {
+  const load = useCallback(async () => {
+    if (externallyProvided) {
       setLoading(false);
+      setLoadError(null);
       return;
     }
+    const seq = ++requestSeqRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
       const [areasData, devicesData] = await Promise.all([fetchAreas(), fetchDevices()]);
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setLoadedAreas(areasData);
       setLoadedDevices(devicesData);
-    } catch {
-      // non-fatal
+    } catch (err) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      setLoadError(
+        err instanceof Error && err.message.trim() ? err.message : 'Failed to load areas.',
+      );
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }
+  }, [externallyProvided]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
-  }, [mapScoped]);
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+    };
+  }, [load]);
 
   useEffect(() => {
     setMode('list');
     setEditing(null);
     setConfirmDeleteId(null);
+    setActionError(null);
   }, [mapContext?.mapId]);
 
   async function refreshAreas() {
-    if (mapScoped) {
+    if (externallyProvided) {
       await onAreasChange?.();
       return;
     }
@@ -241,7 +292,9 @@ export function AreaManager({
     } else {
       await createArea(payload);
     }
+    if (!mountedRef.current) return;
     setMode('list');
+    setActionError(null);
     await refreshAreas();
   }
 
@@ -257,54 +310,104 @@ export function AreaManager({
     } else {
       await updateArea(editing.id, payload);
     }
+    if (!mountedRef.current) return;
     setMode('list');
     setEditing(null);
+    setActionError(null);
     await refreshAreas();
   }
 
   async function handleDelete(id: string) {
-    setDeleteLoading(true);
+    if (deletingIdRef.current !== null) return;
+    deletingIdRef.current = id;
+    setDeletingId(id);
+    setActionError(null);
     try {
       if (mapContext) {
         await deleteCanvasMapArea(mapContext.mapId, id);
       } else {
         await deleteArea(id);
       }
+      if (!mountedRef.current) return;
       setConfirmDeleteId(null);
       await refreshAreas();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setActionError(
+        err instanceof Error && err.message.trim() ? err.message : 'Failed to delete area.',
+      );
     } finally {
-      setDeleteLoading(false);
+      deletingIdRef.current = null;
+      if (mountedRef.current) {
+        setDeletingId(null);
+      }
     }
   }
 
   async function handleRemoveDevice(deviceId: string) {
-    if (!editing) return;
-    const device = allDevices.find((d) => d.id === deviceId);
-    const newIds = (device?.area_ids ?? []).filter((id) => id !== editing.id);
-    if (mapContext) {
-      await updateCanvasMapDeviceAreas(mapContext.mapId, {
-        device_ids: [deviceId],
-        area_ids: newIds,
-      });
-    } else {
-      await updateDevice(deviceId, { area_ids: newIds });
+    if (!editing || mutatingDeviceIdsRef.current.has(deviceId)) return;
+    mutatingDeviceIdsRef.current.add(deviceId);
+    setMutatingDeviceIds(new Set(mutatingDeviceIdsRef.current));
+    setActionError(null);
+    try {
+      const device = allDevices.find((d) => d.id === deviceId);
+      const newIds = (device?.area_ids ?? []).filter((id) => id !== editing.id);
+      if (mapContext) {
+        await updateCanvasMapDeviceAreas(mapContext.mapId, {
+          device_ids: [deviceId],
+          area_ids: newIds,
+        });
+      } else {
+        await updateDevice(deviceId, { area_ids: newIds });
+      }
+      if (!mountedRef.current) return;
+      await refreshAreas();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setActionError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Failed to remove device from area.',
+      );
+    } finally {
+      mutatingDeviceIdsRef.current.delete(deviceId);
+      if (mountedRef.current) {
+        setMutatingDeviceIds(new Set(mutatingDeviceIdsRef.current));
+      }
     }
-    await refreshAreas();
   }
 
   async function handleAssignDevice(deviceId: string) {
-    if (!editing) return;
-    const device = allDevices.find((d) => d.id === deviceId);
-    const newIds = [...(device?.area_ids ?? []), editing.id];
-    if (mapContext) {
-      await updateCanvasMapDeviceAreas(mapContext.mapId, {
-        device_ids: [deviceId],
-        area_ids: newIds,
-      });
-    } else {
-      await updateDevice(deviceId, { area_ids: newIds });
+    if (!editing || mutatingDeviceIdsRef.current.has(deviceId)) return;
+    mutatingDeviceIdsRef.current.add(deviceId);
+    setMutatingDeviceIds(new Set(mutatingDeviceIdsRef.current));
+    setActionError(null);
+    try {
+      const device = allDevices.find((d) => d.id === deviceId);
+      const newIds = Array.from(new Set([...(device?.area_ids ?? []), editing.id]));
+      if (mapContext) {
+        await updateCanvasMapDeviceAreas(mapContext.mapId, {
+          device_ids: [deviceId],
+          area_ids: newIds,
+        });
+      } else {
+        await updateDevice(deviceId, { area_ids: newIds });
+      }
+      if (!mountedRef.current) return;
+      await refreshAreas();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setActionError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Failed to assign device to area.',
+      );
+    } finally {
+      mutatingDeviceIdsRef.current.delete(deviceId);
+      if (mountedRef.current) {
+        setMutatingDeviceIds(new Set(mutatingDeviceIdsRef.current));
+      }
     }
-    await refreshAreas();
   }
 
   // --- Create mode ---
@@ -314,10 +417,17 @@ export function AreaManager({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            aria-label="Back to areas"
             onClick={() => setMode('list')}
             className="text-on-bg-secondary hover:text-on-bg"
           >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg
+              aria-hidden="true"
+              className="w-4 h-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -348,13 +458,21 @@ export function AreaManager({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            aria-label="Back to areas"
             onClick={() => {
               setMode('list');
               setEditing(null);
+              setActionError(null);
             }}
             className="text-on-bg-secondary hover:text-on-bg"
           >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg
+              aria-hidden="true"
+              className="w-4 h-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -366,6 +484,7 @@ export function AreaManager({
           <p className={labelClass}>Edit Area</p>
         </div>
         <AreaForm
+          key={editing.id}
           initial={{
             name: editing.name,
             description: editing.description,
@@ -375,6 +494,7 @@ export function AreaManager({
           onCancel={() => {
             setMode('list');
             setEditing(null);
+            setActionError(null);
           }}
           saveLabel="Save Changes"
         />
@@ -382,44 +502,62 @@ export function AreaManager({
         {/* Assigned Devices section */}
         <div className="space-y-2 pt-2">
           <p className={labelClass}>Assigned Devices ({assignedDevices.length})</p>
+          {actionError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+            >
+              {actionError}
+            </p>
+          )}
           {assignedDevices.length === 0 && (
             <p className="text-xs text-on-bg-secondary">No devices assigned to this area.</p>
           )}
-          {assignedDevices.map((d) => (
-            <div
-              key={d.id}
-              className="flex items-center justify-between rounded-lg border border-outline-subtle bg-elevated p-2"
-            >
-              <span className="text-sm text-on-bg truncate">{d.hostname || d.ip}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleRemoveDevice(d.id);
-                }}
-                className="p-1 text-on-bg-secondary hover:text-status-down rounded shrink-0"
-                title="Remove from area"
-                aria-label="remove device"
+          {assignedDevices.map((d) => {
+            const isBusy = mutatingDeviceIds.has(d.id);
+            return (
+              <div
+                key={d.id}
+                className="flex items-center justify-between rounded-lg border border-outline-subtle bg-elevated p-2"
               >
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M6 18L18 6M6 6l12 12"
-                  />
-                </svg>
-              </button>
-            </div>
-          ))}
+                <span className="text-sm text-on-bg truncate">{d.hostname || d.ip}</span>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    void handleRemoveDevice(d.id);
+                  }}
+                  className="p-1 text-on-bg-secondary hover:text-status-down rounded shrink-0 disabled:opacity-40"
+                  title="Remove from area"
+                  aria-label={`Remove device ${d.hostname || d.ip} from area`}
+                >
+                  <svg
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={2}
+                      d="M6 18L18 6M6 6l12 12"
+                    />
+                  </svg>
+                </button>
+              </div>
+            );
+          })}
 
           {/* Add device dropdown */}
           {unassignedDevices.length > 0 && (
             <select
-              defaultValue=""
+              aria-label="Add device to area"
+              value=""
               onChange={(e) => {
                 if (e.target.value) {
                   void handleAssignDevice(e.target.value);
-                  e.target.value = '';
                 }
               }}
               className="w-full rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-sm text-on-bg focus:border-primary focus:outline-none"
@@ -428,7 +566,7 @@ export function AreaManager({
                 Add device to area...
               </option>
               {unassignedDevices.map((d) => (
-                <option key={d.id} value={d.id}>
+                <option key={d.id} value={d.id} disabled={mutatingDeviceIds.has(d.id)}>
                   {d.hostname || d.ip}
                 </option>
               ))}
@@ -452,28 +590,66 @@ export function AreaManager({
         )}
         <button
           type="button"
-          onClick={() => setMode('create')}
+          onClick={() => {
+            setActionError(null);
+            setMode('create');
+          }}
           className="flex items-center gap-1 rounded-lg border border-outline-subtle bg-elevated px-2 py-1 text-xs text-on-bg hover:bg-surface-high"
         >
-          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <svg
+            aria-hidden="true"
+            className="w-3.5 h-3.5"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+          >
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
           </svg>
           New area
         </button>
       </div>
 
+      {actionError && (
+        <p
+          role="alert"
+          className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+        >
+          {actionError}
+        </p>
+      )}
+
       {loading && <p className="text-xs text-on-bg-secondary">Loading areas...</p>}
 
-      {!loading && areas.length === 0 && (
+      {!loading && loadError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              void load();
+            }}
+            className="shrink-0 rounded border border-status-down/40 px-2 py-0.5 text-xs font-medium text-status-down hover:bg-status-down/10"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!loading && !loadError && areas.length === 0 && (
         <p className="text-xs text-on-bg-secondary">No areas yet. Create one to group devices.</p>
       )}
 
       {!loading &&
+        !loadError &&
         areas.map((area) => {
           const metrics = areaMetrics?.[area.id];
           const needsAttention =
             metrics !== undefined &&
             (metrics.degradedDeviceCount > 0 || metrics.degradedLinkCount > 0);
+          const isDeleting = deletingId === area.id;
 
           return (
             <div
@@ -555,6 +731,7 @@ export function AreaManager({
                   <button
                     type="button"
                     onClick={() => {
+                      setActionError(null);
                       setEditing(area);
                       setMode('edit');
                     }}
@@ -566,8 +743,12 @@ export function AreaManager({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setConfirmDeleteId(area.id)}
-                    className={`${areaActionButtonClass} hover:text-status-down`}
+                    disabled={deletingId !== null}
+                    onClick={() => {
+                      setActionError(null);
+                      setConfirmDeleteId(area.id);
+                    }}
+                    className={`${areaActionButtonClass} hover:text-status-down disabled:opacity-50`}
                     title="Delete area"
                     aria-label={`Delete area ${area.name}`}
                   >
@@ -585,20 +766,21 @@ export function AreaManager({
                   <div className="flex gap-2">
                     <button
                       type="button"
+                      disabled={isDeleting}
                       onClick={() => setConfirmDeleteId(null)}
-                      className="flex-1 rounded border border-outline-subtle bg-elevated px-2 py-1 text-xs text-on-bg hover:bg-surface-high"
+                      className="flex-1 rounded border border-outline-subtle bg-elevated px-2 py-1 text-xs text-on-bg hover:bg-surface-high disabled:opacity-50"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
-                      disabled={deleteLoading}
+                      disabled={isDeleting}
                       onClick={() => {
                         void handleDelete(area.id);
                       }}
                       className="flex-1 rounded bg-status-down px-2 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
                     >
-                      {deleteLoading ? 'Deleting...' : 'Delete'}
+                      {isDeleting ? 'Deleting...' : 'Delete'}
                     </button>
                   </div>
                 </div>
@@ -608,4 +790,4 @@ export function AreaManager({
         })}
     </div>
   );
-}
+});

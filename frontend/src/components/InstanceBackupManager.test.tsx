@@ -1556,4 +1556,102 @@ describe('InstanceBackupManager — SC-5: failed backup shows error message', ()
       );
     });
   });
+
+  it('cancels pending retention autosave when an invalid value is typed within the debounce window', async () => {
+    vi.useFakeTimers();
+    const { updateSetting } = await import('../api/client');
+
+    render(<InstanceBackupManager />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    vi.clearAllMocks();
+
+    const retentionInput = screen.getByLabelText('Keep last N backups');
+    fireEvent.change(retentionInput, { target: { value: '10' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    fireEvent.change(retentionInput, { target: { value: '999' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    expect(updateSetting).not.toHaveBeenCalled();
+    expect(screen.getByText('Retention count must be between 1 and 365')).toBeInTheDocument();
+  });
+
+  it('renders Confirm Restore inside an accessible dialog that supports Escape and locks Cancel while loading', async () => {
+    const { restoreInstanceBackup } = await import('../api/client');
+    const keyValidation = deferred<typeof mockRestoreReport>();
+    vi.mocked(restoreInstanceBackup)
+      .mockRejectedValueOnce(new RestoreEncryptionKeyRequiredError('missing key', ['k-1']))
+      .mockReturnValueOnce(keyValidation.promise)
+      .mockResolvedValueOnce(mockRestoreReport);
+
+    await renderAndWait();
+    const file = new File(['dummy'], 'backup.tar.gz', { type: 'application/gzip' });
+    selectRestoreFile(file);
+
+    const keyDialog = await screen.findByRole('dialog', { name: 'Encryption Key Required' });
+    expect(keyDialog).toHaveAttribute('aria-modal', 'true');
+
+    fireEvent.change(screen.getByLabelText('Encryption Key or Recovery File Content'), {
+      target: { value: 'k-1=secret' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Validate Key & Continue' }));
+
+    // Cancel must be disabled and Escape ignored while validation is in flight.
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByRole('dialog', { name: 'Encryption Key Required' })).toBeInTheDocument();
+
+    await act(async () => {
+      keyValidation.resolve(mockRestoreReport);
+      await Promise.resolve();
+    });
+
+    const confirmDialog = await screen.findByRole('dialog', { name: 'Confirm Restore' });
+    expect(confirmDialog).toHaveAttribute('aria-modal', 'true');
+
+    // Escape closes Confirm Restore when idle.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Confirm Restore' })).not.toBeInTheDocument();
+  });
+
+  it('keeps creating locked and resumes polling on reconnect when a backup is still running, and surfaces delete failures', async () => {
+    const { deleteInstanceBackup, fetchInstanceBackups } = await import('../api/client');
+    const runningBackup = mockBackup({ id: 'run-1', status: 'running', file_name: '' });
+    const doneBackup = mockBackup({ id: 'done-1', status: 'success', created_at: 'bad-date' });
+    vi.mocked(fetchInstanceBackups)
+      .mockResolvedValueOnce([doneBackup])
+      .mockResolvedValueOnce([runningBackup, doneBackup]);
+    vi.mocked(deleteInstanceBackup).mockRejectedValueOnce(
+      new Error('Backup locked by archive job'),
+    );
+
+    await renderAndWait();
+
+    // Invalid timestamp falls back to original string instead of "Invalid Date".
+    expect(screen.getByText('bad-date')).toBeInTheDocument();
+    expect(screen.queryByText('Invalid Date')).not.toBeInTheDocument();
+
+    // Delete failure shows visible role="alert" banner.
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm?' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Backup locked by archive job');
+
+    // Reconnect with a still-running backup keeps Create disabled ("Creating...").
+    await act(async () => {
+      window.dispatchEvent(new Event('backend-reconnected'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole('button', { name: /creating\.\.\./i })).toBeDisabled();
+  });
 });

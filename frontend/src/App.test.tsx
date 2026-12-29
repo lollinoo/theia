@@ -325,7 +325,6 @@ vi.mock('./components/topology-hub/TopologyHub', () => {
     selectedMapName,
     mapsLoading,
     mapsError,
-    savedMapsEnabled,
     onOpenArea,
     onSelectMap,
     onOpenMap,
@@ -345,7 +344,6 @@ vi.mock('./components/topology-hub/TopologyHub', () => {
     selectedMapName: string;
     mapsLoading: boolean;
     mapsError: string | null;
-    savedMapsEnabled: boolean;
     onOpenArea: (areaId: string) => void;
     onSelectMap: (map: CanvasMap) => void;
     onOpenMap: (map: CanvasMap) => void;
@@ -371,7 +369,6 @@ vi.mock('./components/topology-hub/TopologyHub', () => {
         <span>{`selected-map:${selectedMapId ?? 'none'}:${selectedMapName}`}</span>
         <span>{`loading:${String(mapsLoading)}`}</span>
         <span>{`error:${mapsError ?? 'none'}`}</span>
-        <span>{`savedMapsEnabled:${String(savedMapsEnabled)}`}</span>
         <button
           type="button"
           onClick={() => {
@@ -822,7 +819,6 @@ describe('App', () => {
     expect(screen.getByTestId('topology-hub')).toHaveTextContent('links:1');
     expect(screen.getByTestId('topology-hub')).toHaveTextContent('snapshot:down');
     expect(screen.getByTestId('topology-hub')).toHaveTextContent('maps:0');
-    expect(screen.getByTestId('topology-hub')).toHaveTextContent('savedMapsEnabled:true');
     expect(createCanvasMapMock).not.toHaveBeenCalled();
     expect(duplicateCanvasMapMock).not.toHaveBeenCalled();
     expect(deleteCanvasMapMock).not.toHaveBeenCalled();
@@ -1613,5 +1609,44 @@ describe('App', () => {
       getItemSpy.mockRestore();
       setItemSpy.mockRestore();
     }
+  });
+
+  it('shows dialog-scoped errors inline and disables map dialog controls while submitting', async () => {
+    let rejectCreate!: (reason?: unknown) => void;
+    createCanvasMapMock.mockImplementationOnce(
+      () =>
+        new Promise<CanvasMap>((_resolve, reject) => {
+          rejectCreate = reject;
+        }),
+    );
+
+    await renderApp();
+    await waitFor(() => expect(fetchCanvasMapsMock).toHaveBeenCalled());
+    await clickButton('Hub');
+    await clickButton('Create empty map');
+
+    const dialog = await screen.findByRole('dialog', { name: 'Create map' });
+    fireEvent.change(within(dialog).getByLabelText('Map name'), {
+      target: { value: 'Duplicate Name' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create map' }));
+
+    expect(within(dialog).getByRole('button', { name: 'Creating...' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+
+    await act(async () => {
+      rejectCreate(new Error('Map name already exists'));
+    });
+
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Map name already exists');
+    expect(screen.getByTestId('topology-hub')).toHaveTextContent('error:none');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Create map' })).not.toBeInTheDocument();
+
+    // Reopening clears the previous dialog error.
+    await clickButton('Create empty map');
+    const reopenedDialog = await screen.findByRole('dialog', { name: 'Create map' });
+    expect(within(reopenedDialog).queryByRole('alert')).not.toBeInTheDocument();
   });
 });

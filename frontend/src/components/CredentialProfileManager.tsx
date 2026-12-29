@@ -2,7 +2,7 @@
  * Renders credential profile manager UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   createCredentialProfile,
   deleteCredentialProfile,
@@ -69,6 +69,17 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const submittingRef = useRef(false);
+
+  const nameId = useId();
+  const descriptionId = useId();
+  const roleId = useId();
+  const usernameId = useId();
+  const portId = useId();
+  const authMethodLabelId = useId();
+  const secretId = useId();
+
+  const secretRequired = !isEdit || form.authMethod !== initial.authMethod;
 
   function setFieldError(field: string, err: string | null) {
     setFieldErrors((prev) => {
@@ -91,8 +102,19 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
     setFieldError(key, null);
   }
 
+  function handleAuthMethodChange(nextMethod: 'password' | 'key') {
+    setForm((current) =>
+      current.authMethod === nextMethod
+        ? current
+        : { ...current, authMethod: nextMethod, secret: '' },
+    );
+    setFieldError('authMethod', null);
+    setFieldError('secret', null);
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (loading || submittingRef.current) return;
 
     // Validate all fields before calling onSave
     const errors: Record<string, string> = {};
@@ -102,13 +124,15 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
     if (nameErr) errors['name'] = nameErr;
     const descErr = validateMaxLength(form.description, MAX_STRING_LENGTH, 'Description');
     if (descErr) errors['description'] = descErr;
+    const roleErr = validateMaxLength(form.role, MAX_STRING_LENGTH, 'Role');
+    if (roleErr) errors['role'] = roleErr;
     const usernameErr =
       validateRequired(form.username, 'Username') ??
       validateMaxLength(form.username, MAX_STRING_LENGTH, 'Username');
     if (usernameErr) errors['username'] = usernameErr;
     const portErr = validatePort(form.port, 'Port');
     if (portErr) errors['port'] = portErr;
-    if (!isEdit) {
+    if (secretRequired) {
       const secretErr = validateRequired(
         form.secret,
         form.authMethod === 'password' ? 'Password' : 'Private key',
@@ -120,6 +144,7 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
       return;
     }
 
+    submittingRef.current = true;
     setError(null);
     setLoading(true);
     try {
@@ -137,22 +162,25 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
         setError(err instanceof Error ? err.message : 'Failed to save profile.');
       }
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   }
 
   return (
     <form
+      noValidate
       onSubmit={(e) => {
         void handleSubmit(e);
       }}
       className="space-y-3"
     >
       <div className="space-y-1">
-        <label className={labelClass}>
+        <label htmlFor={nameId} className={labelClass}>
           Profile Name <span className="text-status-down">*</span>
         </label>
         <input
+          id={nameId}
           type="text"
           value={form.name}
           onChange={(e) => set('name', e.target.value)}
@@ -163,7 +191,6 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
               validateMaxLength(form.name, MAX_STRING_LENGTH, 'Profile name'),
           )}
           placeholder="e.g. MikroTik Admin"
-          required
           className={`${inputClass}${fieldErrors['name'] ? ' border-status-down' : ''}`}
         />
         {fieldErrors['name'] && (
@@ -172,8 +199,11 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
       </div>
 
       <div className="space-y-1">
-        <label className={labelClass}>Description</label>
+        <label htmlFor={descriptionId} className={labelClass}>
+          Description
+        </label>
         <input
+          id={descriptionId}
           type="text"
           value={form.description}
           onChange={(e) => set('description', e.target.value)}
@@ -189,19 +219,29 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
       </div>
 
       <div className="space-y-1">
-        <label className={labelClass}>Role</label>
+        <label htmlFor={roleId} className={labelClass}>
+          Role
+        </label>
         <input
+          id={roleId}
           type="text"
           value={form.role}
           onChange={(e) => set('role', e.target.value)}
+          onBlur={handleBlur('role', () => validateMaxLength(form.role, MAX_STRING_LENGTH, 'Role'))}
           placeholder="e.g. Admin"
-          className={inputClass}
+          className={`${inputClass}${fieldErrors['role'] ? ' border-status-down' : ''}`}
         />
+        {fieldErrors['role'] && (
+          <p className="mt-1 text-xs text-status-down">{fieldErrors['role']}</p>
+        )}
       </div>
 
       <div className="space-y-1">
-        <label className={labelClass}>Username</label>
+        <label htmlFor={usernameId} className={labelClass}>
+          Username
+        </label>
         <input
+          id={usernameId}
           type="text"
           value={form.username}
           onChange={(e) => set('username', e.target.value)}
@@ -220,8 +260,11 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
       </div>
 
       <div className="space-y-1">
-        <label className={labelClass}>Port</label>
+        <label htmlFor={portId} className={labelClass}>
+          Port
+        </label>
         <input
+          id={portId}
           type="number"
           value={form.port}
           onChange={(e) => set('port', e.target.value)}
@@ -235,11 +278,14 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
       </div>
 
       <div className="space-y-1">
-        <label className={labelClass}>Auth Method</label>
-        <div className="flex gap-2">
+        <span id={authMethodLabelId} className={labelClass}>
+          Auth Method
+        </span>
+        <div role="group" aria-labelledby={authMethodLabelId} className="flex gap-2">
           <button
             type="button"
-            onClick={() => set('authMethod', 'password')}
+            aria-pressed={form.authMethod === 'password'}
+            onClick={() => handleAuthMethodChange('password')}
             className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
               form.authMethod === 'password'
                 ? 'border-primary bg-primary/15 text-primary'
@@ -250,7 +296,8 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
           </button>
           <button
             type="button"
-            onClick={() => set('authMethod', 'key')}
+            aria-pressed={form.authMethod === 'key'}
+            onClick={() => handleAuthMethodChange('key')}
             className={`flex-1 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
               form.authMethod === 'key'
                 ? 'border-primary bg-primary/15 text-primary'
@@ -263,34 +310,36 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
       </div>
 
       <div className="space-y-1">
-        <label className={labelClass}>
+        <label htmlFor={secretId} className={labelClass}>
           {form.authMethod === 'password' ? 'Password' : 'Private Key'}
-          {!isEdit && <span className="text-status-down"> *</span>}
+          {secretRequired && <span className="text-status-down"> *</span>}
         </label>
         {form.authMethod === 'password' ? (
           <input
+            id={secretId}
             type="password"
             value={form.secret}
             onChange={(e) => set('secret', e.target.value)}
             onBlur={
-              !isEdit
+              secretRequired
                 ? handleBlur('secret', () => validateRequired(form.secret, 'Password'))
                 : undefined
             }
-            placeholder={isEdit ? '(unchanged if blank)' : 'Enter password'}
+            placeholder={secretRequired ? 'Enter password' : '(unchanged if blank)'}
             autoComplete="new-password"
             className={`${inputClass}${fieldErrors['secret'] ? ' border-status-down' : ''}`}
           />
         ) : (
           <textarea
+            id={secretId}
             value={form.secret}
             onChange={(e) => set('secret', e.target.value)}
             onBlur={
-              !isEdit
+              secretRequired
                 ? handleBlur('secret', () => validateRequired(form.secret, 'Private key'))
                 : undefined
             }
-            placeholder={isEdit ? '(unchanged if blank)' : 'Paste private key'}
+            placeholder={secretRequired ? 'Paste private key' : '(unchanged if blank)'}
             rows={4}
             className={`${inputClass} font-mono text-xs${fieldErrors['secret'] ? ' border-status-down' : ''}`}
           />
@@ -301,7 +350,10 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
       </div>
 
       {error && (
-        <p className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down">
+        <p
+          role="alert"
+          className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+        >
           {error}
         </p>
       )}
@@ -327,29 +379,49 @@ function ProfileForm({ initial, onSave, onCancel, saveLabel, isEdit }: ProfileFo
 }
 
 /** Renders the CredentialProfileManager component within the UI component boundary. */
-export function CredentialProfileManager() {
+export const CredentialProfileManager = memo(function CredentialProfileManager() {
   const [profiles, setProfiles] = useState<CredentialProfile[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [mode, setMode] = useState<'list' | 'create' | 'edit'>('list');
   const [editing, setEditing] = useState<CredentialProfile | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const mountedRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const deletingIdRef = useRef<string | null>(null);
 
-  async function load() {
+  const load = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
-      setProfiles(await fetchCredentialProfiles());
-    } catch {
-      // non-fatal
+      const next = await fetchCredentialProfiles();
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      setProfiles(next);
+    } catch (err) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      setLoadError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Failed to load credential profiles.',
+      );
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }
+  }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
-  }, []);
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+    };
+  }, [load]);
 
   function formToPayload(form: FormState) {
     return {
@@ -365,29 +437,40 @@ export function CredentialProfileManager() {
 
   async function handleCreate(form: FormState) {
     await createCredentialProfile(formToPayload(form));
+    if (!mountedRef.current) return;
     setMode('list');
+    setDeleteError(null);
     void load();
   }
 
   async function handleUpdate(form: FormState) {
     if (!editing) return;
     await updateCredentialProfile(editing.id, formToPayload(form));
+    if (!mountedRef.current) return;
     setMode('list');
     setEditing(null);
+    setDeleteError(null);
     void load();
   }
 
   async function handleDelete(id: string) {
-    setDeleteLoading(true);
+    if (deletingIdRef.current !== null) return;
+    deletingIdRef.current = id;
+    setDeletingId(id);
     setDeleteError(null);
     try {
       await deleteCredentialProfile(id);
+      if (!mountedRef.current) return;
       setConfirmDeleteId(null);
       void load();
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Delete failed');
+      if (!mountedRef.current) return;
+      setDeleteError(err instanceof Error && err.message.trim() ? err.message : 'Delete failed');
     } finally {
-      setDeleteLoading(false);
+      deletingIdRef.current = null;
+      if (mountedRef.current) {
+        setDeletingId(null);
+      }
     }
   }
 
@@ -397,10 +480,17 @@ export function CredentialProfileManager() {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            aria-label="Back to credential profiles"
             onClick={() => setMode('list')}
             className="text-on-bg-secondary hover:text-on-bg"
           >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg
+              aria-hidden="true"
+              className="w-4 h-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -427,13 +517,20 @@ export function CredentialProfileManager() {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            aria-label="Back to credential profiles"
             onClick={() => {
               setMode('list');
               setEditing(null);
             }}
             className="text-on-bg-secondary hover:text-on-bg"
           >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg
+              aria-hidden="true"
+              className="w-4 h-4"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -445,6 +542,7 @@ export function CredentialProfileManager() {
           <p className={labelClass}>Edit Credential Profile</p>
         </div>
         <ProfileForm
+          key={editing.id}
           initial={profileToForm(editing)}
           onSave={handleUpdate}
           onCancel={() => {
@@ -464,10 +562,19 @@ export function CredentialProfileManager() {
         <p className={labelClass}>Credential Profiles</p>
         <button
           type="button"
-          onClick={() => setMode('create')}
+          onClick={() => {
+            setDeleteError(null);
+            setMode('create');
+          }}
           className="flex items-center gap-1 rounded-lg bg-surface-high px-2 py-1 text-xs text-on-bg hover:bg-elevated"
         >
-          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <svg
+            aria-hidden="true"
+            className="w-3.5 h-3.5"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+          >
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
           </svg>
           New
@@ -476,108 +583,141 @@ export function CredentialProfileManager() {
 
       {loading && <p className="text-xs text-on-bg-secondary">Loading profiles...</p>}
 
-      {!loading && profiles.length === 0 && (
+      {!loading && loadError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              void load();
+            }}
+            className="shrink-0 rounded border border-status-down/40 px-2 py-0.5 text-xs font-medium text-status-down hover:bg-status-down/10"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!loading && !loadError && profiles.length === 0 && (
         <p className="text-xs text-on-bg-secondary">
           No credential profiles yet. Create one to reuse credentials across devices.
         </p>
       )}
 
       {!loading &&
-        profiles.map((profile) => (
-          <div key={profile.id} className="rounded-lg bg-surface-high p-3 space-y-1">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-on-bg truncate">{profile.name}</p>
-                {profile.description && (
-                  <p className="text-xs text-on-bg-secondary truncate">{profile.description}</p>
-                )}
-                {profile.role && (
-                  <span className="text-xs text-on-bg-secondary">Role: {profile.role}</span>
-                )}
-                <p className="text-xs text-on-bg-secondary/60 mt-1">
-                  {profile.username}:{profile.port} ({profile.auth_method})
-                </p>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditing(profile);
-                    setMode('edit');
-                  }}
-                  className="p-1 text-on-bg-secondary hover:text-on-bg rounded"
-                  title="Edit profile"
-                >
-                  <svg
-                    className="w-3.5 h-3.5"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-                    />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmDeleteId(profile.id);
-                    setDeleteError(null);
-                  }}
-                  className="p-1 text-on-bg-secondary hover:text-status-down rounded"
-                  title="Delete profile"
-                >
-                  <svg
-                    className="w-3.5 h-3.5"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                    />
-                  </svg>
-                </button>
-              </div>
-            </div>
-
-            {confirmDeleteId === profile.id && (
-              <div className="mt-2 rounded-lg border border-status-down/30 bg-status-down/10 p-2 space-y-2">
-                <p className="text-xs text-status-down">Delete this profile?</p>
-                {deleteError && <p className="text-xs text-status-down">{deleteError}</p>}
-                <div className="flex gap-2">
+        !loadError &&
+        profiles.map((profile) => {
+          const isDeleting = deletingId === profile.id;
+          return (
+            <div key={profile.id} className="rounded-lg bg-surface-high p-3 space-y-1">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-on-bg truncate">{profile.name}</p>
+                  {profile.description && (
+                    <p className="text-xs text-on-bg-secondary truncate">{profile.description}</p>
+                  )}
+                  {profile.role && (
+                    <span className="text-xs text-on-bg-secondary">Role: {profile.role}</span>
+                  )}
+                  <p className="text-xs text-on-bg-secondary/60 mt-1">
+                    {profile.username}:{profile.port} ({profile.auth_method})
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => {
-                      setConfirmDeleteId(null);
                       setDeleteError(null);
+                      setEditing(profile);
+                      setMode('edit');
                     }}
-                    className="flex-1 rounded bg-surface-high px-2 py-1 text-xs text-on-bg hover:bg-elevated"
+                    className="p-1 text-on-bg-secondary hover:text-on-bg rounded"
+                    title="Edit profile"
+                    aria-label={`Edit profile ${profile.name}`}
                   >
-                    Cancel
+                    <svg
+                      aria-hidden="true"
+                      className="w-3.5 h-3.5"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
+                      />
+                    </svg>
                   </button>
                   <button
                     type="button"
-                    disabled={deleteLoading}
+                    disabled={deletingId !== null}
                     onClick={() => {
-                      void handleDelete(profile.id);
+                      setConfirmDeleteId(profile.id);
+                      setDeleteError(null);
                     }}
-                    className="flex-1 rounded bg-status-down px-2 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                    className="p-1 text-on-bg-secondary hover:text-status-down rounded disabled:opacity-50"
+                    title="Delete profile"
+                    aria-label={`Delete profile ${profile.name}`}
                   >
-                    {deleteLoading ? 'Deleting...' : 'Delete'}
+                    <svg
+                      aria-hidden="true"
+                      className="w-3.5 h-3.5"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+                      />
+                    </svg>
                   </button>
                 </div>
               </div>
-            )}
-          </div>
-        ))}
+
+              {confirmDeleteId === profile.id && (
+                <div className="mt-2 rounded-lg border border-status-down/30 bg-status-down/10 p-2 space-y-2">
+                  <p className="text-xs text-status-down">Delete this profile?</p>
+                  {deleteError && (
+                    <p role="alert" className="text-xs text-status-down">
+                      {deleteError}
+                    </p>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => {
+                        setConfirmDeleteId(null);
+                        setDeleteError(null);
+                      }}
+                      className="flex-1 rounded bg-surface-high px-2 py-1 text-xs text-on-bg hover:bg-elevated disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => {
+                        void handleDelete(profile.id);
+                      }}
+                      className="flex-1 rounded bg-status-down px-2 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                    >
+                      {isDeleting ? 'Deleting...' : 'Delete'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
     </div>
   );
-}
+});

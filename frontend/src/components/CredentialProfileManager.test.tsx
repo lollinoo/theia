@@ -238,4 +238,48 @@ describe('CredentialProfileManager ProfileForm — backend typed error display',
       expect(screen.getByText('username contains invalid characters')).toBeInTheDocument();
     });
   });
+
+  it('requires a new secret and clears draft secret when switching authMethod during edit, validates role length, and surfaces load errors', async () => {
+    const { fetchCredentialProfiles, updateCredentialProfile } = await import('../api/client');
+    vi.mocked(fetchCredentialProfiles)
+      .mockRejectedValueOnce(new Error('Credentials service unavailable'))
+      .mockResolvedValue([
+        {
+          id: 'cp-1',
+          name: 'SSH Admin',
+          description: '',
+          username: 'admin',
+          port: 22,
+          auth_method: 'password' as const,
+          role: 'Admin',
+          created_at: '',
+          updated_at: '',
+        },
+      ]);
+
+    render(<CredentialProfileManager />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Credentials service unavailable');
+    expect(screen.queryByText(/no credential profiles yet/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('SSH Admin')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit profile SSH Admin' }));
+    const passwordInput = screen.getByLabelText('Password');
+    fireEvent.change(passwordInput, { target: { value: 'typed-password' } });
+
+    // Switching auth method must clear the typed secret and require the new secret type.
+    fireEvent.click(screen.getByRole('button', { name: 'Private Key' }));
+    const privateKeyInput = screen.getByLabelText(/private key/i);
+    expect(privateKeyInput).toHaveValue('');
+
+    // Validate role max length as well.
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'r'.repeat(256) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(await screen.findByText('Private key is required')).toBeInTheDocument();
+    expect(screen.getByText('Role must be 255 characters or fewer')).toBeInTheDocument();
+    expect(updateCredentialProfile).not.toHaveBeenCalled();
+  });
 });

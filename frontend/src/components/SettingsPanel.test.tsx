@@ -13,17 +13,16 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsPanel } from './SettingsPanel';
 
-// Mock API calls made in SettingsPanel on mount
-vi.mock('../api/client', () => {
-  const pendingApiCall = () => new Promise<never>(() => {});
+const snmpProfileRenderSpy = vi.fn();
+const instanceBackupRenderSpy = vi.fn();
 
-  return {
-    fetchSettings: vi.fn().mockImplementation(pendingApiCall),
-    fetchSettingsWithMetadata: vi.fn().mockImplementation(pendingApiCall),
-    updateSetting: vi.fn().mockResolvedValue(undefined),
-    fetchHealthRuntime: vi.fn().mockResolvedValue({ environment: 'staging' }),
-  };
-});
+// Mock API calls made in SettingsPanel on mount
+vi.mock('../api/client', () => ({
+  fetchSettings: vi.fn().mockResolvedValue({}),
+  fetchSettingsWithMetadata: vi.fn().mockResolvedValue({ data: {}, secrets: {} }),
+  updateSetting: vi.fn().mockResolvedValue(undefined),
+  fetchHealthRuntime: vi.fn().mockResolvedValue({ environment: 'staging' }),
+}));
 
 // Mock sub-components that have their own complex dependencies
 vi.mock('./AreaManager', () => ({
@@ -31,7 +30,10 @@ vi.mock('./AreaManager', () => ({
 }));
 
 vi.mock('./SNMPProfileManager', () => ({
-  SNMPProfileManager: () => <div data-testid="snmp-profile-manager" />,
+  SNMPProfileManager: () => {
+    snmpProfileRenderSpy();
+    return <div data-testid="snmp-profile-manager" />;
+  },
 }));
 
 vi.mock('./CredentialProfileManager', () => ({
@@ -43,7 +45,10 @@ vi.mock('./GrafanaDashboardProfileManager', () => ({
 }));
 
 vi.mock('./InstanceBackupManager', () => ({
-  InstanceBackupManager: () => <div data-testid="instance-backup-manager" />,
+  InstanceBackupManager: () => {
+    instanceBackupRenderSpy();
+    return <div data-testid="instance-backup-manager" />;
+  },
 }));
 
 async function renderSettingsPanel(ui = <SettingsPanel />): Promise<RenderResult> {
@@ -1104,5 +1109,170 @@ describe('SettingsPanel — reliable autosave lifecycle', () => {
 
     expect(screen.getByText('Runtime information unavailable')).toBeInTheDocument();
     expect(screen.queryByText('Loading runtime information')).not.toBeInTheDocument();
+  });
+
+  it('disables settings controls until initial hydration settles and allows retry on load failure', async () => {
+    const { fetchSettingsWithMetadata, updateSetting } = await import('../api/client');
+    const initialLoad = deferred<{
+      data: Record<string, string>;
+      secrets: Record<string, boolean>;
+    }>();
+    (fetchSettingsWithMetadata as ReturnType<typeof vi.fn>)
+      .mockImplementationOnce(() => initialLoad.promise)
+      .mockResolvedValueOnce({
+        data: {
+          prometheus_url: 'https://prom.example:9090',
+          timezone: 'Asia/Jakarta',
+        },
+        secrets: {},
+      });
+
+    await renderSettingsPanel();
+
+    const prometheusInput = screen.getByPlaceholderText('http://localhost:9090');
+    const timezoneSelect = screen.getByLabelText('Display timezone');
+    expect(prometheusInput).toBeDisabled();
+    expect(timezoneSelect).toBeDisabled();
+
+    // Early edits while loading must be ignored.
+    fireEvent.change(prometheusInput, { target: { value: 'https://early.example:9090' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(updateSetting).not.toHaveBeenCalled();
+
+    // Reject initial load -> visible alert + Retry button.
+    await act(async () => {
+      initialLoad.reject(new Error('Settings service unavailable'));
+      await Promise.resolve();
+    });
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Settings service unavailable');
+    expect(prometheusInput).toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText('Settings service unavailable')).not.toBeInTheDocument();
+    expect(prometheusInput).not.toBeDisabled();
+    expect(prometheusInput).toHaveValue('https://prom.example:9090');
+    expect(timezoneSelect).toHaveValue('Asia/Jakarta');
+  });
+
+  it('displays all active autosave errors simultaneously', async () => {
+    const { updateSetting } = await import('../api/client');
+    (updateSetting as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new Error('Prometheus host blocked'))
+      .mockRejectedValueOnce(new Error('Bridge port forbidden'));
+
+    await renderSettingsPanel();
+
+    await act(async () => {
+      fireEvent.change(screen.getByPlaceholderText('http://localhost:9090'), {
+        target: { value: 'http://blocked.internal:9090' },
+      });
+      fireEvent.change(screen.getByPlaceholderText('1337'), {
+        target: { value: '8080' },
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      await Promise.resolve();
+    });
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Prometheus host blocked');
+    expect(alert).toHaveTextContent('Bridge port forbidden');
+  });
+
+  it('trims prometheus_url before saving, clears customPolling errors on preset switch, and preserves custom timezones', async () => {
+    const { fetchSettingsWithMetadata, updateSetting } = await import('../api/client');
+    (fetchSettingsWithMetadata as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: {
+        timezone: 'America/Phoenix',
+      },
+      secrets: {},
+    });
+
+    await renderSettingsPanel();
+
+    expect(screen.getByLabelText('Display timezone')).toHaveValue('America/Phoenix');
+
+    const prometheusInput = screen.getByPlaceholderText('http://localhost:9090');
+    await act(async () => {
+      fireEvent.change(prometheusInput, { target: { value: '  https://prom.example:9090  ' } });
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(updateSetting).toHaveBeenCalledWith('prometheus_url', 'https://prom.example:9090');
+
+    await act(async () => {
+      fireEvent.change(prometheusInput, { target: { value: '   ' } });
+      fireEvent.blur(prometheusInput);
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(updateSetting).toHaveBeenLastCalledWith('prometheus_url', '');
+    expect(screen.queryByText('URL must start with http:// or https://')).not.toBeInTheDocument();
+
+    // Immediate inline validation for custom polling and error clear when switching to preset.
+    const pollingSection = screen.getByRole('heading', { name: 'Polling' }).closest('section')!;
+    const pollingSelect = within(pollingSection).getByRole('combobox');
+    fireEvent.change(pollingSelect, { target: { value: 'custom' } });
+    fireEvent.change(screen.getByLabelText('Custom interval'), { target: { value: '2' } });
+    expect(
+      screen.getByText('Polling interval must be between 5 and 3600 seconds'),
+    ).toBeInTheDocument();
+
+    fireEvent.change(pollingSelect, { target: { value: '60' } });
+    expect(
+      screen.queryByText('Polling interval must be between 5 and 3600 seconds'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('derives the Runtime card icon accent from runtimeInfo.environment instead of build mode', async () => {
+    const { fetchHealthRuntime } = await import('../api/client');
+    (fetchHealthRuntime as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      environment: 'production',
+    });
+
+    await renderSettingsPanel();
+    const runtimeSection = screen.getByRole('heading', { name: 'Runtime' }).closest('section')!;
+    expect(runtimeSection.querySelector('span[aria-hidden="true"]')?.className).toContain(
+      'text-status-up',
+    );
+
+    (fetchHealthRuntime as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      environment: 'development',
+    });
+    const { unmount } = await renderSettingsPanel();
+    const devSections = screen
+      .getAllByRole('heading', { name: 'Runtime' })
+      .map((heading) => heading.closest('section')!);
+    expect(
+      devSections[devSections.length - 1].querySelector('span[aria-hidden="true"]')?.className,
+    ).toContain('text-warning');
+    unmount();
+  });
+
+  it('does not re-render profile or backup managers while typing in Prometheus URL', async () => {
+    snmpProfileRenderSpy.mockClear();
+    instanceBackupRenderSpy.mockClear();
+
+    await renderSettingsPanel();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /instance backups/i }));
+      await Promise.resolve();
+    });
+
+    const snmpBefore = snmpProfileRenderSpy.mock.calls.length;
+    const backupBefore = instanceBackupRenderSpy.mock.calls.length;
+
+    const prometheusInput = screen.getByPlaceholderText('http://localhost:9090');
+    fireEvent.change(prometheusInput, { target: { value: 'https://a.example' } });
+    fireEvent.change(prometheusInput, { target: { value: 'https://ab.example' } });
+    fireEvent.change(prometheusInput, { target: { value: 'https://abc.example' } });
+
+    expect(snmpProfileRenderSpy).toHaveBeenCalledTimes(snmpBefore);
+    expect(instanceBackupRenderSpy).toHaveBeenCalledTimes(backupBefore);
   });
 });

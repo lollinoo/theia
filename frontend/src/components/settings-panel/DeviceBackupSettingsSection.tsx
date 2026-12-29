@@ -2,6 +2,7 @@
  * Defines device backup settings section behavior for settings screens.
  * Keeps validation, saved-state display, and defaults close to the controls that use them.
  */
+import { memo } from 'react';
 import { MaterialIcon } from '../MaterialIcon';
 import { compactControlClass, fieldLabelClass } from './settingsPanelStyles';
 
@@ -27,19 +28,21 @@ interface DeviceBackupSettingsSectionProps {
   savedDeviceInterval: boolean;
   savedDeviceRetention: boolean;
   retentionError?: string;
+  disabled?: boolean;
   onToggle: () => void;
   onDeviceIntervalChange: (value: string) => void;
   onDeviceRetentionChange: (value: string) => void;
 }
 
 /** Renders the DeviceBackupSettingsSection component within the settings workflow. */
-export function DeviceBackupSettingsSection({
+export const DeviceBackupSettingsSection = memo(function DeviceBackupSettingsSection({
   open,
   deviceBackupInterval,
   deviceBackupRetention,
   savedDeviceInterval,
   savedDeviceRetention,
   retentionError,
+  disabled = false,
   onToggle,
   onDeviceIntervalChange,
   onDeviceRetentionChange,
@@ -77,6 +80,7 @@ export function DeviceBackupSettingsSection({
             </span>
             <select
               value={deviceBackupInterval}
+              disabled={disabled}
               onChange={(e) => onDeviceIntervalChange(e.target.value)}
               className={compactControlClass()}
             >
@@ -110,6 +114,7 @@ export function DeviceBackupSettingsSection({
               min={1}
               max={365}
               value={deviceBackupRetention}
+              disabled={disabled}
               onChange={(e) => onDeviceRetentionChange(e.target.value)}
               className={compactControlClass(Boolean(retentionError))}
             />
@@ -124,4 +129,4 @@ export function DeviceBackupSettingsSection({
       )}
     </div>
   );
-}
+});

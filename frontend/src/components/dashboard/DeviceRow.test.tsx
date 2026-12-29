@@ -339,4 +339,74 @@ describe('DeviceRow', () => {
     expect(screen.queryByText('device-vendor')).not.toBeInTheDocument();
     expect(screen.queryByText('203.0.113.5')).not.toBeInTheDocument();
   });
+
+  it('re-renders when deviceType, underlying device metadata, or callback identity changes (F-04)', () => {
+    const areaMap = mockAreaMap();
+    const firstBackup = vi.fn();
+    const secondBackup = vi.fn();
+    const initialDevice = mockDevice({ device_type: 'virtual', backup_supported: false });
+    const initialRow = buildRuntimeDeviceRows({ devices: [initialDevice], snapshot: null })[0];
+
+    const { rerender } = render(
+      <table>
+        <tbody>
+          <DeviceRow
+            row={initialRow}
+            areaMap={areaMap}
+            resolvedTheme="dark"
+            onSSHCredentials={noop}
+            onBackup={firstBackup}
+            onBackupHistory={noop}
+            onViewConfig={noop}
+          />
+        </tbody>
+      </table>,
+    );
+
+    expect(screen.queryByTitle('Backup Now')).toBeNull();
+
+    // Switching device_type from virtual to router must show SSH/Backup actions
+    const routerDevice = mockDevice({ device_type: 'router', backup_supported: false });
+    const routerRow = buildRuntimeDeviceRows({ devices: [routerDevice], snapshot: null })[0];
+    rerender(
+      <table>
+        <tbody>
+          <DeviceRow
+            row={routerRow}
+            areaMap={areaMap}
+            resolvedTheme="dark"
+            onSSHCredentials={noop}
+            onBackup={firstBackup}
+            onBackupHistory={noop}
+            onViewConfig={noop}
+          />
+        </tbody>
+      </table>,
+    );
+
+    expect(screen.getByTitle('Backup Now')).toBeInTheDocument();
+
+    // Updating backup_supported (without changing any display string) and callback identity must pass fresh device
+    const updatedDevice = mockDevice({ device_type: 'router', backup_supported: true });
+    const updatedRow = buildRuntimeDeviceRows({ devices: [updatedDevice], snapshot: null })[0];
+    rerender(
+      <table>
+        <tbody>
+          <DeviceRow
+            row={updatedRow}
+            areaMap={areaMap}
+            resolvedTheme="dark"
+            onSSHCredentials={noop}
+            onBackup={secondBackup}
+            onBackupHistory={noop}
+            onViewConfig={noop}
+          />
+        </tbody>
+      </table>,
+    );
+
+    fireEvent.click(screen.getByTitle('Backup Now'));
+    expect(firstBackup).not.toHaveBeenCalled();
+    expect(secondBackup).toHaveBeenCalledWith(updatedDevice);
+  });
 });

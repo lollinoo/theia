@@ -15,13 +15,13 @@ vi.mock('./DeviceRow', () => ({
     onDeletePermanently,
   }: {
     row: RuntimeDeviceRow;
-    onDeletePermanently?: () => void;
+    onDeletePermanently?: (device: Device) => void;
   }) => (
     <tr data-testid={`device-row-${row.id}`}>
       <td>{row.hostname}</td>
       {onDeletePermanently && (
         <td>
-          <button type="button" onClick={onDeletePermanently}>
+          <button type="button" onClick={() => onDeletePermanently(row.device)}>
             delete {row.id}
           </button>
         </td>
@@ -266,5 +266,49 @@ describe('DeviceTable', () => {
     fireEvent.click(screen.getByRole('button', { name: 'delete dev-1' }));
 
     expect(onDeletePermanently).toHaveBeenCalledWith(device);
+  });
+
+  it('sets aria-sort on sortable column headers and toggles direction on click (F-29)', () => {
+    renderTable([
+      mockDevice({ id: 'dev-1', hostname: 'alpha' }),
+      mockDevice({ id: 'dev-2', hostname: 'bravo' }),
+    ]);
+
+    const nameHeader = screen.getByRole('button', { name: /Name/i }).closest('th');
+    const ipHeader = screen.getByRole('button', { name: /IP Address/i }).closest('th');
+    expect(nameHeader).toHaveAttribute('aria-sort', 'ascending');
+    expect(ipHeader).toHaveAttribute('aria-sort', 'none');
+
+    fireEvent.click(screen.getByRole('button', { name: /Name/i }));
+    expect(nameHeader).toHaveAttribute('aria-sort', 'descending');
+
+    fireEvent.click(screen.getByRole('button', { name: /IP Address/i }));
+    expect(ipHeader).toHaveAttribute('aria-sort', 'ascending');
+    expect(nameHeader).toHaveAttribute('aria-sort', 'none');
+  });
+
+  it('virtualizes large regular inventories (>150 rows) and updates slice on scroll (F-15)', () => {
+    const devices = Array.from({ length: 220 }, (_, index) =>
+      mockDevice({
+        id: `dev-${String(index).padStart(3, '0')}`,
+        hostname: `router-${String(index).padStart(3, '0')}`,
+        ip: `10.0.${Math.floor(index / 250)}.${(index % 250) + 1}`,
+      }),
+    );
+
+    const { container } = renderTable(devices);
+
+    const initialRenderedRows = container.querySelectorAll('tbody tr[data-testid^="device-row-"]');
+    expect(initialRenderedRows.length).toBeGreaterThan(0);
+    expect(initialRenderedRows.length).toBeLessThan(100);
+    expect(screen.getByTestId('device-row-dev-000')).toBeInTheDocument();
+    expect(screen.queryByTestId('device-row-dev-200')).not.toBeInTheDocument();
+
+    const scrollContainer = container.firstElementChild as HTMLDivElement;
+    Object.defineProperty(scrollContainer, 'scrollTop', { value: 180 * 44, configurable: true });
+    fireEvent.scroll(scrollContainer);
+
+    expect(screen.getByTestId('device-row-dev-180')).toBeInTheDocument();
+    expect(screen.queryByTestId('device-row-dev-000')).not.toBeInTheDocument();
   });
 });

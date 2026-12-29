@@ -11,7 +11,9 @@ import {
   triggerBackup,
 } from '../../api/client';
 import { useAsyncPolling } from '../../hooks/useAsyncPolling';
-import { type BackupJob, type Device } from '../../types/api';
+import type { BackupJob, Device } from '../../types/api';
+import { formatTimestamp } from '../../utils/freshness';
+import { ConfirmDialog } from '../ConfirmDialog';
 
 interface BackupPanelProps {
   device: Device;
@@ -36,9 +38,22 @@ export function BackupPanel({ device }: BackupPanelProps) {
   const [hostKeyResetMessage, setHostKeyResetMessage] = useState('');
   const [hostKeyResetError, setHostKeyResetError] = useState('');
   const [resettingHostKey, setResettingHostKey] = useState(false);
+  const [confirmResetHostKeyOpen, setConfirmResetHostKeyOpen] = useState(false);
+
+  const mountedRef = useRef(false);
   const pollJobIdRef = useRef<string | null>(null);
+  const pollDeviceIdRef = useRef<string | null>(null);
   const latestRequestRef = useRef(0);
+  const triggerRequestRef = useRef(0);
+  const hostKeyRequestRef = useRef(0);
   const activeDeviceIdRef = useRef(device.id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const backupSupported = device.backup_supported;
 
@@ -49,6 +64,7 @@ export function BackupPanel({ device }: BackupPanelProps) {
     try {
       const job = await fetchLatestBackupJob(requestedDeviceId);
       if (
+        !mountedRef.current ||
         activeDeviceIdRef.current !== requestedDeviceId ||
         latestRequestRef.current !== requestId
       ) {
@@ -57,6 +73,7 @@ export function BackupPanel({ device }: BackupPanelProps) {
       setLatestState({ deviceId: requestedDeviceId, latest: job, error: '' });
     } catch (err) {
       if (
+        !mountedRef.current ||
         activeDeviceIdRef.current !== requestedDeviceId ||
         latestRequestRef.current !== requestId
       ) {
@@ -80,6 +97,9 @@ export function BackupPanel({ device }: BackupPanelProps) {
       return fetchBackupJob(pollJobIdRef.current);
     },
     onResult: (job) => {
+      if (!mountedRef.current || activeDeviceIdRef.current !== pollDeviceIdRef.current) {
+        return false;
+      }
       setTriggerResult(job);
       if (job.status === 'success' || job.status === 'failed') {
         void loadLatest();
@@ -88,10 +108,16 @@ export function BackupPanel({ device }: BackupPanelProps) {
     },
   });
 
-  const stopPolling = polling.stop;
+  const stopPolling = useCallback(() => {
+    pollJobIdRef.current = null;
+    pollDeviceIdRef.current = null;
+    polling.stop();
+  }, [polling.stop]);
+
   const startPolling = useCallback(
-    (jobId: string) => {
+    (jobId: string, requestedDeviceId: string) => {
       pollJobIdRef.current = jobId;
+      pollDeviceIdRef.current = requestedDeviceId;
       polling.start();
     },
     [polling.start],
@@ -108,7 +134,14 @@ export function BackupPanel({ device }: BackupPanelProps) {
 
   useEffect(() => {
     let cancelled = false;
+    const requestedDeviceId = device.id;
+    activeDeviceIdRef.current = requestedDeviceId;
+    const triggerSeq = ++triggerRequestRef.current;
+    hostKeyRequestRef.current += 1;
     stopPolling();
+    setTriggering(false);
+    setResettingHostKey(false);
+    setConfirmResetHostKeyOpen(false);
     setTriggerResult(null);
     setError('');
     setHostKeyResetMessage('');
@@ -116,12 +149,19 @@ export function BackupPanel({ device }: BackupPanelProps) {
 
     const loadActiveBackupJob = async () => {
       try {
-        const jobs = await fetchBackupJobs(device.id);
-        if (cancelled) return;
+        const jobs = await fetchBackupJobs(requestedDeviceId);
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          activeDeviceIdRef.current !== requestedDeviceId ||
+          triggerRequestRef.current !== triggerSeq
+        ) {
+          return;
+        }
         const activeJob = jobs.find(isActiveBackupJob);
         if (!activeJob) return;
         setTriggerResult(activeJob);
-        startPolling(activeJob.id);
+        startPolling(activeJob.id, requestedDeviceId);
       } catch {
         // The latest-successful backup section is still useful if active-job loading fails.
       }
@@ -135,47 +175,82 @@ export function BackupPanel({ device }: BackupPanelProps) {
   }, [device.id, startPolling, stopPolling]);
 
   const handleBackup = async () => {
+    if (triggering || activeBackupInProgress) return;
+    const requestedDeviceId = device.id;
+    const requestSeq = ++triggerRequestRef.current;
+    stopPolling();
     setTriggering(true);
     setError('');
     setHostKeyResetMessage('');
     setHostKeyResetError('');
     setTriggerResult(null);
     try {
-      const result = await triggerBackup(device.id);
+      const result = await triggerBackup(requestedDeviceId);
+      if (
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== requestedDeviceId ||
+        triggerRequestRef.current !== requestSeq
+      ) {
+        return;
+      }
       setTriggerResult(result);
-      startPolling(result.id);
+      startPolling(result.id, requestedDeviceId);
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== requestedDeviceId ||
+        triggerRequestRef.current !== requestSeq
+      ) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Backup failed');
     } finally {
-      setTriggering(false);
+      if (
+        mountedRef.current &&
+        activeDeviceIdRef.current === requestedDeviceId &&
+        triggerRequestRef.current === requestSeq
+      ) {
+        setTriggering(false);
+      }
     }
   };
 
-  const handleResetSSHHostKey = async () => {
-    const confirmed = window.confirm(
-      'Reset the saved SSH host key for this device? Continue only if the node was intentionally replaced.',
-    );
-    if (!confirmed) return;
-
+  const handleConfirmResetSSHHostKey = async () => {
+    if (resettingHostKey) return;
+    const requestedDeviceId = device.id;
+    const requestSeq = ++hostKeyRequestRef.current;
     setResettingHostKey(true);
     setHostKeyResetMessage('');
     setHostKeyResetError('');
     try {
-      await resetSSHHostKey(device.id);
+      await resetSSHHostKey(requestedDeviceId);
+      if (
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== requestedDeviceId ||
+        hostKeyRequestRef.current !== requestSeq
+      ) {
+        return;
+      }
+      setConfirmResetHostKeyOpen(false);
       setHostKeyResetMessage('SSH host key reset. Run backup again to trust the new key.');
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        activeDeviceIdRef.current !== requestedDeviceId ||
+        hostKeyRequestRef.current !== requestSeq
+      ) {
+        return;
+      }
+      setConfirmResetHostKeyOpen(false);
       setHostKeyResetError(err instanceof Error ? err.message : 'Failed to reset SSH host key');
     } finally {
-      setResettingHostKey(false);
-    }
-  };
-
-  const formatDate = (dateStr: string) => {
-    if (!dateStr) return 'N/A';
-    try {
-      return new Date(dateStr).toLocaleString();
-    } catch {
-      return dateStr;
+      if (
+        mountedRef.current &&
+        activeDeviceIdRef.current === requestedDeviceId &&
+        hostKeyRequestRef.current === requestSeq
+      ) {
+        setResettingHostKey(false);
+      }
     }
   };
 
@@ -229,7 +304,9 @@ export function BackupPanel({ device }: BackupPanelProps) {
 
           <button
             type="button"
-            onClick={handleBackup}
+            onClick={() => {
+              void handleBackup();
+            }}
             disabled={triggering || activeBackupInProgress}
             className="w-full rounded-md bg-primary px-3 py-2.5 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50 transition-colors"
           >
@@ -281,7 +358,7 @@ export function BackupPanel({ device }: BackupPanelProps) {
               </div>
               <button
                 type="button"
-                onClick={handleResetSSHHostKey}
+                onClick={() => setConfirmResetHostKeyOpen(true)}
                 disabled={resettingHostKey}
                 className="mt-2 rounded px-2 py-1 text-[10px] font-medium text-warning border border-warning/40 hover:bg-warning/10 disabled:opacity-50 transition-colors"
               >
@@ -291,7 +368,9 @@ export function BackupPanel({ device }: BackupPanelProps) {
                 <div className="mt-2 text-[10px] text-status-up">{hostKeyResetMessage}</div>
               )}
               {hostKeyResetError && (
-                <div className="mt-2 text-[10px] text-status-down">{hostKeyResetError}</div>
+                <div role="alert" className="mt-2 text-[10px] text-status-down">
+                  {hostKeyResetError}
+                </div>
               )}
             </div>
           )}
@@ -299,7 +378,10 @@ export function BackupPanel({ device }: BackupPanelProps) {
       )}
 
       {error && (
-        <div className="rounded-md border border-status-down/20 bg-status-down/5 p-3 text-xs text-status-down">
+        <div
+          role="alert"
+          className="rounded-md border border-status-down/20 bg-status-down/5 p-3 text-xs text-status-down"
+        >
           {error}
         </div>
       )}
@@ -321,7 +403,7 @@ export function BackupPanel({ device }: BackupPanelProps) {
             <div className="flex justify-between text-xs">
               <span className="text-on-bg-secondary">Date</span>
               <span className="text-on-bg font-mono text-[11px]">
-                {formatDate(latest.created_at)}
+                {formatTimestamp(latest.created_at)}
               </span>
             </div>
             <div className="flex justify-between text-xs">
@@ -342,6 +424,22 @@ export function BackupPanel({ device }: BackupPanelProps) {
           <div className="text-xs text-on-bg-secondary">No backups yet</div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmResetHostKeyOpen}
+        title="Reset SSH host key"
+        message="Reset the saved SSH host key for this device? Continue only if the node was intentionally replaced."
+        confirmLabel={resettingHostKey ? 'Resetting...' : 'Reset host key'}
+        busy={resettingHostKey}
+        onConfirm={() => {
+          void handleConfirmResetSSHHostKey();
+        }}
+        onCancel={() => {
+          if (!resettingHostKey) {
+            setConfirmResetHostKeyOpen(false);
+          }
+        }}
+      />
     </div>
   );
 }

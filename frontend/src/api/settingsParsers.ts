@@ -2,6 +2,7 @@
  * Normalizes backend settings payloads into frontend-safe shapes.
  * Keeps API boundary validation close to the transport helpers that consume it.
  */
+import { sanitizeDownloadUrl } from '../utils/downloadUrl';
 import { recordField, stringField } from './parsers';
 import type {
   BridgeConnectorConfigResponse,
@@ -111,7 +112,7 @@ export function parseBridgeConnectorDownload(value: unknown): BridgeConnectorDow
   const label = stringField(record, 'label');
   const os = stringField(record, 'os');
   const arch = stringField(record, 'arch');
-  const url = stringField(record, 'url');
+  const url = sanitizeDownloadUrl(stringField(record, 'url'), '');
   if (!label || !os || !arch || !url) {
     return null;
   }
