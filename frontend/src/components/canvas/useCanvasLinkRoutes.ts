@@ -141,36 +141,61 @@ export function useCanvasLinkRoutes({
   edgeIndexByIdRef,
 }: UseCanvasLinkRoutesOptions): UseCanvasLinkRoutesResult {
   const [linkRouteError, setLinkRouteError] = useState<string | null>(null);
+  const [routeOwnerToken, setRouteOwnerToken] = useState<LinkRouteOwnerToken | null>(() =>
+    mapId === null ? null : { mapId, generation: 0 },
+  );
   const ownerRef = useRef<LinkRouteOwner>({
     mapId,
     generation: 0,
-    ownerToken: mapId === null ? null : { mapId, generation: 0 },
+    ownerToken: routeOwnerToken,
     mounted: true,
   });
   const queuesRef = useRef(new Map<string, LinkRouteQueue>());
   const editTokensRef = useRef(new Map<string, LinkRouteEditToken>());
   const authoritativeRoutesRef = useRef(new Map<string, AuthoritativeLinkRoute>());
-  const committedOwnerTokenRef = useRef(ownerRef.current.ownerToken);
 
-  if (ownerRef.current.mapId !== mapId) {
+  // Rotate map ownership in useLayoutEffect so abandoned React 19 concurrent renders
+  // never mutate ownerRef or revoke route authority for the committed map.
+  useLayoutEffect(() => {
+    if (ownerRef.current.mapId === mapId) {
+      return;
+    }
     const generation = ownerRef.current.generation + 1;
+    const nextOwnerToken: LinkRouteOwnerToken | null =
+      mapId === null ? null : { mapId, generation };
     ownerRef.current = {
       mapId,
       generation,
-      ownerToken: mapId === null ? null : { mapId, generation },
+      ownerToken: nextOwnerToken,
       mounted: true,
     };
-  }
-  const routeOwnerToken = ownerRef.current.ownerToken;
 
-  useLayoutEffect(() => {
-    if (committedOwnerTokenRef.current === routeOwnerToken) {
-      return;
+    // Prune stale per-map caches from previous maps while keeping active/unreconciled write queues.
+    for (const [key, queue] of queuesRef.current) {
+      if (
+        queue.mapId !== mapId &&
+        !queue.running &&
+        queue.pendingLatest === null &&
+        !queue.overlayActive
+      ) {
+        queuesRef.current.delete(key);
+      }
     }
-    committedOwnerTokenRef.current = routeOwnerToken;
+    for (const [key, token] of editTokensRef.current) {
+      if (token.owner !== nextOwnerToken) {
+        editTokensRef.current.delete(key);
+      }
+    }
+    for (const [key, entry] of authoritativeRoutesRef.current) {
+      if (entry.owner !== nextOwnerToken) {
+        authoritativeRoutesRef.current.delete(key);
+      }
+    }
+
+    setRouteOwnerToken(nextOwnerToken);
     setLinkRouteError(null);
     setEdges((currentEdges) => clearRouteEditOwnership(currentEdges));
-  }, [routeOwnerToken, setEdges]);
+  }, [mapId, setEdges]);
 
   useEffect(() => {
     ownerRef.current.mounted = true;
@@ -236,12 +261,15 @@ export function useCanvasLinkRoutes({
           return currentEdges;
         }
 
-        const edgeIndex = edgeIndexByIdRef.current.get(queue.edgeId);
-        if (edgeIndex === undefined) {
-          return currentEdges;
+        let edgeIndex = edgeIndexByIdRef.current.get(queue.edgeId);
+        if (edgeIndex === undefined || currentEdges[edgeIndex]?.id !== queue.edgeId) {
+          edgeIndex = currentEdges.findIndex((candidate) => candidate.id === queue.edgeId);
+          if (edgeIndex < 0) {
+            return currentEdges;
+          }
         }
         const edge = currentEdges[edgeIndex];
-        if (!edge || edge.id !== queue.edgeId) {
+        if (!edge) {
           return currentEdges;
         }
 
@@ -503,27 +531,30 @@ export function useCanvasLinkRoutes({
         const queue = queuesRef.current.get(key);
         const fetchedRoute = copyOptionalRoute(edge.data?.route);
         const previousAuthoritativeRoute = authoritativeRoutesRef.current.get(key);
-        let actionTokenRotated = false;
         if (
           previousAuthoritativeRoute?.owner === owner.ownerToken &&
           !linkRoutesEqual(previousAuthoritativeRoute.route, fetchedRoute) &&
           queue?.overlayActive !== true
         ) {
-          actionTokenRotated = rotateLinkRouteEditToken(edge.id) !== undefined;
+          rotateLinkRouteEditToken(edge.id);
         }
         authoritativeRoutesRef.current.set(key, {
           owner: owner.ownerToken!,
           route: copyOptionalRoute(fetchedRoute),
         });
-        if (actionTokenRotated) {
-          const data = {
-            ...(edge.data ?? {}),
-            routeEditToken: getLinkRouteEditToken(edge.id),
-          };
-          reconciledEdges ??= edges.slice();
-          reconciledEdges[edgeIndex] = { ...edge, data };
-        }
+        const expectedEditToken = getLinkRouteEditToken(edge.id);
+        const ensureCurrentEditToken = () => {
+          if (expectedEditToken !== undefined && edge.data?.routeEditToken !== expectedEditToken) {
+            const data = {
+              ...(edge.data ?? {}),
+              routeEditToken: expectedEditToken,
+            };
+            reconciledEdges ??= edges.slice();
+            reconciledEdges[edgeIndex] = { ...edge, data };
+          }
+        };
         if (queue === undefined) {
+          ensureCurrentEditToken();
           return;
         }
 
@@ -534,6 +565,7 @@ export function useCanvasLinkRoutes({
             queue.confirmedInitialized = true;
             queuesRef.current.delete(queue.key);
           }
+          ensureCurrentEditToken();
           return;
         }
 
@@ -544,14 +576,14 @@ export function useCanvasLinkRoutes({
             queue.overlayActive = false;
             queuesRef.current.delete(queue.key);
           }
+          ensureCurrentEditToken();
           return;
         }
 
         const data = { ...(edge.data ?? {}) };
         queue.overlayOwner = owner.ownerToken;
-        const editToken = getLinkRouteEditToken(edge.id);
-        if (editToken !== undefined) {
-          data.routeEditToken = editToken;
+        if (expectedEditToken !== undefined) {
+          data.routeEditToken = expectedEditToken;
         }
         if (queue.overlayRoute === null) {
           delete data.route;
@@ -562,6 +594,7 @@ export function useCanvasLinkRoutes({
         reconciledEdges[edgeIndex] = { ...edge, data };
       });
 
+      const ownerPrefix = `${ownerMapId}:`;
       for (const [key, queue] of queuesRef.current) {
         if (queue.mapId !== ownerMapId || currentEdgeIds.has(queue.edgeId)) {
           continue;
@@ -585,6 +618,17 @@ export function useCanvasLinkRoutes({
         queue.overlayOwner = null;
         editTokensRef.current.delete(key);
         authoritativeRoutesRef.current.delete(key);
+      }
+
+      for (const key of editTokensRef.current.keys()) {
+        if (key.startsWith(ownerPrefix) && !currentEdgeIds.has(key.slice(ownerPrefix.length))) {
+          editTokensRef.current.delete(key);
+        }
+      }
+      for (const key of authoritativeRoutesRef.current.keys()) {
+        if (key.startsWith(ownerPrefix) && !currentEdgeIds.has(key.slice(ownerPrefix.length))) {
+          authoritativeRoutesRef.current.delete(key);
+        }
       }
 
       return reconciledEdges ?? edges;

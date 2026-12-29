@@ -3,11 +3,18 @@
  * Keeps canvas lifecycle, projected graph state, and cleanup behavior explicit for callers.
  */
 import type { FitViewOptions, ReactFlowInstance } from '@xyflow/react';
-import { useEffect, useRef } from 'react';
+import type React from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 
 import type { DeviceNode } from '../DeviceCard';
 import type { LinkEdgeType } from '../LinkEdge';
 import { recordCanvasDiagnosticEvent } from './canvasDiagnostics';
+
+/** Pending cross-area device focus request coordinated with area-change fitView. */
+export interface PendingCanvasFocus {
+  deviceId: string;
+  targetAreaId: string | null;
+}
 
 /** Parameters that decide when React Flow can safely fit the currently rendered topology. */
 interface UseCanvasFitViewParams {
@@ -24,6 +31,8 @@ interface UseCanvasFitViewParams {
   effectiveChromeHidden: boolean;
   mapId: string | null;
   reactFlow: ReactFlowInstance<DeviceNode, LinkEdgeType>;
+  pendingFocusRef?: React.MutableRefObject<PendingCanvasFocus | null>;
+  onPendingFocusReady?: (deviceId: string) => void;
 }
 
 /**
@@ -44,11 +53,21 @@ export function useCanvasFitView({
   effectiveChromeHidden,
   mapId,
   reactFlow,
+  pendingFocusRef,
+  onPendingFocusReady,
 }: UseCanvasFitViewParams) {
   const previousAreaRef = useRef<string | null>(null);
   const previousFitViewRevisionRef = useRef(fitViewRevision);
   const shouldApplyInitialChromeHiddenFitRef = useRef(effectiveChromeHidden);
   const initialChromeHiddenFitAppliedRef = useRef(false);
+  const displayNodeCountRef = useRef(displayNodeCount);
+  const onPendingFocusReadyRef = useRef(onPendingFocusReady);
+
+  useLayoutEffect(() => {
+    displayNodeCountRef.current = displayNodeCount;
+    onPendingFocusReadyRef.current = onPendingFocusReady;
+  }, [displayNodeCount, onPendingFocusReady]);
+
   const canFitVisibleTopology =
     visible &&
     flowViewportReady &&
@@ -57,32 +76,56 @@ export function useCanvasFitView({
     renderedMapKey === selectedTopologyMapKey;
 
   useEffect(() => {
-    if (canFitVisibleTopology && previousAreaRef.current !== effectiveAreaId) {
-      let canceled = false;
-      const frameId = window.requestAnimationFrame(() => {
-        if (canceled) {
+    if (!canFitVisibleTopology) {
+      return undefined;
+    }
+
+    const pendingFocus = pendingFocusRef?.current ?? null;
+    const matchesPendingFocusArea =
+      pendingFocus !== null && pendingFocus.targetAreaId === effectiveAreaId;
+    const areaChanged = previousAreaRef.current !== effectiveAreaId;
+
+    if (!matchesPendingFocusArea && !areaChanged) {
+      return undefined;
+    }
+
+    let canceled = false;
+    const frameId = window.requestAnimationFrame(() => {
+      if (canceled) {
+        return;
+      }
+      previousAreaRef.current = effectiveAreaId;
+      const latestPendingFocus = pendingFocusRef?.current ?? null;
+      if (latestPendingFocus !== null) {
+        if (latestPendingFocus.targetAreaId === effectiveAreaId) {
+          if (pendingFocusRef) {
+            pendingFocusRef.current = null;
+          }
+          onPendingFocusReadyRef.current?.(latestPendingFocus.deviceId);
           return;
         }
-        previousAreaRef.current = effectiveAreaId;
-        reactFlow.fitView({ padding: fitViewPadding, duration: 280 });
-        recordCanvasDiagnosticEvent({
-          level: 'debug',
-          source: 'reactflow',
-          event: 'reactflow.fit_view',
-          message: 'React Flow fitView requested after area change',
-          metadata: {
-            selectedAreaId: effectiveAreaId,
-            displayedNodeCount: displayNodeCount,
-          },
-        });
+        // The user navigated to a different area before the original pending focus settled.
+        if (pendingFocusRef) {
+          pendingFocusRef.current = null;
+        }
+      }
+      reactFlow.fitView({ padding: fitViewPadding, duration: 280 });
+      recordCanvasDiagnosticEvent({
+        level: 'debug',
+        source: 'reactflow',
+        event: 'reactflow.fit_view',
+        message: 'React Flow fitView requested after area change',
+        metadata: {
+          selectedAreaId: effectiveAreaId,
+          displayedNodeCount: displayNodeCountRef.current,
+        },
       });
-      return () => {
-        canceled = true;
-        window.cancelAnimationFrame(frameId);
-      };
-    }
-    return undefined;
-  }, [canFitVisibleTopology, fitViewPadding, effectiveAreaId, displayNodeCount, reactFlow]);
+    });
+    return () => {
+      canceled = true;
+      window.cancelAnimationFrame(frameId);
+    };
+  }, [canFitVisibleTopology, fitViewPadding, effectiveAreaId, pendingFocusRef, reactFlow]);
 
   useEffect(() => {
     if (fitViewRevision === undefined) {
@@ -94,6 +137,11 @@ export function useCanvasFitView({
     if (!canFitVisibleTopology) {
       return;
     }
+    const pendingFocus = pendingFocusRef?.current ?? null;
+    if (pendingFocus !== null && pendingFocus.targetAreaId === effectiveAreaId) {
+      previousFitViewRevisionRef.current = fitViewRevision;
+      return;
+    }
 
     let canceled = false;
     const frameId = window.requestAnimationFrame(() => {
@@ -101,6 +149,13 @@ export function useCanvasFitView({
         return;
       }
       previousFitViewRevisionRef.current = fitViewRevision;
+      const latestPendingFocus = pendingFocusRef?.current ?? null;
+      if (latestPendingFocus !== null && latestPendingFocus.targetAreaId === effectiveAreaId) {
+        return;
+      }
+      if (pendingFocusRef && latestPendingFocus !== null) {
+        pendingFocusRef.current = null;
+      }
       reactFlow.fitView({ padding: fitViewPadding, duration: 280 });
       recordCanvasDiagnosticEvent({
         level: 'debug',
@@ -110,7 +165,7 @@ export function useCanvasFitView({
         metadata: {
           selectedAreaId: effectiveAreaId,
           mapId: mapId ?? 'default',
-          displayedNodeCount: displayNodeCount,
+          displayedNodeCount: displayNodeCountRef.current,
         },
       });
     });
@@ -120,11 +175,11 @@ export function useCanvasFitView({
     };
   }, [
     canFitVisibleTopology,
-    displayNodeCount,
     effectiveAreaId,
     fitViewPadding,
     fitViewRevision,
     mapId,
+    pendingFocusRef,
     reactFlow,
   ]);
 
@@ -152,7 +207,7 @@ export function useCanvasFitView({
         message: 'React Flow fitView requested after initial hidden canvas chrome restore',
         metadata: {
           mapId: mapId ?? 'default',
-          displayedNodeCount: displayNodeCount,
+          displayedNodeCount: displayNodeCountRef.current,
         },
       });
     };
@@ -169,12 +224,5 @@ export function useCanvasFitView({
     return () => {
       canceled = true;
     };
-  }, [
-    canFitVisibleTopology,
-    displayNodeCount,
-    effectiveChromeHidden,
-    initialHiddenChromePadding,
-    mapId,
-    reactFlow,
-  ]);
+  }, [canFitVisibleTopology, effectiveChromeHidden, initialHiddenChromePadding, mapId, reactFlow]);
 }

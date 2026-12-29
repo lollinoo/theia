@@ -84,64 +84,85 @@ function isCompletePhysicalLink(link: Link): boolean {
   );
 }
 
-function linkPreferenceScore(link: Link): number {
-  let score = 0;
-  if (link.discovery_protocol === 'lldp') score += 100;
-  if (extractPhysicalInterfaceAnchor(link.source_if_name)) score += 50;
-  if (extractPhysicalInterfaceAnchor(link.target_if_name)) score += 40;
-  if (link.source_if_name) score += 20;
-  if (link.target_if_name) score += 20;
-  return score;
+interface LinkVisibilityMeta {
+  link: Link;
+  isCompletePhysical: boolean;
+  score: number;
+  pairKey: string;
+  groupKey: string;
 }
 
-function canonicalLinkGroupKey(link: Link): string {
-  const endpoints = [link.source_device_id, link.target_device_id].sort().join('-');
+function buildPairKey(sourceDeviceId: string, targetDeviceId: string): string {
+  return sourceDeviceId <= targetDeviceId
+    ? `${sourceDeviceId}-${targetDeviceId}`
+    : `${targetDeviceId}-${sourceDeviceId}`;
+}
+
+function computeLinkVisibilityMeta(link: Link): LinkVisibilityMeta {
+  const pairKey = buildPairKey(link.source_device_id, link.target_device_id);
   const sourceAnchor = extractPhysicalInterfaceAnchor(link.source_if_name);
   const targetAnchor = extractPhysicalInterfaceAnchor(link.target_if_name);
+  const isCompletePhysical = sourceAnchor !== '' && targetAnchor !== '';
 
+  let score = 0;
+  if (link.discovery_protocol === 'lldp') score += 100;
+  if (sourceAnchor) score += 50;
+  if (targetAnchor) score += 40;
+  if (link.source_if_name) score += 20;
+  if (link.target_if_name) score += 20;
+
+  let groupKey: string;
   if (sourceAnchor && targetAnchor) {
-    return `${endpoints}|phy|${[sourceAnchor, targetAnchor].sort().join('|')}`;
+    const orderedAnchors =
+      sourceAnchor <= targetAnchor
+        ? `${sourceAnchor}|${targetAnchor}`
+        : `${targetAnchor}|${sourceAnchor}`;
+    groupKey = `${pairKey}|phy|${orderedAnchors}`;
+  } else if (sourceAnchor) {
+    groupKey = `${pairKey}|phy|${sourceAnchor}`;
+  } else if (targetAnchor) {
+    groupKey = `${pairKey}|phy|${targetAnchor}`;
+  } else {
+    const leftRaw = `${link.source_device_id}:${normalizeLinkValue(link.source_if_name)}`;
+    const rightRaw = `${link.target_device_id}:${normalizeLinkValue(link.target_if_name)}`;
+    groupKey = `${pairKey}|raw|${leftRaw <= rightRaw ? `${leftRaw}|${rightRaw}` : `${rightRaw}|${leftRaw}`}`;
   }
-  if (sourceAnchor) return `${endpoints}|phy|${sourceAnchor}`;
-  if (targetAnchor) return `${endpoints}|phy|${targetAnchor}`;
-  return `${endpoints}|raw|${[
-    `${link.source_device_id}:${normalizeLinkValue(link.source_if_name)}`,
-    `${link.target_device_id}:${normalizeLinkValue(link.target_if_name)}`,
-  ]
-    .sort()
-    .join('|')}`;
+
+  return { link, isCompletePhysical, score, pairKey, groupKey };
 }
 
 /** Prefers visible links for the topology canvas. */
 export function preferVisibleLinks(links: Link[]): Link[] {
-  const bestByGroup = new Map<string, Link>();
+  const bestByGroup = new Map<string, LinkVisibilityMeta>();
 
   for (const link of links) {
-    const key = canonicalLinkGroupKey(link);
-    const existing = bestByGroup.get(key);
-    if (!existing || linkPreferenceScore(link) > linkPreferenceScore(existing)) {
-      bestByGroup.set(key, link);
+    const meta = computeLinkVisibilityMeta(link);
+    const existing = bestByGroup.get(meta.groupKey);
+    if (!existing || meta.score > existing.score) {
+      bestByGroup.set(meta.groupKey, meta);
     }
   }
 
-  const completePhysicalByPair = new Map<string, Link>();
-  for (const link of bestByGroup.values()) {
-    const pairKey = [link.source_device_id, link.target_device_id].sort().join('-');
-    if (!isCompletePhysicalLink(link)) continue;
-    const existing = completePhysicalByPair.get(pairKey);
-    if (!existing || linkPreferenceScore(link) > linkPreferenceScore(existing)) {
-      completePhysicalByPair.set(pairKey, link);
+  const completePhysicalByPair = new Map<string, LinkVisibilityMeta>();
+  for (const meta of bestByGroup.values()) {
+    if (!meta.isCompletePhysical) continue;
+    const existing = completePhysicalByPair.get(meta.pairKey);
+    if (!existing || meta.score > existing.score) {
+      completePhysicalByPair.set(meta.pairKey, meta);
     }
   }
 
   const visible: Link[] = [];
-  for (const link of bestByGroup.values()) {
-    const pairKey = [link.source_device_id, link.target_device_id].sort().join('-');
-    const preferredPairLink = completePhysicalByPair.get(pairKey);
-    if (preferredPairLink && preferredPairLink.id !== link.id && !isCompletePhysicalLink(link)) {
+  for (const meta of bestByGroup.values()) {
+    const preferredPairLink = completePhysicalByPair.get(meta.pairKey);
+    if (
+      preferredPairLink &&
+      preferredPairLink.link.id !== meta.link.id &&
+      !meta.isCompletePhysical
+    ) {
       continue;
     }
-    visible.push(link);
+    visible.push(meta.link);
   }
 
   return visible;
@@ -311,10 +332,12 @@ export function buildTopologyEdges(
   onContextMenu?: (event: MouseEvent | React.MouseEvent<SVGPathElement>, edgeID: string) => void,
   alerts?: AlertDTO[],
   onSelfLinkClick?: (link: Link) => void,
+  options?: { linksAlreadyFiltered?: boolean },
 ): LinkEdgeType[] {
   const nodesById = new Map<string, DeviceNode>(nodes.map((node) => [node.id, node]));
   const seenPhysicalLinks = new Set<string>();
-  const visibleLinks = preferVisibleLinks(links);
+  const visibleLinks = options?.linksAlreadyFiltered ? links : preferVisibleLinks(links);
+  const linkAlertsByDevice = alerts !== undefined ? buildLinkAlertsByDeviceMap(alerts) : null;
 
   const candidateEdges = visibleLinks
     .filter((link) => {
@@ -347,8 +370,8 @@ export function buildTopologyEdges(
       const existingData = existingEdgeDataByID?.get(link.id);
       const data = buildEdgeData(link, devicesByID, existingData, onContextMenu, onSelfLinkClick);
       data.alertStatus =
-        alerts !== undefined
-          ? alertStatusForLink(link, alerts)
+        linkAlertsByDevice !== null
+          ? alertStatusForLinkIndexed(link, linkAlertsByDevice)
           : (existingData?.alertStatus ?? 'normal');
 
       return {
@@ -365,7 +388,7 @@ export function buildTopologyEdges(
 
   const candidateEdgesByPair = new Map<string, LinkEdgeType[]>();
   for (const edge of candidateEdges) {
-    const pairKey = [edge.source, edge.target].sort().join('-');
+    const pairKey = buildPairKey(edge.source, edge.target);
     const pairEdges = candidateEdgesByPair.get(pairKey) ?? [];
     pairEdges.push(edge);
     candidateEdgesByPair.set(pairKey, pairEdges);
@@ -373,22 +396,16 @@ export function buildTopologyEdges(
 
   const filteredEdges: LinkEdgeType[] = [];
   for (const pairEdges of candidateEdgesByPair.values()) {
-    const hasRichPhysicalEdge = pairEdges.some((edge) => {
+    const richFlags = pairEdges.map((edge) => {
       const link = edge.data?.link;
-      return !!link && (isCompletePhysicalLink(link) || !!edge.data?.bandwidthLabel);
+      return !link || isCompletePhysicalLink(link) || Boolean(edge.data?.bandwidthLabel);
     });
+    const hasRichPhysicalEdge = pairEdges.some(
+      (edge, index) => Boolean(edge.data?.link) && richFlags[index],
+    );
 
     const survivingEdges = hasRichPhysicalEdge
-      ? pairEdges.filter((edge) => {
-          const link = edge.data?.link;
-          if (!link) {
-            return true;
-          }
-          if (isCompletePhysicalLink(link) || edge.data?.bandwidthLabel) {
-            return true;
-          }
-          return false;
-        })
+      ? pairEdges.filter((_, index) => richFlags[index])
       : pairEdges;
 
     const indexedEdges =
@@ -410,33 +427,117 @@ export function buildTopologyEdges(
   return filteredEdges;
 }
 
-/** Alert status for link state in the topology canvas. */
-export function alertStatusForLink(link: Link, alerts: AlertDTO[]): AlertStatus {
-  const deviceIds = new Set([link.source_device_id, link.target_device_id]);
+/** Pre-lowercased firing link alert indexed by device ID. */
+export interface IndexedLinkAlert {
+  severity: AlertDTO['severity'];
+  lowerSummary: string;
+}
+
+/** Indexes firing link alerts by device ID once so edge updates run in O(E + A). */
+export function buildLinkAlertsByDeviceMap(alerts: AlertDTO[]): Map<string, IndexedLinkAlert[]> {
+  const alertsByDevice = new Map<string, IndexedLinkAlert[]>();
+  for (let index = 0; index < alerts.length; index += 1) {
+    const alert = alerts[index];
+    if (
+      alert.state !== 'firing' ||
+      (alert.alert_name !== 'LinkDown' && alert.alert_name !== 'HighLinkUtilization')
+    ) {
+      continue;
+    }
+    const entry: IndexedLinkAlert = {
+      severity: alert.severity,
+      lowerSummary: alert.summary.toLowerCase(),
+    };
+    const existing = alertsByDevice.get(alert.device_id);
+    if (existing) {
+      existing.push(entry);
+    } else {
+      alertsByDevice.set(alert.device_id, [entry]);
+    }
+  }
+  return alertsByDevice;
+}
+
+/** Resolves alert status for one link against a pre-indexed link alert map. */
+export function alertStatusForLinkIndexed(
+  link: Link,
+  linkAlertsByDevice: ReadonlyMap<string, IndexedLinkAlert[]>,
+): AlertStatus {
+  const sourceAlerts = linkAlertsByDevice.get(link.source_device_id);
+  const targetAlerts =
+    link.target_device_id === link.source_device_id
+      ? undefined
+      : linkAlertsByDevice.get(link.target_device_id);
+  if (!sourceAlerts && !targetAlerts) {
+    return 'normal';
+  }
+
   const sourceIfName = (link.source_if_name ?? '').toLowerCase();
   const targetIfName = (link.target_if_name ?? '').toLowerCase();
+  const matchAny = !sourceIfName && !targetIfName;
 
-  const relevantAlerts = alerts.filter((alert) => {
-    if (!deviceIds.has(alert.device_id)) return false;
-    if (alert.state !== 'firing') return false;
-    // Interface-specific alerts: check if the summary references the interface name
-    const summary = alert.summary.toLowerCase();
-    const isLinkAlert =
-      alert.alert_name === 'LinkDown' || alert.alert_name === 'HighLinkUtilization';
-    if (!isLinkAlert) return false;
-    // Best-effort interface name matching
-    if (sourceIfName && summary.includes(sourceIfName)) return true;
-    if (targetIfName && summary.includes(targetIfName)) return true;
-    // If no interface names to match, fall back to device-level match
-    if (!sourceIfName && !targetIfName) return true;
+  let status: AlertStatus = 'normal';
+  const inspectAlerts = (entries: IndexedLinkAlert[] | undefined): boolean => {
+    if (!entries) {
+      return false;
+    }
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      const matches =
+        matchAny ||
+        (sourceIfName !== '' && entry.lowerSummary.includes(sourceIfName)) ||
+        (targetIfName !== '' && entry.lowerSummary.includes(targetIfName));
+      if (!matches) {
+        continue;
+      }
+      if (entry.severity === 'critical') {
+        status = 'down';
+        return true;
+      }
+      if (entry.severity === 'warning') {
+        status = 'degraded';
+      }
+    }
     return false;
-  });
+  };
 
-  if (relevantAlerts.some((alert) => alert.severity === 'critical')) {
+  if (inspectAlerts(sourceAlerts) || inspectAlerts(targetAlerts)) {
     return 'down';
   }
-  if (relevantAlerts.some((alert) => alert.severity === 'warning')) {
-    return 'degraded';
+  return status;
+}
+
+/** Alert status for link state in the topology canvas. */
+export function alertStatusForLink(link: Link, alerts: AlertDTO[]): AlertStatus {
+  const sourceIfName = (link.source_if_name ?? '').toLowerCase();
+  const targetIfName = (link.target_if_name ?? '').toLowerCase();
+  const matchAny = !sourceIfName && !targetIfName;
+  let status: AlertStatus = 'normal';
+
+  for (let index = 0; index < alerts.length; index += 1) {
+    const alert = alerts[index];
+    if (
+      (alert.device_id !== link.source_device_id && alert.device_id !== link.target_device_id) ||
+      alert.state !== 'firing' ||
+      (alert.alert_name !== 'LinkDown' && alert.alert_name !== 'HighLinkUtilization')
+    ) {
+      continue;
+    }
+    const summary = alert.summary.toLowerCase();
+    const matches =
+      matchAny ||
+      (sourceIfName !== '' && summary.includes(sourceIfName)) ||
+      (targetIfName !== '' && summary.includes(targetIfName));
+    if (!matches) {
+      continue;
+    }
+    if (alert.severity === 'critical') {
+      return 'down';
+    }
+    if (alert.severity === 'warning') {
+      status = 'degraded';
+    }
   }
-  return 'normal';
+
+  return status;
 }

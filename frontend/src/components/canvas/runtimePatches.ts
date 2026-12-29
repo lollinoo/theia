@@ -5,16 +5,26 @@
 import type { MouseEvent as ReactMouseEvent } from 'react';
 
 import type { Device, Link } from '../../types/api';
-import type { AlertDTO, DeviceMetricsDTO, SnapshotPayload } from '../../types/metrics';
+import type {
+  AlertDTO,
+  DeviceMetricsDTO,
+  LinkMetricsDTO,
+  SnapshotPayload,
+} from '../../types/metrics';
 import type { DeviceNode, DeviceNodeRuntimeData } from '../DeviceCard';
 import type { LinkEdgeType } from '../LinkEdge';
 import type { LinkEdgeData } from '../linkSemantics';
-import { alertStatusForLink, buildEdgeData } from './edgeBuilder';
+import {
+  alertStatusForLinkIndexed,
+  buildEdgeData,
+  buildLinkAlertsByDeviceMap,
+} from './edgeBuilder';
 import type { RuntimeState } from './runtimeAdapters';
 
 /** Describes the runtime patch plan contract used by the topology canvas. */
 export interface RuntimePatchPlan {
   deviceIds: Set<string>;
+  edgeRelevantDeviceIds?: Set<string>;
   directLinkIds: Set<string>;
   edgeIds: Set<string>;
 }
@@ -189,6 +199,108 @@ function runtimeMetricRenderEqual(
   );
 }
 
+// deviceEdgeVisibleFieldsEqual compares only device runtime fields reflected on incident edges.
+function deviceEdgeVisibleFieldsEqual(
+  left: DeviceMetricsDTO | undefined,
+  right: DeviceMetricsDTO | undefined,
+): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (!left || !right) {
+    return false;
+  }
+
+  return (
+    left.operational_status === right.operational_status &&
+    left.alert_status === right.alert_status &&
+    left.health === right.health &&
+    left.primary_health === right.primary_health &&
+    left.reachability === right.reachability &&
+    left.network_reachable === right.network_reachable &&
+    left.snmp_reachable === right.snmp_reachable
+  );
+}
+
+function runtimeLinkMetricsEqual(
+  left: LinkMetricsDTO | null | undefined,
+  right: LinkMetricsDTO | null | undefined,
+): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (!left || !right) {
+    return false;
+  }
+
+  return (
+    left.metrics_status === right.metrics_status &&
+    left.metrics_reason === right.metrics_reason &&
+    left.rx_bps === right.rx_bps &&
+    left.tx_bps === right.tx_bps &&
+    left.utilization === right.utilization
+  );
+}
+
+function runtimeEdgeDataEqual(prev: LinkEdgeData, next: LinkEdgeData): boolean {
+  return (
+    prev.link === next.link &&
+    prev.bandwidthLabel === next.bandwidthLabel &&
+    prev.speedLabel === next.speedLabel &&
+    prev.negotiationTitle === next.negotiationTitle &&
+    prev.autonegTitle === next.autonegTitle &&
+    prev.speedMismatch === next.speedMismatch &&
+    prev.negotiationState === next.negotiationState &&
+    prev.inertVirtualLink === next.inertVirtualLink &&
+    prev.sourceIsVirtual === next.sourceIsVirtual &&
+    prev.targetIsVirtual === next.targetIsVirtual &&
+    prev.onContextMenu === next.onContextMenu &&
+    prev.onSelfLinkClick === next.onSelfLinkClick &&
+    prev.route === next.route &&
+    prev.routeEditable === next.routeEditable &&
+    prev.routeEditToken === next.routeEditToken &&
+    prev.onRouteCommit === next.onRouteCommit &&
+    runtimeLinkMetricsEqual(prev.metrics, next.metrics) &&
+    prev.throughputLabel === next.throughputLabel &&
+    prev.utilization === next.utilization &&
+    prev.alertStatus === next.alertStatus &&
+    prev.sourceIfStatus === next.sourceIfStatus &&
+    prev.targetIfStatus === next.targetIfStatus &&
+    prev.sourceDeviceStatus === next.sourceDeviceStatus &&
+    prev.targetDeviceStatus === next.targetDeviceStatus &&
+    prev.sourceDeviceAlertStatus === next.sourceDeviceAlertStatus &&
+    prev.targetDeviceAlertStatus === next.targetDeviceAlertStatus &&
+    prev.sourceDeviceHealth === next.sourceDeviceHealth &&
+    prev.targetDeviceHealth === next.targetDeviceHealth &&
+    prev.sourceDevicePrimaryHealth === next.sourceDevicePrimaryHealth &&
+    prev.targetDevicePrimaryHealth === next.targetDevicePrimaryHealth &&
+    prev.sourceDeviceReachability === next.sourceDeviceReachability &&
+    prev.targetDeviceReachability === next.targetDeviceReachability &&
+    prev.sourceDeviceNetworkReachable === next.sourceDeviceNetworkReachable &&
+    prev.targetDeviceNetworkReachable === next.targetDeviceNetworkReachable &&
+    prev.sourceDeviceSnmpReachable === next.sourceDeviceSnmpReachable &&
+    prev.targetDeviceSnmpReachable === next.targetDeviceSnmpReachable &&
+    prev.parallelIndex === next.parallelIndex &&
+    prev.areaColor === next.areaColor &&
+    prev.emphasis === next.emphasis &&
+    prev.interactionMode === next.interactionMode
+  );
+}
+
+function isIndexMapConsistent(
+  items: { id: string }[],
+  indexById: ReadonlyMap<string, number> | undefined,
+): indexById is ReadonlyMap<string, number> {
+  if (!indexById || indexById.size !== items.length) {
+    return false;
+  }
+  if (items.length === 0) {
+    return true;
+  }
+  const lastIndex = items.length - 1;
+  return indexById.get(items[0].id) === 0 && indexById.get(items[lastIndex].id) === lastIndex;
+}
+
 // buildRuntimePatchPlan decides which nodes, devices, and edges need runtime-only updates.
 export function buildRuntimePatchPlan({
   previousSnapshot,
@@ -198,16 +310,31 @@ export function buildRuntimePatchPlan({
   const deviceIds = collectChangedRuntimeIds(previousSnapshot?.devices, nextSnapshot.devices);
   const directLinkIds = collectChangedRuntimeIds(previousSnapshot?.links, nextSnapshot.links);
   const edgeIds = new Set(directLinkIds);
+  const edgeRelevantDeviceIds = new Set<string>();
 
-  if (deviceIds.size > 0) {
+  for (const deviceId of deviceIds) {
+    if (
+      !deviceEdgeVisibleFieldsEqual(
+        previousSnapshot?.devices[deviceId],
+        nextSnapshot.devices[deviceId],
+      )
+    ) {
+      edgeRelevantDeviceIds.add(deviceId);
+    }
+  }
+
+  if (edgeRelevantDeviceIds.size > 0) {
     for (const link of links) {
-      if (deviceIds.has(link.source_device_id) || deviceIds.has(link.target_device_id)) {
+      if (
+        edgeRelevantDeviceIds.has(link.source_device_id) ||
+        edgeRelevantDeviceIds.has(link.target_device_id)
+      ) {
         edgeIds.add(link.id);
       }
     }
   }
 
-  return { deviceIds, directLinkIds, edgeIds };
+  return { deviceIds, edgeRelevantDeviceIds, directLinkIds, edgeIds };
 }
 
 // hasRuntimePatchWork reports whether a runtime patch plan would update any rendered state.
@@ -226,17 +353,29 @@ export function patchRuntimeNodes({
     return nodes;
   }
 
-  if (nodeIndexById) {
+  if (isIndexMapConsistent(nodes, nodeIndexById)) {
     let nextNodes: DeviceNode[] | null = null;
+    let indexStale = false;
 
     for (const deviceId of plan.deviceIds) {
       const nodeIndex = nodeIndexById.get(deviceId);
       if (nodeIndex === undefined) {
+        if (runtimeState.devicesById.has(deviceId)) {
+          const scannedIndex = nodes.findIndex((candidate) => candidate.id === deviceId);
+          if (scannedIndex >= 0) {
+            indexStale = true;
+            break;
+          }
+        }
         continue;
       }
 
       const node = nodes[nodeIndex];
-      if (!node || node.id !== deviceId || node.data.kind === 'ghost-device') {
+      if (!node || node.id !== deviceId) {
+        indexStale = true;
+        break;
+      }
+      if (node.data.kind === 'ghost-device') {
         continue;
       }
 
@@ -255,7 +394,9 @@ export function patchRuntimeNodes({
       };
     }
 
-    return nextNodes ?? nodes;
+    if (!indexStale) {
+      return nextNodes ?? nodes;
+    }
   }
 
   let changed = false;
@@ -330,6 +471,7 @@ export function patchRuntimeEdges({
 
   let linksById: Map<string, Link> | null = null;
   let changed = false;
+  const linkAlertsByDevice = buildLinkAlertsByDeviceMap(alerts);
   // linkForEdge prefers existing edge data and lazily indexes canonical links only when needed.
   const linkForEdge = (edge: LinkEdgeType, edgeId: string): Link | undefined => {
     if (edge.data?.link) {
@@ -370,12 +512,16 @@ export function patchRuntimeEdges({
     );
     const nextData: LinkEdgeData = {
       ...nextCoreData,
-      alertStatus: alertStatusForLink(link, alerts),
+      alertStatus: alertStatusForLinkIndexed(link, linkAlertsByDevice),
       parallelIndex: edge.data.parallelIndex,
       areaColor: edge.data.areaColor,
       emphasis: edge.data.emphasis,
       interactionMode: edge.data.interactionMode,
     };
+
+    if (runtimeEdgeDataEqual(edge.data, nextData)) {
+      return null;
+    }
 
     return {
       ...edge,
@@ -383,18 +529,35 @@ export function patchRuntimeEdges({
     };
   };
 
-  if (edgeIndexById) {
+  if (isIndexMapConsistent(edges, edgeIndexById)) {
     let nextEdges: LinkEdgeType[] | null = null;
+    let indexStale = false;
+    let scannedEdgeIds: Set<string> | null = null;
 
     for (const edgeId of plan.edgeIds) {
       const edgeIndex = edgeIndexById.get(edgeId);
       if (edgeIndex === undefined) {
+        if (edges.length > 0 && runtimeState.linksById.has(edgeId)) {
+          // Lazily index rendered edge IDs at most once per pass so hidden/deduplicated links
+          // do not incur repeated O(E) findIndex scans.
+          if (scannedEdgeIds === null) {
+            scannedEdgeIds = new Set();
+            for (let i = 0; i < edges.length; i += 1) {
+              scannedEdgeIds.add(edges[i]!.id);
+            }
+          }
+          if (scannedEdgeIds.has(edgeId)) {
+            indexStale = true;
+            break;
+          }
+        }
         continue;
       }
 
       const edge = edges[edgeIndex];
       if (!edge || edge.id !== edgeId) {
-        continue;
+        indexStale = true;
+        break;
       }
 
       const patchedEdge = buildPatchedEdge(edge, edgeId);
@@ -406,7 +569,9 @@ export function patchRuntimeEdges({
       nextEdges[edgeIndex] = patchedEdge;
     }
 
-    return nextEdges ?? edges;
+    if (!indexStale) {
+      return nextEdges ?? edges;
+    }
   }
 
   const nextEdges = edges.map((edge) => {

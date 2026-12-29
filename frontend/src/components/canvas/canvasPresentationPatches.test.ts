@@ -153,11 +153,12 @@ describe('canvas presentation patches', () => {
     expect(result[2].data.highlighted).toBe(true);
   });
 
-  it('patches alert statuses without changing unaffected node or edge references', () => {
-    const nodes = [mockNode('dev-a'), mockNode('dev-b'), mockNode('dev-c')];
+  it('patches alert statuses and endpoint device alert statuses without changing unaffected references', () => {
+    const nodes = [mockNode('dev-a'), mockNode('dev-b'), mockNode('dev-c'), mockNode('dev-d')];
     const edgeA = mockEdge(mockLink('link-a', 'dev-a', 'dev-b', 'ether1', 'ether2'));
     const edgeB = mockEdge(mockLink('link-b', 'dev-b', 'dev-c', 'ether3', 'ether4'));
-    const edges = [edgeA, edgeB];
+    const edgeUnaffected = mockEdge(mockLink('link-c', 'dev-a', 'dev-d', 'ether5', 'ether6'));
+    const edges = [edgeA, edgeB, edgeUnaffected];
     const snapshot = {
       devices: {
         'dev-b': { alert_status: 'degraded' },
@@ -191,14 +192,20 @@ describe('canvas presentation patches', () => {
     expect(result.nodes[1].data.runtime.alertStatus).toBe('degraded');
     expect(result.nodes[2]).not.toBe(nodes[2]);
     expect(result.nodes[2].data.runtime.alertStatus).toBe('down');
+    expect(result.nodes[3]).toBe(nodes[3]);
 
     expect(result.edges).not.toBe(edges);
-    expect(result.edges[0]).toBe(edges[0]);
+    expect(result.edges[0]).not.toBe(edges[0]);
+    expect(result.edges[0].data?.alertStatus).toBe('normal');
+    expect(result.edges[0].data?.targetDeviceAlertStatus).toBe('degraded');
     expect(result.edges[1]).not.toBe(edges[1]);
     expect(result.edges[1].data?.alertStatus).toBe('down');
+    expect(result.edges[1].data?.sourceDeviceAlertStatus).toBe('degraded');
+    expect(result.edges[1].data?.targetDeviceAlertStatus).toBe('down');
+    expect(result.edges[2]).toBe(edges[2]);
   });
 
-  it('uses alert status indices and ignores missing or stale index entries', () => {
+  it('falls back to scanning when alert status index maps are stale or incomplete', () => {
     const nodes = [mockNode('dev-a'), mockNode('dev-b'), mockNode('dev-c')];
     const edgeA = mockEdge(mockLink('link-a', 'dev-a', 'dev-b', 'ether1', 'ether2'));
     const edgeB = mockEdge(mockLink('link-b', 'dev-b', 'dev-c', 'ether3', 'ether4'));
@@ -247,18 +254,17 @@ describe('canvas presentation patches', () => {
     );
 
     expect(result.nodes).not.toBe(nodes);
-    expect(result.nodes[0]).toBe(nodes[0]);
-    expect(result.nodes[0].data.runtime.alertStatus).toBe('normal');
-    expect(result.nodes[1]).toBe(nodes[1]);
-    expect(result.nodes[1].data.runtime.alertStatus).toBe('normal');
-    expect(result.nodes[2]).not.toBe(nodes[2]);
+    expect(result.nodes[0].data.runtime.alertStatus).toBe('degraded');
+    expect(result.nodes[1].data.runtime.alertStatus).toBe('degraded');
     expect(result.nodes[2].data.runtime.alertStatus).toBe('down');
 
     expect(result.edges).not.toBe(edges);
-    expect(result.edges[0]).toBe(edges[0]);
-    expect(result.edges[0].data?.alertStatus).toBe('normal');
-    expect(result.edges[1]).not.toBe(edges[1]);
+    expect(result.edges[0].data?.alertStatus).toBe('down');
+    expect(result.edges[0].data?.sourceDeviceAlertStatus).toBe('degraded');
+    expect(result.edges[0].data?.targetDeviceAlertStatus).toBe('degraded');
     expect(result.edges[1].data?.alertStatus).toBe('down');
+    expect(result.edges[1].data?.sourceDeviceAlertStatus).toBe('degraded');
+    expect(result.edges[1].data?.targetDeviceAlertStatus).toBe('down');
   });
 
   it('clears stale alert statuses when snapshot and alerts return to normal', () => {
@@ -304,6 +310,54 @@ describe('canvas presentation patches', () => {
     expect(result.nodes[0]).toBe(nodes[0]);
     expect(result.nodes[1]).toBe(nodes[1]);
     expect(result.edges[0]).toBe(edges[0]);
+  });
+
+  it('propagates non-link device alerts to edge endpoint statuses while respecting inert virtual suppression', () => {
+    const physicalEdge = mockEdge(mockLink('link-phys', 'dev-a', 'dev-b', 'ether1', 'ether2'));
+    const inertVirtualEdge: LinkEdgeType = {
+      ...mockEdge(mockLink('link-virt', 'dev-a', 'virt-1', 'ether3', '')),
+      data: {
+        link: mockLink('link-virt', 'dev-a', 'virt-1', 'ether3', ''),
+        alertStatus: 'normal',
+        inertVirtualLink: true,
+        sourceIsVirtual: false,
+        targetIsVirtual: true,
+      },
+    };
+    const alerts: AlertDTO[] = [
+      {
+        device_id: 'dev-a',
+        severity: 'critical',
+        alert_name: 'HighCPU',
+        state: 'firing',
+        summary: 'CPU at 99%',
+      },
+      {
+        device_id: 'virt-1',
+        severity: 'critical',
+        alert_name: 'DeviceDown',
+        state: 'firing',
+        summary: 'Virtual node down',
+      },
+    ];
+
+    const result = patchAlertStatuses([], [physicalEdge, inertVirtualEdge], {}, null, alerts);
+
+    expect(result.edges[0].data?.sourceDeviceAlertStatus).toBe('down');
+    expect(result.edges[0].data?.targetDeviceAlertStatus).toBeUndefined();
+    expect(result.edges[1].data?.sourceDeviceAlertStatus).toBe('down');
+    expect(result.edges[1].data?.targetDeviceAlertStatus).toBeUndefined();
+  });
+
+  it('falls back to linear lookup in patchHighlightedNode when nodeIndexById is stale', () => {
+    const nodes = [mockNode('dev-a'), mockNode('dev-b')];
+    const staleIndex = new Map([['dev-b', 99]]);
+
+    const result = patchHighlightedNode(nodes, staleIndex, 'dev-b', true);
+
+    expect(result).not.toBe(nodes);
+    expect(result[0]).toBe(nodes[0]);
+    expect(result[1].data.highlighted).toBe(true);
   });
 });
 

@@ -2,7 +2,8 @@
  * Coordinates canvas menus state for the topology canvas.
  * Keeps canvas lifecycle, projected graph state, and cleanup behavior explicit for callers.
  */
-import type { ReactFlowInstance } from '@xyflow/react';
+import type { FitViewOptions, ReactFlowInstance } from '@xyflow/react';
+import type React from 'react';
 import { useMemo, useState } from 'react';
 
 import type { Device, Link } from '../../types/api';
@@ -19,6 +20,8 @@ export type CanvasPanelContent = { type: string; data?: unknown };
 
 interface UseCanvasMenusParams {
   reactFlow: ReactFlowInstance<DeviceNode, LinkEdgeType>;
+  fitViewPaddingRef?: React.RefObject<NonNullable<FitViewOptions['padding']>>;
+  onZoomFit?: () => void;
 }
 
 interface UseCanvasMenusReturn {
@@ -42,7 +45,11 @@ interface UseCanvasMenusReturn {
 }
 
 /** Coordinates canvas menus behavior for the topology canvas. */
-export function useCanvasMenus({ reactFlow }: UseCanvasMenusParams): UseCanvasMenusReturn {
+export function useCanvasMenus({
+  reactFlow,
+  fitViewPaddingRef,
+  onZoomFit,
+}: UseCanvasMenusParams): UseCanvasMenusReturn {
   const [deviceMenu, setDeviceMenu] = useState<CanvasDeviceMenu | null>(null);
   const [edgeMenu, setEdgeMenu] = useState<CanvasEdgeMenu | null>(null);
   const [panelContent, setPanelContent] = useState<CanvasPanelContent | null>(null);
@@ -91,7 +98,12 @@ export function useCanvasMenus({ reactFlow }: UseCanvasMenusParams): UseCanvasMe
         key: '0',
         description: 'Fit view',
         handler: () => {
-          void reactFlow.fitView({ padding: topologyFitViewPadding, duration: 280 });
+          if (onZoomFit) {
+            onZoomFit();
+            return;
+          }
+          const padding = fitViewPaddingRef?.current ?? topologyFitViewPadding;
+          void reactFlow.fitView({ padding, duration: 280 });
         },
       },
       help: {
@@ -111,7 +123,16 @@ export function useCanvasMenus({ reactFlow }: UseCanvasMenusParams): UseCanvasMe
         },
       },
     }),
-    [reactFlow, deviceMenu, edgeMenu, panelContent, showSearch, showShortcuts],
+    [
+      reactFlow,
+      fitViewPaddingRef,
+      onZoomFit,
+      deviceMenu,
+      edgeMenu,
+      panelContent,
+      showSearch,
+      showShortcuts,
+    ],
   );
 
   function getPanelTitle(): string {

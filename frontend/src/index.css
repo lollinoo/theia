@@ -541,6 +541,7 @@
 
   .topology-interacting .topology-node-card,
   .topology-interacting .topology-link-badge,
+  .topology-interacting .topology-link-badge-stack,
   .topology-interacting .topology-render-contained {
     transition: none !important;
   }

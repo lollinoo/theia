@@ -58,14 +58,20 @@ function DiagnosticsSection({ title, children }: { title: string; children: Reac
   );
 }
 
-function useDiagnosticsPanelState(open: boolean): {
+interface DiagnosticsPanelState {
   snapshot: CanvasDiagnosticsSnapshot;
   events: CanvasDiagnosticEvent[];
-} {
-  const [state, setState] = useState(() => ({
-    snapshot: getCanvasDiagnosticsSnapshot(),
-    events: getCanvasDiagnosticEvents(),
-  }));
+}
+
+function useDiagnosticsPanelState(open: boolean): DiagnosticsPanelState | null {
+  const [state, setState] = useState<DiagnosticsPanelState | null>(() =>
+    open
+      ? {
+          snapshot: getCanvasDiagnosticsSnapshot(),
+          events: getCanvasDiagnosticEvents(),
+        }
+      : null,
+  );
 
   useEffect(() => {
     if (!open) {
@@ -133,12 +139,14 @@ export function CanvasDiagnosticsPanel({
   onForceRefresh,
   onFitView,
 }: CanvasDiagnosticsPanelProps) {
-  const { snapshot, events } = useDiagnosticsPanelState(open);
+  const panelState = useDiagnosticsPanelState(open);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
 
-  if (!open) {
+  if (!open || !panelState) {
     return null;
   }
+
+  const { snapshot, events } = panelState;
 
   const metrics = Object.entries(snapshot.performance.metrics).sort(([left], [right]) =>
     left.localeCompare(right),

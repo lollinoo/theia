@@ -11,13 +11,23 @@ import {
   MiniMap,
   type NodeChange,
   type OnMove,
+  type OnNodeDrag,
   ReactFlow,
   SelectionMode,
   useNodesInitialized,
   useReactFlow,
   useStore,
 } from '@xyflow/react';
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from 'react';
 import { removeDeviceFromCanvasMap } from '../api/client';
 import { adaptAreaColor, useTheme } from '../contexts/ThemeContext';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -27,7 +37,6 @@ import type { AlertDTO, PrometheusStatusPayload, SnapshotPayload } from '../type
 import { resolveGrafanaDashboardUrl } from '../utils/grafanaDashboard';
 import { CanvasChromeControls } from './canvas/CanvasChromeControls';
 import { CanvasContextMenus } from './canvas/CanvasContextMenus';
-import { CanvasDiagnosticsPanel } from './canvas/CanvasDiagnosticsPanel';
 import { CanvasErrorState } from './canvas/CanvasErrorState';
 import { CanvasLoadingState } from './canvas/CanvasLoadingState';
 import { CanvasOverlays } from './canvas/CanvasOverlays';
@@ -46,19 +55,20 @@ import {
 } from './canvas/canvasPresentationPatches';
 import {
   type CanvasRenderProjectionNodeCacheEntry,
+  type DisplayEdgesCacheEntry,
   projectCanvasRenderGraph,
 } from './canvas/canvasRenderProjection';
-import { DeviceImportTopologyOverlay } from './canvas/DeviceImportTopologyOverlay';
 import { getCanvasDetailDeviceId } from './canvas/detailSubscription';
 import type { ImportedNodePlacementRequest } from './canvas/importedNodePlacementRequest';
 import type { ScreenRect } from './canvas/newNodePlacement';
-import { buildRuntimeState } from './canvas/runtimeAdapters';
+import { buildRuntimeState, type RuntimeState } from './canvas/runtimeAdapters';
+import type { TopologyImportLayoutPosition } from './canvas/topologyImportLayout';
 import { resolveTopologyZoomBand, type TopologyZoomBand } from './canvas/topologyZoom';
 import { useAreaFilteredTopology } from './canvas/useAreaFilteredTopology';
 import { useCanvasChrome } from './canvas/useCanvasChrome';
 import { useCanvasData } from './canvas/useCanvasData';
 import { useCanvasDiagnosticsToggle } from './canvas/useCanvasDiagnosticsToggle';
-import { useCanvasFitView } from './canvas/useCanvasFitView';
+import { type PendingCanvasFocus, useCanvasFitView } from './canvas/useCanvasFitView';
 import { useCanvasFrameMetrics } from './canvas/useCanvasFrameMetrics';
 import { useCanvasGraphState } from './canvas/useCanvasGraphState';
 import { useCanvasInteractionState } from './canvas/useCanvasInteractionState';
@@ -74,15 +84,40 @@ import { FloatingConnectionLine } from './FloatingConnectionLine';
 import LinkEdge, { type LinkEdgeType } from './LinkEdge';
 import { LinkLabelLayer } from './LinkLabelLayer';
 import { type LinkRouteCommit, resolveLinkBadgeScale } from './linkSemantics';
-import SearchOverlay from './SearchOverlay';
-import { ShortcutHelp } from './ShortcutHelp';
 import { SidePanel } from './SidePanel';
 import { Toolbar } from './Toolbar';
 import ZoomControls from './ZoomControls';
 
+const CanvasDiagnosticsPanel = lazy(() =>
+  import('./canvas/CanvasDiagnosticsPanel').then((module) => ({
+    default: module.CanvasDiagnosticsPanel,
+  })),
+);
+const DeviceImportTopologyOverlay = lazy(() =>
+  import('./canvas/DeviceImportTopologyOverlay').then((module) => ({
+    default: module.DeviceImportTopologyOverlay,
+  })),
+);
+const SearchOverlay = lazy(() => import('./SearchOverlay'));
+const ShortcutHelp = lazy(() =>
+  import('./ShortcutHelp').then((module) => ({
+    default: module.ShortcutHelp,
+  })),
+);
+
 const nodeTypes = { device: DeviceCard };
 const edgeTypes = { link: LinkEdge };
 const emptyAlerts: AlertDTO[] = [];
+const emptyDeviceNames = new Map<string, string>();
+const emptyProjectionRuntimeState: RuntimeState = {
+  prometheusDown: false,
+  firingAlerts: [],
+  devicesById: new Map(),
+  linksById: new Map(),
+  interfaceMetricsByDeviceId: new Map(),
+};
+const connectionLineStyle = { stroke: 'var(--color-edge-default)', strokeWidth: 10 };
+const proOptions = { hideAttribution: true };
 const minimapStyle = {
   backgroundColor: 'var(--nt-surface-container)',
   border: '1px solid var(--nt-outline)',
@@ -122,21 +157,6 @@ const TopologyMiniMap = memo(function TopologyMiniMap() {
     />
   );
 });
-
-/** Applies edge interaction mode only when data changes so React Flow can retain stable edge references. */
-function setEdgeInteractionMode(
-  edges: LinkEdgeType[],
-  interactionMode: 'idle' | 'interactive',
-): LinkEdgeType[] {
-  let changed = false;
-  const nextEdges = edges.map((edge) => {
-    if (!edge.data) return edge;
-    if ((edge.data.interactionMode ?? 'idle') === interactionMode) return edge;
-    changed = true;
-    return { ...edge, data: { ...edge.data, interactionMode } };
-  });
-  return changed ? nextEdges : edges;
-}
 
 /** Updates persisted-route gesture availability only when edit ownership changes. */
 function setLinkRouteAvailability(
@@ -206,7 +226,7 @@ type FitViewPadding = NonNullable<FitViewOptions['padding']>;
  * Renders the topology canvas and owns the projection from canonical graph data to interactive display graph.
  * It coordinates runtime deltas, area/map filtering, ghost devices, fit-view lifecycle, and canvas diagnostics.
  */
-export default function Canvas({
+function CanvasInner({
   snapshot,
   alerts = emptyAlerts,
   reconnecting,
@@ -238,6 +258,7 @@ export default function Canvas({
     topologyImportEnabled && mapId ? `${mapId}:${requestedTopologyRunID ?? 'active'}` : null;
   const { snapToGrid, toggleSnapToGrid } = useCanvasSnapPreference();
   const topologyManualEditRef = useRef<() => Promise<void>>(async () => undefined);
+  const topologyHasPendingManualEditRef = useRef<() => boolean>(() => false);
   const {
     nodes,
     edges,
@@ -248,6 +269,10 @@ export default function Canvas({
     nodeIndexByIdRef,
     edgeIndexByIdRef,
   } = useCanvasGraphState({ snapToGrid, snapGrid: canvasSnapGrid });
+  const nodesRef = useRef(nodes);
+  useLayoutEffect(() => {
+    nodesRef.current = nodes;
+  }, [nodes]);
   const {
     commitOwnedLinkRoute,
     getLinkRouteEditToken,
@@ -265,29 +290,46 @@ export default function Canvas({
       if (editToken.owner !== routeOwnerToken) {
         return;
       }
-      void topologyManualEditRef
+      if (!topologyHasPendingManualEditRef.current()) {
+        commitOwnedLinkRoute(edgeId, route, editToken);
+        return;
+      }
+      return topologyManualEditRef
         .current()
         .then(() => {
           commitOwnedLinkRoute(edgeId, route, editToken);
+          return true;
         })
-        .catch(() => undefined);
+        .catch(() => false);
     };
   }, [commitOwnedLinkRoute, routeOwnerToken]);
   const { diagnosticsVisible, closeDiagnostics } = useCanvasDiagnosticsToggle();
-  const { canvasInteractionActive, beginCanvasInteraction, endCanvasInteraction } =
-    useCanvasInteractionState({ onInteractionActiveChange });
+  const {
+    canvasInteractionActive,
+    beginMoveInteraction,
+    endMoveInteraction,
+    beginDragInteraction,
+    endDragInteraction,
+    beginConnectInteraction,
+    endConnectInteraction,
+    resetCanvasInteraction,
+  } = useCanvasInteractionState({ onInteractionActiveChange });
   const canvasRootRef = useRef<HTMLDivElement | null>(null);
   const deviceNodeReadabilityScaleRef = useRef('1');
   const linkBadgeReadabilityScaleRef = useRef('1');
   const topologyZoomBandRef = useRef<TopologyZoomBand>('detail');
   const highlightTimerRef = useRef<number | null>(null);
   const focusRafRef = useRef<number | null>(null);
+  const pendingFocusRef = useRef<PendingCanvasFocus | null>(null);
   const highlightedDeviceIdRef = useRef<string | null>(null);
   const areaColorNodeCacheRef = useRef(new Map<string, CanvasRenderProjectionNodeCacheEntry>());
+  const ghostNodeCacheRef = useRef(new Map<string, DeviceNode>());
+  const displayEdgesCacheRef = useRef<DisplayEdgesCacheEntry | null>(null);
   const ghostNodeMeasurementCacheRef = useRef(
     new Map<string, NonNullable<DeviceNode['measured']>>(),
   );
   const lastProjectionDiagnosticsSignatureRef = useRef<string>('');
+  const fitViewPaddingRef = useRef<FitViewPadding>(topologyFitViewPadding);
   const reactFlow = useReactFlow<DeviceNode, LinkEdgeType>();
   const showDiagnostics = diagnosticsVisible;
   useCanvasFrameMetrics(showDiagnostics);
@@ -296,6 +338,7 @@ export default function Canvas({
     bridgeChecked,
     bridgeRunning,
     deviceWinboxState,
+    deviceWinboxErrors,
     winboxError,
     openDeviceMenu: refreshWinboxFlow,
     launchWinbox,
@@ -317,7 +360,11 @@ export default function Canvas({
     setEditMode,
     shortcuts,
     getPanelTitle,
-  } = useCanvasMenus({ reactFlow });
+  } = useCanvasMenus({ reactFlow, fitViewPaddingRef });
+  const editModeRef = useRef(editMode);
+  useLayoutEffect(() => {
+    editModeRef.current = editMode;
+  }, [editMode]);
   const previousEditModeRef = useRef(editMode);
   const previousTopologyRunLookupScopeRef = useRef(topologyRunLookupScopeKey);
   const pendingEditModeEntryScopeRef = useRef<string | null>(null);
@@ -359,6 +406,13 @@ export default function Canvas({
       fitTopologyView,
       closeCanvasOverlays,
     });
+  useLayoutEffect(() => {
+    fitViewPaddingRef.current = currentTopologyFitViewPadding;
+  }, [currentTopologyFitViewPadding]);
+  const fitViewOptions = useMemo<FitViewOptions>(
+    () => ({ padding: currentTopologyFitViewPadding }),
+    [currentTopologyFitViewPadding],
+  );
   const selectedMapKey = mapId ?? '__default__';
   const previousMapKeyRef = useRef<string | null>(null);
   const previousTopologyRefreshRevisionRef = useRef(topologyRefreshRevision);
@@ -384,12 +438,17 @@ export default function Canvas({
     }
 
     previousMapKeyRef.current = selectedMapKey;
+    pendingFocusRef.current = null;
+    resetCanvasInteraction();
     setPanelContent(null);
     setDeviceMenu(null);
     setEdgeMenu(null);
     setShowSearch(false);
     setSelectedNodeCount(0);
     ghostNodeMeasurementCacheRef.current.clear();
+    ghostNodeCacheRef.current.clear();
+    areaColorNodeCacheRef.current.clear();
+    displayEdgesCacheRef.current = null;
     setNodes(
       (currentNodes) =>
         clearSelectedGraphItems(currentNodes, [], {
@@ -405,12 +464,14 @@ export default function Canvas({
   }, [
     edgeIndexByIdRef,
     nodeIndexByIdRef,
+    resetCanvasInteraction,
     selectedMapKey,
     setDeviceMenu,
     setEdgeMenu,
     setEdges,
     setNodes,
     setPanelContent,
+    setSelectedNodeCount,
     setShowSearch,
   ]);
 
@@ -442,18 +503,6 @@ export default function Canvas({
 
     topologyZoomBandRef.current = nextBand;
     canvasRootRef.current?.setAttribute(topologyZoomBandAttribute, nextBand);
-  }, []);
-
-  useEffect(() => {
-    canvasRootRef.current?.style.setProperty(
-      deviceNodeReadabilityScaleProperty,
-      deviceNodeReadabilityScaleRef.current,
-    );
-    canvasRootRef.current?.style.setProperty(
-      linkBadgeReadabilityScaleProperty,
-      linkBadgeReadabilityScaleRef.current,
-    );
-    canvasRootRef.current?.setAttribute(topologyZoomBandAttribute, topologyZoomBandRef.current);
   }, []);
 
   const handleCanvasMove = useCallback<OnMove>(
@@ -544,6 +593,7 @@ export default function Canvas({
     dismissTopologyRecoveryNotice,
     retryTopologyRefresh,
     updateNodePosition,
+    updateNodePositions,
   } = useCanvasData({
     mapId,
     mapName,
@@ -569,26 +619,52 @@ export default function Canvas({
     onLinksChange,
     onTopologyAreasChange,
   });
-  const topologyNodePositions = useMemo(
+  const devicesRef = useRef(devices);
+  useLayoutEffect(() => {
+    devicesRef.current = devices;
+  }, [devices]);
+
+  // Re-apply readability scales & zoom band whenever the root container remounts after loading/error,
+  // and clear any in-flight interaction channels when React Flow unmounts for loading/error states.
+  useLayoutEffect(() => {
+    if (loading || error) {
+      resetCanvasInteraction();
+      return;
+    }
+    canvasRootRef.current?.style.setProperty(
+      deviceNodeReadabilityScaleProperty,
+      deviceNodeReadabilityScaleRef.current,
+    );
+    canvasRootRef.current?.style.setProperty(
+      linkBadgeReadabilityScaleProperty,
+      linkBadgeReadabilityScaleRef.current,
+    );
+    canvasRootRef.current?.setAttribute(topologyZoomBandAttribute, topologyZoomBandRef.current);
+  }, [error, loading, resetCanvasInteraction]);
+
+  const getTopologyNodePositions = useCallback(
     () =>
-      new Map(
-        nodes.map((node) => [
+      new Map<string, TopologyImportLayoutPosition>(
+        nodesRef.current.map((node) => [
           node.id,
           { x: node.position.x, y: node.position.y, pinned: node.data.pinned },
         ]),
       ),
-    [nodes],
+    [],
   );
   const topologyRun = useDeviceImportTopologyRun({
     mapId: topologyImportEnabled ? mapId : null,
     request: importedNodePlacementRequest,
     renderedMapKey,
-    nodePositions: topologyNodePositions,
+    getNodePositions: getTopologyNodePositions,
     reloadTopology: loadTopology,
     withPositionSaveFence,
     onConsumed: onImportedNodePlacementConsumed,
   });
-  topologyManualEditRef.current = topologyRun.markManualEdit;
+  useLayoutEffect(() => {
+    topologyManualEditRef.current = topologyRun.markManualEdit;
+    topologyHasPendingManualEditRef.current = topologyRun.hasPendingManualEdit;
+  }, [topologyRun.hasPendingManualEdit, topologyRun.markManualEdit]);
   useEffect(() => {
     const lookupScopeChanged =
       previousTopologyRunLookupScopeRef.current !== topologyRunLookupScopeKey;
@@ -721,44 +797,54 @@ export default function Canvas({
   );
   const handleGhostClick = useCallback(
     (deviceId: string) => {
-      const clickedDevice = devices.find((device) => device.id === deviceId);
+      const clickedDevice = devicesRef.current.find((device) => device.id === deviceId);
       if (clickedDevice?.area_ids?.[0] && onAreaSelect) {
         onAreaSelect(clickedDevice.area_ids[0]);
       }
     },
-    [devices, onAreaSelect],
+    [onAreaSelect],
   );
-  const { displayNodes, displayEdges } = useMemo(() => {
-    const projection = projectCanvasRenderGraph({
+  const projectionRuntimeState =
+    ghostDevices.length > 0 ? runtimeState : emptyProjectionRuntimeState;
+  const renderProjection = useMemo(
+    () =>
+      projectCanvasRenderGraph({
+        nodes,
+        edges,
+        devices,
+        filteredDevices,
+        filteredLinks,
+        ghostDevices,
+        runtimeState: projectionRuntimeState,
+        areaColorMap,
+        effectiveAreaId,
+        selectedRealNodeIds,
+        ghostMeasurements: ghostNodeMeasurementCacheRef.current,
+        areaColorNodeCache: areaColorNodeCacheRef.current,
+        ghostNodeCache: ghostNodeCacheRef.current,
+        displayEdgesCache: displayEdgesCacheRef.current,
+        onGhostClick: handleGhostClick,
+      }),
+    [
       nodes,
       edges,
       devices,
       filteredDevices,
       filteredLinks,
       ghostDevices,
-      runtimeState,
+      projectionRuntimeState,
       areaColorMap,
       effectiveAreaId,
       selectedRealNodeIds,
-      ghostMeasurements: ghostNodeMeasurementCacheRef.current,
-      areaColorNodeCache: areaColorNodeCacheRef.current,
-      onGhostClick: handleGhostClick,
-    });
-    areaColorNodeCacheRef.current = projection.areaColorNodeCache;
-    return projection;
-  }, [
-    nodes,
-    edges,
-    devices,
-    filteredDevices,
-    filteredLinks,
-    ghostDevices,
-    runtimeState,
-    areaColorMap,
-    effectiveAreaId,
-    selectedRealNodeIds,
-    handleGhostClick,
-  ]);
+      handleGhostClick,
+    ],
+  );
+  const { displayNodes, displayEdges } = renderProjection;
+  useLayoutEffect(() => {
+    areaColorNodeCacheRef.current = renderProjection.areaColorNodeCache;
+    ghostNodeCacheRef.current = renderProjection.ghostNodeCache;
+    displayEdgesCacheRef.current = renderProjection.displayEdgesCache;
+  }, [renderProjection]);
   const handleNodesChange = useCallback(
     (changes: NodeChange<DeviceNode>[]) => {
       if (!effectiveAreaId || ghostDeviceIds.size === 0) {
@@ -793,35 +879,27 @@ export default function Canvas({
     [effectiveAreaId, ghostDeviceIds, onNodesChange],
   );
 
-  const renderEdges = useMemo(
-    () => setEdgeInteractionMode(displayEdges, canvasInteractionActive ? 'interactive' : 'idle'),
-    [displayEdges, canvasInteractionActive],
-  );
-  const topologyDeviceNames = useMemo(
-    () =>
-      new Map(
-        devices.map((device) => [
-          device.id,
-          device.tags?.display_name || device.sys_name || device.hostname || device.ip,
-        ]),
-      ),
-    [devices],
-  );
+  const showTopologyImportOverlay =
+    (topologyRun.snapshot !== null && topologyRun.phase !== null) || topologyRun.error !== null;
+  const topologyDeviceNames = useMemo(() => {
+    if (!showTopologyImportOverlay) {
+      return emptyDeviceNames;
+    }
+    return new Map(
+      devices.map((device) => [
+        device.id,
+        device.tags?.display_name || device.sys_name || device.hostname || device.ip,
+      ]),
+    );
+  }, [devices, showTopologyImportOverlay]);
 
   useEffect(() => {
-    const selectedEdgeCount = displayEdges.filter((edge) => edge.selected).length;
-    updateCanvasDiagnosticsState({
-      graph: {
-        canonicalNodeCount: nodes.length,
-        canonicalEdgeCount: edges.length,
-        displayedNodeCount: displayNodes.length,
-        displayedEdgeCount: displayEdges.length,
-        ghostNodeCount: ghostDevices.length,
-        selectedAreaId: effectiveAreaId,
-        selectedNodeCount,
-        selectedEdgeCount,
-      },
-    });
+    let selectedEdgeCount = 0;
+    for (let i = 0; i < displayEdges.length; i += 1) {
+      if (displayEdges[i]?.selected) {
+        selectedEdgeCount += 1;
+      }
+    }
 
     const projectionSignature = [
       effectiveAreaId ?? 'global',
@@ -837,6 +915,18 @@ export default function Canvas({
       return;
     }
     lastProjectionDiagnosticsSignatureRef.current = projectionSignature;
+    updateCanvasDiagnosticsState({
+      graph: {
+        canonicalNodeCount: nodes.length,
+        canonicalEdgeCount: edges.length,
+        displayedNodeCount: displayNodes.length,
+        displayedEdgeCount: displayEdges.length,
+        ghostNodeCount: ghostDevices.length,
+        selectedAreaId: effectiveAreaId,
+        selectedNodeCount,
+        selectedEdgeCount,
+      },
+    });
     recordCanvasDiagnosticEvent({
       level: 'info',
       source: 'projection',
@@ -857,31 +947,14 @@ export default function Canvas({
     edges.length,
     displayNodes.length,
     displayEdges,
-    displayEdges.length,
     ghostDevices.length,
     selectedNodeCount,
   ]);
 
-  useCanvasFitView({
-    visible,
-    flowViewportReady,
-    nodesInitialized,
-    displayNodeCount: displayNodes.length,
-    renderedMapKey,
-    selectedTopologyMapKey,
-    effectiveAreaId,
-    fitViewRevision,
-    fitViewPadding: currentTopologyFitViewPadding,
-    initialHiddenChromePadding: topologyCleanViewFitPadding,
-    effectiveChromeHidden,
-    mapId,
-    reactFlow,
-  });
-
   useEffect(() => {
     setNodes((prev) => patchEditMode(prev, editMode));
     if (!editMode) setSelectedNodeCount(0);
-  }, [editMode, setNodes]);
+  }, [editMode, setNodes, setSelectedNodeCount]);
   useEffect(
     () => () => {
       if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
@@ -924,6 +997,44 @@ export default function Canvas({
     [nodeIndexByIdRef, setNodes],
   );
 
+  const centerAndHighlightDevice = useCallback(
+    (deviceID: string) => {
+      const target = reactFlow.getNodes().find((node) => node.id === deviceID);
+      if (!target) {
+        return;
+      }
+      reactFlow.setCenter(
+        target.position.x + (target.measured?.width ?? 220) / 2,
+        target.position.y + (target.measured?.height ?? 88) / 2,
+        {
+          zoom: 1.2,
+          duration: 500,
+        },
+      );
+      applyDeviceHighlight(deviceID);
+      scheduleHighlightClear(deviceID);
+    },
+    [applyDeviceHighlight, reactFlow, scheduleHighlightClear],
+  );
+
+  useCanvasFitView({
+    visible,
+    flowViewportReady,
+    nodesInitialized,
+    displayNodeCount: displayNodes.length,
+    renderedMapKey,
+    selectedTopologyMapKey,
+    effectiveAreaId,
+    fitViewRevision,
+    fitViewPadding: currentTopologyFitViewPadding,
+    initialHiddenChromePadding: topologyCleanViewFitPadding,
+    effectiveChromeHidden,
+    mapId,
+    reactFlow,
+    pendingFocusRef,
+    onPendingFocusReady: centerAndHighlightDevice,
+  });
+
   const handleEdgesChange = useCallback(
     (changes: EdgeChange<LinkEdgeType>[]) => {
       onEdgesChange(changes);
@@ -955,64 +1066,275 @@ export default function Canvas({
     [editMode, setPanelContent, topologyRun.markManualEdit],
   );
 
-  function focusOnDevice(deviceID: string) {
-    if (focusRafRef.current !== null) {
-      window.cancelAnimationFrame(focusRafRef.current);
-      focusRafRef.current = null;
-    }
+  const focusOnDevice = useCallback(
+    (deviceID: string) => {
+      if (focusRafRef.current !== null) {
+        window.cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
+      pendingFocusRef.current = null;
 
-    // If the target device is not in the current area view, switch to its area first
-    const device = devices.find((d) => d.id === deviceID);
-    if (device && effectiveAreaId && !device.area_ids?.includes(effectiveAreaId)) {
-      // Switch to the device's area (or global if unassigned)
-      onAreaSelect?.(device.area_ids?.[0] ?? null);
-      // Defer the focus/highlight until after the area switch triggers a re-render
-      focusRafRef.current = window.requestAnimationFrame(() => {
+      // If the target device is not in the current area view, switch to its area first
+      // and hand off centering to useCanvasFitView so area-switch fitView does not override focus.
+      const device = devicesRef.current.find((d) => d.id === deviceID);
+      if (device && effectiveAreaId && !device.area_ids?.includes(effectiveAreaId)) {
+        const targetAreaId = device.area_ids?.[0] ?? null;
+        if (onAreaSelect) {
+          pendingFocusRef.current = { deviceId: deviceID, targetAreaId };
+          onAreaSelect(targetAreaId);
+          return;
+        }
         focusRafRef.current = window.requestAnimationFrame(() => {
-          focusRafRef.current = null;
-          const target = reactFlow.getNodes().find((n) => n.id === deviceID);
-          if (!target) return;
-          reactFlow.setCenter(
-            target.position.x + (target.measured?.width ?? 220) / 2,
-            target.position.y + (target.measured?.height ?? 88) / 2,
-            {
-              zoom: 1.2,
-              duration: 500,
-            },
-          );
-          applyDeviceHighlight(deviceID);
-          scheduleHighlightClear(deviceID);
+          focusRafRef.current = window.requestAnimationFrame(() => {
+            focusRafRef.current = null;
+            centerAndHighlightDevice(deviceID);
+          });
         });
-      });
-      return;
-    }
+        return;
+      }
 
-    const target = reactFlow.getNodes().find((n) => n.id === deviceID);
-    if (!target) return;
-    reactFlow.setCenter(
-      target.position.x + (target.measured?.width ?? 220) / 2,
-      target.position.y + (target.measured?.height ?? 88) / 2,
-      {
-        zoom: 1.2,
-        duration: 500,
-      },
-    );
-    applyDeviceHighlight(deviceID);
-    scheduleHighlightClear(deviceID);
-  }
+      centerAndHighlightDevice(deviceID);
+    },
+    [centerAndHighlightDevice, effectiveAreaId, onAreaSelect],
+  );
 
   // Resolve Grafana URL for a device (per-device override or global)
-  function grafanaUrl(device?: Device): string {
-    if (device) {
-      return resolveGrafanaDashboardUrl(
-        grafanaDashboardConfigRef.current,
-        device,
-        { mapId, mapName },
-        grafanaUrlRef.current,
-      );
-    }
-    return grafanaUrlRef.current;
-  }
+  const grafanaUrl = useCallback(
+    (device?: Device): string => {
+      if (device) {
+        return resolveGrafanaDashboardUrl(
+          grafanaDashboardConfigRef.current,
+          device,
+          { mapId, mapName },
+          grafanaUrlRef.current,
+        );
+      }
+      return grafanaUrlRef.current;
+    },
+    [grafanaDashboardConfigRef, grafanaUrlRef, mapId, mapName],
+  );
+
+  const handleToggleSearch = useCallback(() => {
+    setShowSearch((current) => !current);
+  }, [setShowSearch]);
+
+  const handleHiddenChromeFitView = useCallback(() => {
+    fitTopologyView(topologyCleanViewFitPadding);
+    recordCanvasDiagnosticEvent({
+      level: 'debug',
+      source: 'reactflow',
+      event: 'reactflow.fit_view',
+      message: 'React Flow fitView requested from hidden chrome controls',
+    });
+  }, [fitTopologyView]);
+
+  const handleToolbarAddDevice = useCallback(() => {
+    void topologyManualEditRef
+      .current()
+      .then(() => setPanelContent({ type: 'addDevice' }))
+      .catch(() => undefined);
+  }, [setPanelContent]);
+
+  const handleToolbarCreateLink = useCallback(() => {
+    void topologyManualEditRef
+      .current()
+      .then(() => setPanelContent({ type: 'create-link' }))
+      .catch(() => undefined);
+  }, [setPanelContent]);
+
+  const handleToolbarAlerts = useCallback(() => {
+    setPanelContent({ type: 'alerts' });
+  }, [setPanelContent]);
+
+  const handleToggleEditMode = useCallback(() => {
+    setEditMode((current) => !current);
+  }, [setEditMode]);
+
+  const handleResetLinkRoute = useCallback(
+    (edgeID: string) => {
+      void topologyManualEditRef
+        .current()
+        .then(() => resetLinkRoute(edgeID))
+        .catch(() => undefined);
+    },
+    [resetLinkRoute],
+  );
+
+  const handleClosePanel = useCallback(() => {
+    setPanelContent(null);
+  }, [setPanelContent]);
+
+  const handleWinBoxAvailabilityChange = useCallback(
+    (deviceId: string, hasWinboxProfile: boolean) => {
+      setDeviceWinboxAvailability(deviceId, hasWinboxProfile);
+    },
+    [setDeviceWinboxAvailability],
+  );
+
+  const handleCloseShortcuts = useCallback(() => {
+    setShowShortcuts(false);
+  }, [setShowShortcuts]);
+
+  const handleImportContinue = useCallback(() => {
+    void topologyRun.continuePartial();
+  }, [topologyRun.continuePartial]);
+
+  const handleImportRetry = useCallback(
+    (deviceIDs: string[]) => {
+      void topologyRun.retry(deviceIDs);
+    },
+    [topologyRun.retry],
+  );
+
+  const handleImportConfigureDevice = useCallback(
+    (deviceID: string) => {
+      setPanelContent({ type: 'deviceConfig', data: { deviceId: deviceID } });
+    },
+    [setPanelContent],
+  );
+
+  const handleImportCreateManualLink = useCallback(() => {
+    void topologyManualEditRef
+      .current()
+      .then(() => {
+        setEditMode(true);
+        setPanelContent({ type: 'create-link' });
+      })
+      .catch(() => undefined);
+  }, [setEditMode, setPanelContent]);
+
+  const handleImportRefresh = useCallback(() => {
+    void topologyRun.refresh();
+  }, [topologyRun.refresh]);
+
+  const handleZoomIn = useCallback(() => {
+    void reactFlow.zoomIn({ duration: 200 });
+  }, [reactFlow]);
+
+  const handleZoomOut = useCallback(() => {
+    void reactFlow.zoomOut({ duration: 200 });
+  }, [reactFlow]);
+
+  const handleZoomControlsFitView = useCallback(() => {
+    fitTopologyView(fitViewPaddingRef.current);
+    recordCanvasDiagnosticEvent({
+      level: 'debug',
+      source: 'reactflow',
+      event: 'reactflow.fit_view',
+      message: 'React Flow fitView requested from zoom controls',
+    });
+  }, [fitTopologyView]);
+
+  const handleDiagnosticsForceRefresh = useCallback(() => {
+    window.__THEIA_CANVAS_FORCE_REFRESH__?.();
+  }, []);
+
+  const handleDiagnosticsFitView = useCallback(() => {
+    void reactFlow.fitView({
+      padding: fitViewPaddingRef.current,
+      duration: 280,
+    });
+    recordCanvasDiagnosticEvent({
+      level: 'debug',
+      source: 'reactflow',
+      event: 'reactflow.fit_view',
+      message: 'React Flow fitView requested from diagnostics panel',
+    });
+  }, [reactFlow]);
+
+  const handleRetryLoadTopology = useCallback(() => {
+    void loadTopology();
+  }, [loadTopology]);
+
+  const handlePaneClick = useCallback(() => {
+    setEdgeMenu(null);
+    setDeviceMenu(null);
+    setPanelContent(null);
+    setShowSearch(false);
+    setShowShortcuts(false);
+  }, [setDeviceMenu, setEdgeMenu, setPanelContent, setShowSearch, setShowShortcuts]);
+
+  const handleNodeClick = useCallback(
+    (_ev: React.MouseEvent, node: DeviceNode) => {
+      if (isGhostDeviceNode(node)) return;
+      // Exclude cross-area ghost nodes from real-device bulk-edit selection.
+      const selectedRealNodes = reactFlow
+        .getNodes()
+        .filter((candidate) => candidate.selected && !isGhostDeviceNode(candidate));
+      if (selectedRealNodes.length > 1 && editModeRef.current) {
+        setPanelContent({
+          type: 'bulkEdit',
+          data: { deviceIds: selectedRealNodes.map((candidate) => candidate.id) },
+        });
+      } else {
+        const clickedDevice = devicesRef.current.find((d) => d.id === node.id);
+        if (clickedDevice) {
+          setPanelContent({
+            type: 'deviceDetails',
+            data: { deviceId: clickedDevice.id },
+          });
+        }
+      }
+    },
+    [reactFlow, setPanelContent],
+  );
+
+  const handleEdgeClick = useCallback(
+    (_ev: React.MouseEvent, edge: LinkEdgeType) => {
+      const clickedLink = edge.data?.link;
+      if (!clickedLink) return;
+      setPanelContent({
+        type: 'link-details',
+        data: { link: clickedLink },
+      });
+    },
+    [setPanelContent],
+  );
+
+  const handleNodeDragStart = useCallback(() => {
+    void topologyManualEditRef.current().catch(() => undefined);
+    beginDragInteraction();
+  }, [beginDragInteraction]);
+
+  const handleNodeDragStop = useCallback<OnNodeDrag<DeviceNode>>(
+    (_ev, node, draggedNodes) => {
+      endDragInteraction();
+      const movedNodes = (
+        Array.isArray(draggedNodes) && draggedNodes.length > 0 ? draggedNodes : [node]
+      ).filter((candidate) => !isGhostDeviceNode(candidate));
+      if (movedNodes.length === 0) return;
+
+      const applyMovedPositions = () => {
+        if (movedNodes.length === 1) {
+          const single = movedNodes[0]!;
+          updateNodePosition(single.id, single.position);
+          return;
+        }
+        if (updateNodePositions) {
+          updateNodePositions(
+            movedNodes.map((candidate) => ({
+              deviceId: candidate.id,
+              position: candidate.position,
+            })),
+          );
+          return;
+        }
+        for (const candidate of movedNodes) {
+          updateNodePosition(candidate.id, candidate.position);
+        }
+      };
+
+      if (!topologyHasPendingManualEditRef.current()) {
+        applyMovedPositions();
+        return;
+      }
+      void topologyManualEditRef
+        .current()
+        .then(applyMovedPositions)
+        .catch(() => undefined);
+    },
+    [endDragInteraction, updateNodePosition, updateNodePositions],
+  );
 
   if (loading) {
     if (importedNodeCount !== undefined) {
@@ -1022,21 +1344,14 @@ export default function Canvas({
   }
 
   if (error) {
-    return (
-      <CanvasErrorState
-        error={error}
-        onRetry={() => {
-          void loadTopology();
-        }}
-      />
-    );
+    return <CanvasErrorState error={error} onRetry={handleRetryLoadTopology} />;
   }
 
   return (
     <div
       ref={canvasRootRef}
       data-testid="topology-canvas-root"
-      data-topology-zoom-band={topologyZoomBandRef.current}
+      data-topology-zoom-band="detail"
       aria-busy={
         importedNodeCount !== undefined ||
         (topologyRun.phase !== null && topologyRun.phase !== 'complete') ||
@@ -1049,35 +1364,21 @@ export default function Canvas({
       <CanvasChromeControls
         chromeHidden={effectiveChromeHidden}
         onToggleChrome={handleToggleChrome}
-        onSearch={() => setShowSearch((current) => !current)}
-        onFitView={() => {
-          fitTopologyView(topologyCleanViewFitPadding);
-          recordCanvasDiagnosticEvent({
-            level: 'debug',
-            source: 'reactflow',
-            event: 'reactflow.fit_view',
-            message: 'React Flow fitView requested from hidden chrome controls',
-          });
-        }}
+        onSearch={handleToggleSearch}
+        onFitView={handleHiddenChromeFitView}
       />
-      {showSearch && <SearchOverlay devices={devices} onSelectDevice={focusOnDevice} />}
+      {showSearch && (
+        <Suspense fallback={null}>
+          <SearchOverlay devices={devices} onSelectDevice={focusOnDevice} />
+        </Suspense>
+      )}
       {!effectiveChromeHidden && (
         <Toolbar
-          onSearch={() => setShowSearch((s) => !s)}
-          onAddDevice={() => {
-            void topologyRun
-              .markManualEdit()
-              .then(() => setPanelContent({ type: 'addDevice' }))
-              .catch(() => undefined);
-          }}
-          onCreateLink={() => {
-            void topologyRun
-              .markManualEdit()
-              .then(() => setPanelContent({ type: 'create-link' }))
-              .catch(() => undefined);
-          }}
-          onAlerts={() => setPanelContent({ type: 'alerts' })}
-          onToggleEditMode={() => setEditMode((m) => !m)}
+          onSearch={handleToggleSearch}
+          onAddDevice={handleToolbarAddDevice}
+          onCreateLink={handleToolbarCreateLink}
+          onAlerts={handleToolbarAlerts}
+          onToggleEditMode={handleToggleEditMode}
           onToggleSnapToGrid={toggleSnapToGrid}
           editMode={editMode}
           snapToGrid={snapToGrid}
@@ -1092,23 +1393,19 @@ export default function Canvas({
         bridgeChecked={bridgeChecked}
         bridgeRunning={bridgeRunning}
         deviceWinboxState={deviceWinboxState}
+        deviceWinboxErrors={deviceWinboxErrors}
         launchWinbox={launchWinbox}
         grafanaUrl={grafanaUrl}
         setDeviceMenu={setDeviceMenu}
         setEdgeMenu={setEdgeMenu}
         setPanelContent={setPanelContent}
         editMode={editMode}
-        resetLinkRoute={(edgeID) => {
-          void topologyRun
-            .markManualEdit()
-            .then(() => resetLinkRoute(edgeID))
-            .catch(() => undefined);
-        }}
+        resetLinkRoute={handleResetLinkRoute}
       />
 
       <SidePanel
         open={!!panelContent}
-        onClose={() => setPanelContent(null)}
+        onClose={handleClosePanel}
         title={getPanelTitle()}
         testId={getCanvasDetailDeviceId(panelContent) !== null ? 'device-detail-panel' : undefined}
       >
@@ -1130,16 +1427,15 @@ export default function Canvas({
           mutationBlocked={topologyRun.mutationBlocked}
           onRemoveDeviceFromMap={handleRemoveDeviceFromMap}
           onSettingsChange={refreshSettings}
-          onWinBoxAvailabilityChange={(deviceId, hasWinboxProfile) => {
-            setDeviceWinboxAvailability(deviceId, hasWinboxProfile);
-          }}
+          onWinBoxAvailabilityChange={handleWinBoxAvailabilityChange}
         />
       </SidePanel>
 
-      <ShortcutHelp
-        open={!effectiveChromeHidden && showShortcuts}
-        onClose={() => setShowShortcuts(false)}
-      />
+      {!effectiveChromeHidden && showShortcuts && (
+        <Suspense fallback={null}>
+          <ShortcutHelp open onClose={handleCloseShortcuts} />
+        </Suspense>
+      )}
       <CanvasOverlays
         editMode={editMode}
         reconnecting={reconnecting}
@@ -1152,30 +1448,24 @@ export default function Canvas({
         prometheusDiagnosticsVisible={runtimeSummary.prometheusDiagnosticsVisible}
         onBulkEditClick={openBulkEditPanel}
       />
-      <DeviceImportTopologyOverlay
-        snapshot={topologyRun.snapshot}
-        phase={topologyRun.phase}
-        progress={topologyRun.progress}
-        applyingLayout={topologyRun.applyingLayout}
-        retryPending={topologyRun.retryPending}
-        error={topologyRun.error}
-        deviceNames={topologyDeviceNames}
-        onContinue={() => void topologyRun.continuePartial()}
-        onRetry={(deviceIDs) => void topologyRun.retry(deviceIDs)}
-        onConfigureDevice={(deviceID) => {
-          setPanelContent({ type: 'deviceConfig', data: { deviceId: deviceID } });
-        }}
-        onCreateManualLink={() => {
-          void topologyRun
-            .markManualEdit()
-            .then(() => {
-              setEditMode(true);
-              setPanelContent({ type: 'create-link' });
-            })
-            .catch(() => undefined);
-        }}
-        onRefresh={() => void topologyRun.refresh()}
-      />
+      {showTopologyImportOverlay && (
+        <Suspense fallback={null}>
+          <DeviceImportTopologyOverlay
+            snapshot={topologyRun.snapshot}
+            phase={topologyRun.phase}
+            progress={topologyRun.progress}
+            applyingLayout={topologyRun.applyingLayout}
+            retryPending={topologyRun.retryPending}
+            error={topologyRun.error}
+            deviceNames={topologyDeviceNames}
+            onContinue={handleImportContinue}
+            onRetry={handleImportRetry}
+            onConfigureDevice={handleImportConfigureDevice}
+            onCreateManualLink={handleImportCreateManualLink}
+            onRefresh={handleImportRefresh}
+          />
+        </Suspense>
+      )}
       {/* WinBox launch error toast */}
       {winboxError && (
         <div
@@ -1191,101 +1481,42 @@ export default function Canvas({
 
       {!effectiveChromeHidden && (
         <ZoomControls
-          onZoomIn={() => {
-            void reactFlow.zoomIn({ duration: 200 });
-          }}
-          onZoomOut={() => {
-            void reactFlow.zoomOut({ duration: 200 });
-          }}
-          onFitView={() => {
-            fitTopologyView(currentTopologyFitViewPadding);
-            recordCanvasDiagnosticEvent({
-              level: 'debug',
-              source: 'reactflow',
-              event: 'reactflow.fit_view',
-              message: 'React Flow fitView requested from zoom controls',
-            });
-          }}
+          onZoomIn={handleZoomIn}
+          onZoomOut={handleZoomOut}
+          onFitView={handleZoomControlsFitView}
         />
       )}
-      <CanvasDiagnosticsPanel
-        open={diagnosticsVisible}
-        onClose={closeDiagnostics}
-        onForceRefresh={() => window.__THEIA_CANVAS_FORCE_REFRESH__?.()}
-        onFitView={() => {
-          void reactFlow.fitView({
-            padding: currentTopologyFitViewPadding,
-            duration: 280,
-          });
-          recordCanvasDiagnosticEvent({
-            level: 'debug',
-            source: 'reactflow',
-            event: 'reactflow.fit_view',
-            message: 'React Flow fitView requested from diagnostics panel',
-          });
-        }}
-      />
+      {diagnosticsVisible && (
+        <Suspense fallback={null}>
+          <CanvasDiagnosticsPanel
+            open
+            onClose={closeDiagnostics}
+            onForceRefresh={handleDiagnosticsForceRefresh}
+            onFitView={handleDiagnosticsFitView}
+          />
+        </Suspense>
+      )}
 
       <ReactFlow
         data-testid="topology-canvas"
         nodes={displayNodes}
-        edges={renderEdges}
+        edges={displayEdges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}
         onConnect={handleConnect}
-        onConnectStart={beginCanvasInteraction}
-        onConnectEnd={endCanvasInteraction}
-        onMoveStart={beginCanvasInteraction}
+        onConnectStart={beginConnectInteraction}
+        onConnectEnd={endConnectInteraction}
+        onMoveStart={beginMoveInteraction}
         onMove={handleCanvasMove}
-        onMoveEnd={endCanvasInteraction}
+        onMoveEnd={endMoveInteraction}
         onSelectionChange={handleSelectionChange}
-        onPaneClick={() => {
-          setEdgeMenu(null);
-          setDeviceMenu(null);
-          setPanelContent(null);
-          setShowSearch(false);
-          setShowShortcuts(false);
-        }}
-        onNodeClick={(_ev, node) => {
-          if (isGhostDeviceNode(node)) return;
-          // Check if multiple nodes are selected (including the just-clicked one)
-          const selectedNodes = reactFlow.getNodes().filter((n) => n.selected);
-          if (selectedNodes.length > 1 && editMode) {
-            setPanelContent({
-              type: 'bulkEdit',
-              data: { deviceIds: selectedNodes.map((n) => n.id) },
-            });
-          } else {
-            const cd = devices.find((d) => d.id === node.id);
-            if (cd)
-              setPanelContent({
-                type: 'deviceDetails',
-                data: { deviceId: cd.id },
-              });
-          }
-        }}
-        onEdgeClick={(_ev, edge) => {
-          const lk = edge.data?.link;
-          if (!lk) return;
-          setPanelContent({
-            type: 'link-details',
-            data: { link: lk },
-          });
-        }}
-        onNodeDragStart={() => {
-          void topologyRun.markManualEdit().catch(() => undefined);
-          beginCanvasInteraction();
-        }}
-        onNodeDragStop={(_ev, node) => {
-          endCanvasInteraction();
-          if (isGhostDeviceNode(node)) return;
-          void topologyManualEditRef
-            .current()
-            .then(() => updateNodePosition(node.id, node.position))
-            .catch(() => undefined);
-        }}
+        onPaneClick={handlePaneClick}
+        onNodeClick={handleNodeClick}
+        onEdgeClick={handleEdgeClick}
+        onNodeDragStart={handleNodeDragStart}
+        onNodeDragStop={handleNodeDragStop}
         selectionOnDrag={editMode}
         selectionMode={SelectionMode.Partial}
         selectionKeyCode="Shift"
@@ -1293,7 +1524,7 @@ export default function Canvas({
         minZoom={0.1}
         maxZoom={2}
         fitView
-        fitViewOptions={{ padding: currentTopologyFitViewPadding }}
+        fitViewOptions={fitViewOptions}
         onlyRenderVisibleElements
         nodesDraggable={editMode && !topologyRun.mutationBlocked}
         nodesConnectable={editMode && !topologyRun.mutationBlocked}
@@ -1303,8 +1534,8 @@ export default function Canvas({
         zoomOnScroll
         zoomOnDoubleClick={false}
         connectionLineComponent={FloatingConnectionLine}
-        connectionLineStyle={{ stroke: 'var(--color-edge-default)', strokeWidth: 10 }}
-        proOptions={{ hideAttribution: true }}
+        connectionLineStyle={connectionLineStyle}
+        proOptions={proOptions}
         className="bg-transparent"
       >
         <Background color="var(--color-edge-muted)" gap={canvasSnapGrid[0]} size={1.1} />
@@ -1317,3 +1548,40 @@ export default function Canvas({
     </div>
   );
 }
+
+/** Avoids re-rendering hidden Canvas subtrees on live WS snapshot/alert ticks until visible again. */
+function areCanvasPropsEqual(prev: CanvasProps, next: CanvasProps): boolean {
+  const bothHidden = prev.visible === false && next.visible === false;
+  if (!bothHidden) {
+    if (
+      prev.snapshot !== next.snapshot ||
+      prev.alerts !== next.alerts ||
+      prev.reconnecting !== next.reconnecting ||
+      prev.prometheusStatus !== next.prometheusStatus
+    ) {
+      return false;
+    }
+  }
+  return (
+    prev.selectedAreaId === next.selectedAreaId &&
+    prev.mapId === next.mapId &&
+    prev.mapName === next.mapName &&
+    prev.visible === next.visible &&
+    prev.fitViewRevision === next.fitViewRevision &&
+    prev.topologyRefreshRevision === next.topologyRefreshRevision &&
+    prev.topologyImportEnabled === next.topologyImportEnabled &&
+    prev.importedNodePlacementRequest === next.importedNodePlacementRequest &&
+    prev.onImportedNodePlacementConsumed === next.onImportedNodePlacementConsumed &&
+    prev.onDevicesChange === next.onDevicesChange &&
+    prev.onLinksChange === next.onLinksChange &&
+    prev.onAreaSelect === next.onAreaSelect &&
+    prev.onTopologyAreasChange === next.onTopologyAreasChange &&
+    prev.onTopologyLoadingChange === next.onTopologyLoadingChange &&
+    prev.onDetailDeviceChange === next.onDetailDeviceChange &&
+    prev.onInteractionActiveChange === next.onInteractionActiveChange &&
+    prev.chromeHidden === next.chromeHidden &&
+    prev.onChromeHiddenChange === next.onChromeHiddenChange
+  );
+}
+
+export default memo(CanvasInner, areCanvasPropsEqual);

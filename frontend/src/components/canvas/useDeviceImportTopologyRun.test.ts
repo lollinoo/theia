@@ -466,7 +466,7 @@ describe('useDeviceImportTopologyRun', () => {
   });
 
   it('preserves a reload error when an in-flight run poll settles afterward', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const readySnapshot = snapshot('ready_for_layout', false);
     const completedSnapshot = snapshot('completed', false);
     const poll = deferred<ReturnType<typeof snapshot>>();
@@ -983,5 +983,46 @@ describe('useDeviceImportTopologyRun', () => {
     expect(continueDeviceImportTopologyRun).toHaveBeenCalledWith('run-1');
     expect(retryDeviceImportTopologyRun).toHaveBeenCalledWith('run-1', ['imported']);
     expect(fetchDeviceImportTopologyRun).toHaveBeenCalledTimes(3);
+  });
+
+  it('chains polling via setTimeout without overlapping slow polls and aborts on unmount', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const slowPoll = deferred<ReturnType<typeof snapshot>>();
+    let capturedSignal: AbortSignal | undefined;
+    vi.mocked(fetchDeviceImportTopologyRun)
+      .mockResolvedValueOnce(snapshot('discovering'))
+      .mockImplementationOnce((_runID, signal) => {
+        capturedSignal = signal;
+        return slowPoll.promise;
+      });
+
+    const rendered = renderHook(() =>
+      useDeviceImportTopologyRun({
+        mapId: 'map-1',
+        request,
+        renderedMapKey: 'map:map-1',
+        nodePositions: new Map(),
+        reloadTopology: vi.fn(),
+      }),
+    );
+
+    try {
+      await flushEffects();
+      expect(fetchDeviceImportTopologyRun).toHaveBeenCalledTimes(1);
+
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(fetchDeviceImportTopologyRun).toHaveBeenCalledTimes(2);
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      // Even after multiple poll intervals pass while slowPoll is pending, no overlapping poll starts.
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      expect(fetchDeviceImportTopologyRun).toHaveBeenCalledTimes(2);
+
+      rendered.unmount();
+      expect(capturedSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

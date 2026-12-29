@@ -9,7 +9,7 @@ import type { AlertDTO } from '../../types/metrics';
 import type { DeviceNode } from '../DeviceCard';
 import type { LinkEdgeType } from '../LinkEdge';
 import { type LinkEdgeData, type LinkRouteCommit, type LinkRouteEditToken } from '../linkSemantics';
-import { buildTopologyEdges } from './edgeBuilder';
+import { buildTopologyEdges, preferVisibleLinks } from './edgeBuilder';
 import { buildTopologyNodes } from './nodeBuilder';
 import type { RuntimeState } from './runtimeAdapters';
 
@@ -116,6 +116,7 @@ export function composeCanvasTopology({
   alerts,
   snapGrid,
 }: ComposeCanvasTopologyInput): ComposeCanvasTopologyResult {
+  const visibleLinks = preferVisibleLinks(links);
   const nodes = buildTopologyNodes({
     devices,
     savedPositions,
@@ -125,7 +126,8 @@ export function composeCanvasTopology({
     openDeviceMenu,
     pendingSnapshot: null,
     alerts,
-    links,
+    links: visibleLinks,
+    linksAlreadyFiltered: true,
     onSelfLinkClick: openSelfLinkDetails,
     currentPositions,
     placementDeviceIds,
@@ -138,12 +140,12 @@ export function composeCanvasTopology({
   );
   const runtimeDevicesById = new Map(runtimeDevices.map((device) => [device.id, device]));
   const edges = buildTopologyEdges(
-    links,
+    visibleLinks,
     runtimeDevicesById,
     nodes,
     buildRuntimeEdgeData(
       runtimeState,
-      links,
+      visibleLinks,
       linkRoutes,
       editMode,
       onLinkRouteCommit,
@@ -151,6 +153,8 @@ export function composeCanvasTopology({
     ),
     openEdgeMenu,
     alerts,
+    undefined,
+    { linksAlreadyFiltered: true },
   );
 
   return { nodes, edges };

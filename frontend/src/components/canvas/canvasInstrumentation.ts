@@ -87,10 +87,23 @@ const maxCanvasMetricSamples = 1000;
 const maxCanvasRenderMetricDurations = 1000;
 let nodeCanvasMetrics: CanvasMetricSample[] = [];
 let canvasRenderMetricsEnabled = false;
+let measurementSequence = 0;
 const canvasRuntimeMetricAggregates = new Map<
   string,
   { count: number; minMs: number; maxMs: number; totalMs: number; durations: number[] }
 >();
+
+function metricSamplesBuffer(): CanvasMetricSample[] {
+  if (typeof window === 'undefined') {
+    return nodeCanvasMetrics;
+  }
+
+  if (!Array.isArray(window.__THEIA_CANVAS_METRICS__)) {
+    window.__THEIA_CANVAS_METRICS__ = [];
+    installCanvasMetricWindowHelpers();
+  }
+  return window.__THEIA_CANVAS_METRICS__;
+}
 
 function metricSamples(): CanvasMetricSample[] {
   if (typeof window === 'undefined') {
@@ -140,11 +153,11 @@ function roundMetric(value: number): number {
 
 /** Records canvas metric for the topology canvas. */
 export function recordCanvasMetric(sample: CanvasMetricSample): void {
-  const nextBuffer = [...metricSamples(), sample];
-  if (nextBuffer.length > maxCanvasMetricSamples) {
-    nextBuffer.splice(0, nextBuffer.length - maxCanvasMetricSamples);
+  const buffer = metricSamplesBuffer();
+  buffer.push(sample);
+  if (buffer.length > maxCanvasMetricSamples) {
+    buffer.splice(0, buffer.length - maxCanvasMetricSamples);
   }
-  setMetricSamples(nextBuffer);
 }
 
 /** Aggregates canvas metric samples for the topology canvas. */
@@ -214,7 +227,11 @@ function safeMark(markName: string): void {
   if (typeof performance === 'undefined' || typeof performance.mark !== 'function') {
     return;
   }
-  performance.mark(markName);
+  try {
+    performance.mark(markName);
+  } catch {
+    // Ignore restricted/unsupported performance.mark implementations.
+  }
 }
 
 function safeMeasure(measureName: string, startMark: string, endMark: string): void {
@@ -227,10 +244,19 @@ function safeMeasure(measureName: string, startMark: string, endMark: string): v
     return;
   }
 
-  performance.measure(measureName, startMark, endMark);
-  performance.clearMarks(startMark);
-  performance.clearMarks(endMark);
-  performance.clearMeasures(measureName);
+  try {
+    performance.measure(measureName, startMark, endMark);
+  } catch {
+    // Guard against missing/cleared marks under concurrent measurements or cleared buffers.
+  } finally {
+    try {
+      performance.clearMarks(startMark);
+      performance.clearMarks(endMark);
+      performance.clearMeasures(measureName);
+    } catch {
+      // Ignore cleanup errors from custom performance shims.
+    }
+  }
 }
 
 function finalizeMeasurement(
@@ -388,7 +414,8 @@ export function measureCanvasWork<T>(
   work: () => T,
 ): T {
   const startedAt = nowMs();
-  const markPrefix = `${name}:${trigger}:${Date.now()}`;
+  measurementSequence += 1;
+  const markPrefix = `${name}:${trigger}:${Date.now()}:${measurementSequence}`;
   safeMark(`${markPrefix}:start`);
 
   try {
@@ -405,7 +432,8 @@ export async function measureCanvasAsyncWork<T>(
   work: () => Promise<T>,
 ): Promise<T> {
   const startedAt = nowMs();
-  const markPrefix = `${name}:${trigger}:${Date.now()}`;
+  measurementSequence += 1;
+  const markPrefix = `${name}:${trigger}:${Date.now()}:${measurementSequence}`;
   safeMark(`${markPrefix}:start`);
 
   try {

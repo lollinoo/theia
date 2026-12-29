@@ -2,6 +2,8 @@
  * Defines canvas overlays behavior for the topology canvas.
  * Documents how canonical topology data is projected into the interactive view layer.
  */
+import { memo } from 'react';
+
 import { ReconnectBanner } from '../ReconnectBanner';
 import type { TopologyRecoveryNotice } from './useCanvasData';
 
@@ -19,7 +21,7 @@ interface CanvasOverlaysProps {
 }
 
 /** Renders the CanvasOverlays component within the topology canvas. */
-export function CanvasOverlays({
+export const CanvasOverlays = memo(function CanvasOverlays({
   editMode,
   reconnecting,
   linkRouteError,
@@ -101,7 +103,7 @@ export function CanvasOverlays({
             <span
               className={`h-2 w-2 flex-none rounded-full ${
                 topologyRecoveryNotice.tone === 'warning'
-                  ? 'bg-warning animate-pulse'
+                  ? 'bg-warning animate-pulse motion-reduce:animate-none'
                   : 'bg-status-up'
               }`}
             />
@@ -161,4 +163,4 @@ export function CanvasOverlays({
       <ReconnectBanner visible={reconnecting} />
     </>
   );
-}
+});

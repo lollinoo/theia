@@ -2,7 +2,7 @@
  * Exercises use canvas diagnostics toggle topology canvas behavior so refactors preserve the documented contract.
  */
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   canvasDiagnosticsStorageKey,
@@ -62,5 +62,40 @@ describe('canvas diagnostics toggle', () => {
         new KeyboardEvent('keydown', { altKey: true, code: 'KeyD', key: 'd' }),
       ),
     ).toBe(false);
+  });
+
+  it('falls back safely when localStorage throws SecurityError', () => {
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError');
+    });
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError');
+    });
+
+    try {
+      expect(initialCanvasDiagnosticsVisible()).toBe(false);
+      const { result } = renderHook(() => useCanvasDiagnosticsToggle());
+      expect(result.current.diagnosticsVisible).toBe(false);
+
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            altKey: true,
+            ctrlKey: true,
+            code: 'KeyD',
+            key: 'd',
+          }),
+        );
+      });
+      expect(result.current.diagnosticsVisible).toBe(true);
+
+      act(() => {
+        result.current.closeDiagnostics();
+      });
+      expect(result.current.diagnosticsVisible).toBe(false);
+    } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
   });
 });

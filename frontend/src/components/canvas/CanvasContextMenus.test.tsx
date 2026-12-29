@@ -215,4 +215,33 @@ describe('CanvasContextMenus Grafana actions', () => {
 
     expect(screen.queryByRole('button', { name: 'Reset automatic route' })).not.toBeInTheDocument();
   });
+
+  it('keeps WinBox enabled with an error tooltip on transient availability fetch failures', () => {
+    render(
+      <CanvasContextMenus
+        deviceMenu={{ deviceId: 'dev-a', x: 20, y: 30 }}
+        edgeMenu={null}
+        devices={[mockDevice()]}
+        edges={[]}
+        bridgeChecked={true}
+        bridgeRunning={true}
+        deviceWinboxState={{}}
+        deviceWinboxErrors={{ 'dev-a': 'Backend unavailable' }}
+        launchWinbox={vi.fn()}
+        grafanaUrl={() => ''}
+        setDeviceMenu={vi.fn()}
+        setEdgeMenu={vi.fn()}
+        setPanelContent={vi.fn()}
+        editMode={false}
+        resetLinkRoute={vi.fn()}
+      />,
+    );
+
+    const winboxButton = screen.getByRole('button', { name: /open in winbox/i });
+    expect(winboxButton).not.toBeDisabled();
+    expect(winboxButton).toHaveAttribute(
+      'title',
+      'Backend unavailable - click to try launch anyway',
+    );
+  });
 });

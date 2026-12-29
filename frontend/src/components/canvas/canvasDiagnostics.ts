@@ -230,7 +230,7 @@ function installCanvasDiagnosticsWindowHelpers(): void {
   window.__THEIA_CANVAS_DIAGNOSTIC_EVENTS__ = diagnosticEvents;
 }
 
-// sanitizeMetadata clones event metadata and records serialization failures instead of throwing.
+// sanitizeMetadata clones event metadata with a zero-JSON fast path for flat primitive records.
 function sanitizeMetadata(
   metadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
@@ -238,11 +238,28 @@ function sanitizeMetadata(
     return undefined;
   }
 
-  try {
-    return JSON.parse(JSON.stringify(metadata)) as Record<string, unknown>;
-  } catch {
-    return { serialization_error: true };
+  const cloned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(metadata)) {
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+      continue;
+    }
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+      cloned[key] = value;
+      continue;
+    }
+    if (typeof value === 'number') {
+      cloned[key] = Number.isFinite(value) ? value : null;
+      continue;
+    }
+
+    try {
+      return JSON.parse(JSON.stringify(metadata)) as Record<string, unknown>;
+    } catch {
+      return { serialization_error: true };
+    }
   }
+
+  return cloned;
 }
 
 // snapshotFromState builds an immutable diagnostics snapshot with current performance aggregates.
@@ -306,22 +323,19 @@ export function updateCanvasDiagnosticsState(patch: CanvasDiagnosticsPatch): voi
 
 // recordCanvasDiagnosticEvent appends one bounded diagnostic event with sanitized metadata.
 export function recordCanvasDiagnosticEvent(event: CanvasDiagnosticEventInput): void {
-  diagnosticEvents = [
-    ...diagnosticEvents,
-    {
-      id: `event-${diagnosticEventSequence}`,
-      timestamp: event.timestamp ?? new Date().toISOString(),
-      level: event.level,
-      source: event.source,
-      event: event.event,
-      message: event.message,
-      metadata: sanitizeMetadata(event.metadata),
-    },
-  ];
+  diagnosticEvents.push({
+    id: `event-${diagnosticEventSequence}`,
+    timestamp: event.timestamp ?? new Date().toISOString(),
+    level: event.level,
+    source: event.source,
+    event: event.event,
+    message: event.message,
+    metadata: sanitizeMetadata(event.metadata),
+  });
   diagnosticEventSequence += 1;
 
   if (diagnosticEvents.length > maxCanvasDiagnosticEvents) {
-    diagnosticEvents.splice(0, diagnosticEvents.length - maxCanvasDiagnosticEvents);
+    diagnosticEvents.shift();
   }
 
   installCanvasDiagnosticsWindowHelpers();

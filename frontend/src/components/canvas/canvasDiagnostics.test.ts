@@ -288,4 +288,43 @@ describe('canvasDiagnostics', () => {
       'runtime:deviceCardRender': expect.objectContaining({ count: 1 }),
     });
   });
+
+  it('sanitizes flat primitive, nested, and circular diagnostic metadata safely', () => {
+    const nested = { count: 2 };
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+
+    recordCanvasDiagnosticEvent({
+      level: 'debug',
+      source: 'topology',
+      event: 'metadata.flat',
+      message: 'flat',
+      metadata: { count: 3, ok: true, label: 'map-1', missing: undefined, invalid: Number.NaN },
+    });
+    recordCanvasDiagnosticEvent({
+      level: 'debug',
+      source: 'topology',
+      event: 'metadata.nested',
+      message: 'nested',
+      metadata: { nested },
+    });
+    nested.count = 99;
+    recordCanvasDiagnosticEvent({
+      level: 'warn',
+      source: 'topology',
+      event: 'metadata.circular',
+      message: 'circular',
+      metadata: circular,
+    });
+
+    const events = exportCanvasDiagnostics().events;
+    expect(events[0]?.metadata).toEqual({
+      count: 3,
+      ok: true,
+      label: 'map-1',
+      invalid: null,
+    });
+    expect(events[1]?.metadata).toEqual({ nested: { count: 2 } });
+    expect(events[2]?.metadata).toEqual({ serialization_error: true });
+  });
 });

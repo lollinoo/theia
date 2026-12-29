@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { canvasMapKey } from './canvasTopologySource';
 import type { ImportedNodePlacementRequest } from './importedNodePlacementRequest';
@@ -42,20 +42,22 @@ export function useImportedNodePlacementRequest({
     renderedMapKey,
   });
 
-  placeImportedNodesRef.current = placeImportedNodes;
-  onConsumedRef.current = onConsumed;
-  currentScopeRef.current = {
-    requestId: request?.requestId ?? null,
-    activeMapId,
-    renderedMapKey,
-  };
+  useLayoutEffect(() => {
+    placeImportedNodesRef.current = placeImportedNodes;
+    onConsumedRef.current = onConsumed;
+    currentScopeRef.current = {
+      requestId: request?.requestId ?? null,
+      activeMapId,
+      renderedMapKey,
+    };
+  }, [activeMapId, onConsumed, placeImportedNodes, renderedMapKey, request?.requestId]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   useEffect(() => {
     if (!request || request.mapId !== activeMapId || renderedMapKey !== canvasMapKey(activeMapId)) {

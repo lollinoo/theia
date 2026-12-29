@@ -1,11 +1,12 @@
 /**
  * Exercises canvas instrumentation topology canvas behavior so refactors preserve the documented contract.
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   clearCanvasMetrics,
   exportCanvasMetrics,
+  measureCanvasAsyncWork,
   recordCanvasFrameTime,
   recordCanvasLongTask,
   recordCanvasMetric,
@@ -145,5 +146,39 @@ describe('canvasInstrumentation', () => {
       avgMs: 82.4,
       p95Ms: 82.4,
     });
+  });
+
+  it('handles concurrent same-millisecond async measurements without mark collisions', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    let resolveFirst!: (value: string) => void;
+    let resolveSecond!: (value: string) => void;
+
+    try {
+      const first = measureCanvasAsyncWork(
+        'theia:canvas:topology-load',
+        'manual_refresh',
+        () =>
+          new Promise<string>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      );
+      const second = measureCanvasAsyncWork(
+        'theia:canvas:topology-load',
+        'manual_refresh',
+        () =>
+          new Promise<string>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+      // Resolve out of order so the earlier measurement clears its own marks first.
+      resolveSecond('second');
+      await expect(second).resolves.toBe('second');
+      resolveFirst('first');
+      await expect(first).resolves.toBe('first');
+      expect(exportCanvasMetrics().aggregates['runtime:topology-load']?.count).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

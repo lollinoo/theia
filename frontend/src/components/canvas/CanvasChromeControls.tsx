@@ -2,6 +2,8 @@
  * Defines canvas chrome controls behavior for the topology canvas.
  * Documents how canonical topology data is projected into the interactive view layer.
  */
+import { memo } from 'react';
+
 import { MaterialIcon } from '../MaterialIcon';
 
 const canvasChromeButtonClassName =
@@ -15,7 +17,7 @@ interface CanvasChromeControlsProps {
 }
 
 /** Renders the CanvasChromeControls component within the topology canvas. */
-export function CanvasChromeControls({
+export const CanvasChromeControls = memo(function CanvasChromeControls({
   chromeHidden,
   onToggleChrome,
   onSearch,
@@ -62,4 +64,4 @@ export function CanvasChromeControls({
       </button>
     </div>
   );
-}
+});

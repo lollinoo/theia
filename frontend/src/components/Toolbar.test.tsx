@@ -193,4 +193,8 @@ describe('Toolbar (COMP-04)', () => {
     expect(screen.queryByTitle(/Settings/)).not.toBeInTheDocument();
     expect(screen.getByTitle(/Search/).className).not.toContain('hidden sm:flex');
   });
+
+  it('exports a memoized component to avoid parent chrome churn', () => {
+    expect((Toolbar as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for('react.memo'));
+  });
 });

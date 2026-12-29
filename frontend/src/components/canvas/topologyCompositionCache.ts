@@ -21,6 +21,7 @@ export interface CanvasTopologyCompositionCacheKey {
   runtimeIdentity?: string | null;
   runtimeVersion?: number | null;
   runtimeSnapshot?: SnapshotPayload | null;
+  runtimeSnapshotAuthoritative?: boolean;
   openDeviceMenu: unknown;
   openEdgeMenu: unknown;
   openSelfLinkDetails?: unknown;
@@ -47,6 +48,7 @@ export interface BuildCanvasTopologyCompositionCacheKeyInput {
   runtimeIdentity?: string;
   runtimeVersion?: number;
   runtimeSnapshot?: SnapshotPayload | null;
+  runtimeSnapshotAuthoritative?: boolean;
   alerts: AlertDTO[];
   prometheusStatus: PrometheusStatusPayload | null;
   openDeviceMenu: unknown;
@@ -73,8 +75,16 @@ interface SortedStringCacheEntry {
   values: string[];
 }
 
+interface AlertSignatureSnapshot {
+  device_id: string;
+  severity: AlertDTO['severity'];
+  alert_name: string;
+  state: AlertDTO['state'];
+  summary: string;
+}
+
 interface AlertSignatureCacheEntry {
-  inputSignatures: string[];
+  entries: AlertSignatureSnapshot[];
   sortedSignatures: string[];
 }
 
@@ -82,9 +92,17 @@ const sortedMapKeysCache = new WeakMap<object, SortedStringCacheEntry>();
 const sortedSetValuesCache = new WeakMap<object, SortedStringCacheEntry>();
 const sortedAlertSignaturesCache = new WeakMap<AlertDTO[], AlertSignatureCacheEntry>();
 
+function compareCodeUnit(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 // sortedRecordEntries makes object-like tag metadata stable for cache signatures.
 function sortedRecordEntries(record: Record<string, string> | undefined): string[][] {
-  return Object.entries(record ?? {}).sort(([left], [right]) => left.localeCompare(right));
+  const entries = Object.entries(record ?? {});
+  if (entries.length > 1) {
+    entries.sort(([left], [right]) => compareCodeUnit(left, right));
+  }
+  return entries;
 }
 
 // devicePresentationSignature captures static device fields that affect rendered nodes.
@@ -128,7 +146,7 @@ function devicePresentationSignature(devices: Device[]): unknown[] {
       last_topology_discovery_result: device.last_topology_discovery_result ?? null,
       map_visual_color: device.map_visual_color ?? null,
     }))
-    .sort((left, right) => left.id.localeCompare(right.id));
+    .sort((left, right) => compareCodeUnit(left.id, right.id));
 }
 
 // linkPresentationSignature captures static link fields that affect rendered edges.
@@ -146,18 +164,27 @@ function linkPresentationSignature(links: Link[]): unknown[] {
       target_if_speed: link.target_if_speed,
       target_if_oper_status: link.target_if_oper_status,
     }))
-    .sort((left, right) => left.id.localeCompare(right.id));
+    .sort((left, right) => compareCodeUnit(left.id, right.id));
 }
 
 // linkRoutePresentationSignature captures ordered waypoint coordinates by canonical link ID.
 function linkRoutePresentationSignature(linkRoutes: LinkRouteMap | undefined): unknown[] {
-  return Object.entries(linkRoutes ?? {})
-    .map(([linkId, route]) => ({
-      linkId,
-      version: route.version,
-      waypoints: route.waypoints.map((waypoint) => ({ x: waypoint.x, y: waypoint.y })),
-    }))
-    .sort((left, right) => left.linkId.localeCompare(right.linkId));
+  if (!linkRoutes) {
+    return [];
+  }
+  const entries = Object.entries(linkRoutes);
+  if (entries.length === 0) {
+    return [];
+  }
+  const signatures = entries.map(([linkId, route]) => ({
+    linkId,
+    version: route.version,
+    waypoints: route.waypoints.map((waypoint) => ({ x: waypoint.x, y: waypoint.y })),
+  }));
+  if (signatures.length > 1) {
+    signatures.sort((left, right) => compareCodeUnit(left.linkId, right.linkId));
+  }
+  return signatures;
 }
 
 // encodeSignaturePart length-prefixes values so adjacent parts cannot collide.
@@ -189,7 +216,7 @@ function cachedSortedMapKeys<T>(map: Map<string, T>): string[] {
     return cached.values;
   }
 
-  const values = Array.from(map.keys()).sort((left, right) => left.localeCompare(right));
+  const values = Array.from(map.keys()).sort(compareCodeUnit);
   sortedMapKeysCache.set(map, { size: map.size, values });
   return values;
 }
@@ -205,7 +232,7 @@ function cachedSortedSetValues(values: Set<string>): string[] {
     return cached.values;
   }
 
-  const sortedValues = Array.from(values.values()).sort((left, right) => left.localeCompare(right));
+  const sortedValues = Array.from(values.values()).sort(compareCodeUnit);
   sortedSetValuesCache.set(values, { size: values.size, values: sortedValues });
   return sortedValues;
 }
@@ -252,18 +279,45 @@ function encodeAlertSignature(alert: AlertDTO): string {
 
 // cachedSortedAlertSignatures keeps alert signature sorting cheap across repeated renders.
 function cachedSortedAlertSignatures(alerts: AlertDTO[]): string[] {
-  const inputSignatures = alerts.map(encodeAlertSignature);
   const cached = sortedAlertSignaturesCache.get(alerts);
-  if (
-    cached !== undefined &&
-    cached.inputSignatures.length === inputSignatures.length &&
-    cached.inputSignatures.every((signature, index) => signature === inputSignatures[index])
-  ) {
-    return cached.sortedSignatures;
+  if (cached !== undefined && cached.entries.length === alerts.length) {
+    let matches = true;
+    for (let index = 0; index < alerts.length; index += 1) {
+      const alert = alerts[index];
+      const entry = cached.entries[index];
+      if (
+        entry.device_id !== alert.device_id ||
+        entry.severity !== alert.severity ||
+        entry.alert_name !== alert.alert_name ||
+        entry.state !== alert.state ||
+        entry.summary !== alert.summary
+      ) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      return cached.sortedSignatures;
+    }
   }
 
-  const sortedSignatures = [...inputSignatures].sort((left, right) => left.localeCompare(right));
-  sortedAlertSignaturesCache.set(alerts, { inputSignatures, sortedSignatures });
+  const entries: AlertSignatureSnapshot[] = new Array(alerts.length);
+  const sortedSignatures: string[] = new Array(alerts.length);
+  for (let index = 0; index < alerts.length; index += 1) {
+    const alert = alerts[index];
+    entries[index] = {
+      device_id: alert.device_id,
+      severity: alert.severity,
+      alert_name: alert.alert_name,
+      state: alert.state,
+      summary: alert.summary,
+    };
+    sortedSignatures[index] = encodeAlertSignature(alert);
+  }
+  if (sortedSignatures.length > 1) {
+    sortedSignatures.sort(compareCodeUnit);
+  }
+  sortedAlertSignaturesCache.set(alerts, { entries, sortedSignatures });
   return sortedSignatures;
 }
 
@@ -330,6 +384,7 @@ function topologySignatureLayer(input: BuildCanvasTopologyCompositionCacheKeyInp
     return {
       etag: input.topologyEtag ?? null,
       version: input.topologyVersion ?? null,
+      linkRoutes: linkRoutePresentationSignature(input.linkRoutes),
     };
   }
 
@@ -367,6 +422,7 @@ export function buildCanvasTopologyCompositionCacheKey(
     runtimeIdentity,
     runtimeVersion,
     runtimeSnapshot: input.runtimeSnapshot ?? null,
+    runtimeSnapshotAuthoritative: input.runtimeSnapshotAuthoritative,
     openDeviceMenu: input.openDeviceMenu,
     openEdgeMenu: input.openEdgeMenu,
     openSelfLinkDetails: input.openSelfLinkDetails,
@@ -384,7 +440,15 @@ function cacheKeysEqual(
     previous.openDeviceMenu !== next.openDeviceMenu ||
     previous.openEdgeMenu !== next.openEdgeMenu ||
     previous.openSelfLinkDetails !== next.openSelfLinkDetails ||
-    previous.onLinkRouteCommit !== next.onLinkRouteCommit
+    previous.onLinkRouteCommit !== next.onLinkRouteCommit ||
+    previous.runtimeSnapshotAuthoritative !== next.runtimeSnapshotAuthoritative
+  ) {
+    return false;
+  }
+
+  if (
+    previous.runtimeSnapshotAuthoritative === false &&
+    previous.runtimeSnapshot !== next.runtimeSnapshot
   ) {
     return false;
   }

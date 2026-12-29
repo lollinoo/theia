@@ -1,4 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ImportedNodePlacementRequest } from './importedNodePlacementRequest';
@@ -145,6 +146,45 @@ describe('useImportedNodePlacementRequest', () => {
     expect(onConsumed).not.toHaveBeenCalled();
 
     rerender({ activeMapId: 'map-1', renderedMapKey: 'map:map-1' });
+    await flushEffects();
+
+    expect(placeImportedNodes).toHaveBeenCalledTimes(2);
+    expect(onConsumed).toHaveBeenCalledWith(request.requestId);
+  });
+
+  it('retries a queued pending placement under React StrictMode', async () => {
+    let resolveFirstPlacement!: (value: 'pending') => void;
+    const firstPlacement = new Promise<'pending'>((resolve) => {
+      resolveFirstPlacement = resolve;
+    });
+    const placeImportedNodes = vi
+      .fn()
+      .mockReturnValueOnce(firstPlacement)
+      .mockResolvedValueOnce('applied');
+    const onConsumed = vi.fn();
+
+    const { rerender } = renderHook(
+      ({ topologyRevision }) =>
+        useImportedNodePlacementRequest({
+          request,
+          activeMapId: 'map-1',
+          renderedMapKey: 'map:map-1',
+          topologyRevision,
+          placeImportedNodes,
+          onConsumed,
+        }),
+      {
+        initialProps: { topologyRevision: 'device-a' },
+        wrapper: StrictMode,
+      },
+    );
+
+    await flushEffects();
+    rerender({ topologyRevision: 'device-a|device-b' });
+    await act(async () => {
+      resolveFirstPlacement('pending');
+      await firstPlacement;
+    });
     await flushEffects();
 
     expect(placeImportedNodes).toHaveBeenCalledTimes(2);

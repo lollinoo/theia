@@ -13,7 +13,7 @@ import {
   setCanvasRenderMetricsEnabled,
 } from './canvas/canvasInstrumentation';
 import type { DeviceNode, DeviceNodeData } from './DeviceCard';
-import DeviceCard, { getDeviceRenderSignature } from './DeviceCard';
+import DeviceCard, { getDeviceRenderSignature, virtualAreaToneStyle } from './DeviceCard';
 import { type DeviceMonitoringState, resolveDeviceMonitoringState } from './deviceVisualState';
 
 vi.mock('./NodeBorderHandles', () => ({
@@ -1121,5 +1121,138 @@ describe('DeviceCard', () => {
     );
 
     expect(onSelfLinkClick).toHaveBeenCalledWith(selfLink);
+  });
+
+  it('re-renders when hostname, poll_interval_override, operational_status, or onGhostClick changes', () => {
+    const initialProps = makeNodeProps({
+      device: mockDevice({ sys_name: '', ip: '', hostname: 'alpha-host' }),
+    });
+    const { rerender } = render(
+      <ReactFlowProvider>
+        <DeviceCard {...initialProps} />
+      </ReactFlowProvider>,
+    );
+    expect(screen.getByText('alpha-host')).toBeInTheDocument();
+
+    rerender(
+      <ReactFlowProvider>
+        <DeviceCard
+          {...makeNodeProps({
+            device: mockDevice({ sys_name: '', ip: '', hostname: 'beta-host' }),
+          })}
+        />
+      </ReactFlowProvider>,
+    );
+    expect(screen.getByText('beta-host')).toBeInTheDocument();
+
+    // Virtual monitorable polling override change (when expected_poll_interval_seconds is null).
+    rerender(
+      <ReactFlowProvider>
+        <DeviceCard
+          {...makeNodeProps({
+            device: mockDevice({
+              device_type: 'virtual',
+              ip: '10.0.0.10',
+              poll_class: 'standard',
+              poll_interval_override: 60,
+            }),
+            isVirtual: true,
+            metrics: mockMetrics({ expected_poll_interval_seconds: null }),
+          })}
+        />
+      </ReactFlowProvider>,
+    );
+    expect(screen.getByText('Polling every 1m')).toBeInTheDocument();
+
+    rerender(
+      <ReactFlowProvider>
+        <DeviceCard
+          {...makeNodeProps({
+            device: mockDevice({
+              device_type: 'virtual',
+              ip: '10.0.0.10',
+              poll_class: 'standard',
+              poll_interval_override: 120,
+            }),
+            isVirtual: true,
+            metrics: mockMetrics({ expected_poll_interval_seconds: null }),
+          })}
+        />
+      </ReactFlowProvider>,
+    );
+    expect(screen.getByText('Polling every 2m')).toBeInTheDocument();
+
+    // operational_status change on metrics must bypass memo and update visual status.
+    rerender(
+      <ReactFlowProvider>
+        <DeviceCard
+          {...makeNodeProps({
+            device: mockDevice({ status: 'up' }),
+            metrics: mockMetrics({ operational_status: 'up' }),
+          })}
+        />
+      </ReactFlowProvider>,
+    );
+    expect(screen.getByText('Up')).toBeInTheDocument();
+
+    rerender(
+      <ReactFlowProvider>
+        <DeviceCard
+          {...makeNodeProps({
+            device: mockDevice({ status: 'up' }),
+            metrics: mockMetrics({ operational_status: 'down' }),
+          })}
+        />
+      </ReactFlowProvider>,
+    );
+    expect(screen.getByText('Down')).toBeInTheDocument();
+
+    // Ghost click handler update must not remain stale across memoized rerenders.
+    const firstGhostClick = vi.fn();
+    const secondGhostClick = vi.fn();
+    rerender(
+      <ReactFlowProvider>
+        <DeviceCard
+          {...makeNodeProps({
+            kind: 'ghost-device',
+            isGhost: true,
+            device: mockDevice({ id: 'ghost-9', sys_name: 'Ghost-9' }),
+            onGhostClick: firstGhostClick,
+          })}
+        />
+      </ReactFlowProvider>,
+    );
+    rerender(
+      <ReactFlowProvider>
+        <DeviceCard
+          {...makeNodeProps({
+            kind: 'ghost-device',
+            isGhost: true,
+            device: mockDevice({ id: 'ghost-9', sys_name: 'Ghost-9' }),
+            onGhostClick: secondGhostClick,
+          })}
+        />
+      </ReactFlowProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /ghost-9/i }));
+    expect(firstGhostClick).not.toHaveBeenCalled();
+    expect(secondGhostClick).toHaveBeenCalledWith('ghost-9');
+  });
+
+  it('caches virtualAreaToneStyle per normalized hex color with bounded eviction', () => {
+    const first = virtualAreaToneStyle('#2563eb');
+    const second = virtualAreaToneStyle('  #2563EB ');
+    expect(first).toBeDefined();
+    expect(second).toBe(first);
+    expect(virtualAreaToneStyle('not-a-color')).toBeUndefined();
+
+    // Populate beyond the 128-entry cache bound without throwing or returning invalid styles.
+    for (let i = 0; i < 140; i += 1) {
+      const hex = `#${i.toString(16).padStart(6, '0')}`;
+      const style = virtualAreaToneStyle(hex);
+      expect(style?.['--theia-virtual-node-tone-dark']).toMatch(/^rgb\(/);
+      expect(style?.['--theia-virtual-node-tone-light']).toMatch(/^rgb\(/);
+    }
   });
 });

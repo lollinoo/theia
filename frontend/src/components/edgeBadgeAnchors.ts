@@ -28,15 +28,30 @@ function getMeasurementPath(): SVGPathElement | null {
     return null;
   }
 
-  if (!measurementPath) {
-    measurementPath = document.createElementNS(SVG_NS, 'path') as SVGPathElement;
+  if (measurementPath) {
+    return measurementPath;
   }
 
-  return measurementPath;
+  const candidate = document.createElementNS(SVG_NS, 'path') as SVGPathElement;
+  if (
+    typeof candidate.getTotalLength !== 'function' ||
+    typeof candidate.getPointAtLength !== 'function'
+  ) {
+    return null;
+  }
+
+  if (typeof Element !== 'undefined' && candidate instanceof Element) {
+    measurementPath = candidate;
+  }
+
+  return candidate;
 }
 
 function resolveParallelPathOffset(parallelIndex: number | undefined, laneStep: number): number {
-  const index = parallelIndex ?? 0;
+  const index =
+    typeof parallelIndex === 'number' && Number.isFinite(parallelIndex) && parallelIndex > 0
+      ? Math.trunc(parallelIndex)
+      : 0;
 
   if (index === 0) {
     return 0;
@@ -45,19 +60,6 @@ function resolveParallelPathOffset(parallelIndex: number | undefined, laneStep: 
   const sign = index % 2 === 0 ? 1 : -1;
   const magnitude = Math.ceil(index / 2) * laneStep;
   return sign * magnitude;
-}
-
-/** Measures edge path length for the UI component boundary. */
-export function measureEdgePathLength(path: string): number {
-  const pathElement = getMeasurementPath();
-
-  if (!pathElement || typeof pathElement.getTotalLength !== 'function') {
-    return 0;
-  }
-
-  pathElement.setAttribute('d', path);
-  const totalLength = pathElement.getTotalLength();
-  return Number.isFinite(totalLength) && totalLength > 0 ? totalLength : 0;
 }
 
 /** Resolves badge path lengths for the UI component boundary. */

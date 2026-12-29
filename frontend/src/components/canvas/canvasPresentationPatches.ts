@@ -3,10 +3,14 @@
  * Documents how canonical topology data is projected into the interactive view layer.
  */
 import type { AlertDTO, AlertStatus, SnapshotPayload } from '../../types/metrics';
-import { alertStatusForDevice } from '../../types/metrics';
+import { buildAlertStatusByDeviceMap } from '../../types/metrics';
 import type { DeviceNode } from '../DeviceCard';
 import type { LinkEdgeType } from '../LinkEdge';
-import { alertStatusForLink } from './edgeBuilder';
+import {
+  alertStatusForLinkIndexed,
+  buildLinkAlertsByDeviceMap,
+  type IndexedLinkAlert,
+} from './edgeBuilder';
 
 /** Describes the canvas graph item indices contract used by the topology canvas. */
 export interface CanvasGraphItemIndices {
@@ -23,9 +27,9 @@ export interface CanvasGraphItemsPatch {
 function runtimeAlertStatusForDevice(
   deviceId: string,
   snapshot: SnapshotPayload | null,
-  alerts: AlertDTO[],
+  alertStatusByDevice: ReadonlyMap<string, AlertStatus>,
 ): AlertStatus {
-  return snapshot?.devices[deviceId]?.alert_status ?? alertStatusForDevice(deviceId, alerts);
+  return snapshot?.devices[deviceId]?.alert_status ?? alertStatusByDevice.get(deviceId) ?? 'normal';
 }
 
 /** Preserves live edge selection while accepting refreshed topology and route data. */
@@ -73,13 +77,16 @@ export function patchHighlightedNode(
   deviceId: string,
   highlighted: boolean,
 ): DeviceNode[] {
-  const nodeIndex = nodeIndexById?.get(deviceId);
-  if (nodeIndex === undefined) {
-    return nodes;
+  let nodeIndex = nodeIndexById?.get(deviceId);
+  if (nodeIndex === undefined || nodes[nodeIndex]?.id !== deviceId) {
+    nodeIndex = nodes.findIndex((candidate) => candidate.id === deviceId);
+    if (nodeIndex < 0) {
+      return nodes;
+    }
   }
 
   const node = nodes[nodeIndex];
-  if (!node || node.id !== deviceId || node.data.highlighted === highlighted) {
+  if (!node || node.data.highlighted === highlighted) {
     return nodes;
   }
 
@@ -154,12 +161,12 @@ export function clearSelectedGraphItems(
 function patchAlertNodesByScan(
   nodes: DeviceNode[],
   snapshot: SnapshotPayload | null,
-  alerts: AlertDTO[],
+  alertStatusByDevice: ReadonlyMap<string, AlertStatus>,
 ): DeviceNode[] {
   let nextNodes: DeviceNode[] | null = null;
 
   nodes.forEach((node, index) => {
-    const alertStatus = runtimeAlertStatusForDevice(node.id, snapshot, alerts);
+    const alertStatus = runtimeAlertStatusForDevice(node.id, snapshot, alertStatusByDevice);
     if (node.data.runtime.alertStatus === alertStatus) {
       return;
     }
@@ -184,17 +191,21 @@ function patchAlertNodesByIndex(
   nodes: DeviceNode[],
   nodeIndexById: ReadonlyMap<string, number>,
   snapshot: SnapshotPayload | null,
-  alerts: AlertDTO[],
+  alertStatusByDevice: ReadonlyMap<string, AlertStatus>,
 ): DeviceNode[] {
+  if (nodeIndexById.size !== nodes.length) {
+    return patchAlertNodesByScan(nodes, snapshot, alertStatusByDevice);
+  }
+
   let nextNodes: DeviceNode[] | null = null;
 
   for (const [deviceId, nodeIndex] of nodeIndexById) {
     const node = nodes[nodeIndex];
     if (!node || node.id !== deviceId) {
-      continue;
+      return patchAlertNodesByScan(nodes, snapshot, alertStatusByDevice);
     }
 
-    const alertStatus = runtimeAlertStatusForDevice(deviceId, snapshot, alerts);
+    const alertStatus = runtimeAlertStatusForDevice(deviceId, snapshot, alertStatusByDevice);
     if (node.data.runtime.alertStatus === alertStatus) {
       continue;
     }
@@ -215,27 +226,77 @@ function patchAlertNodesByIndex(
   return nextNodes ?? nodes;
 }
 
-function alertStatusForEdge(edge: LinkEdgeType, alerts: AlertDTO[]): AlertStatus | undefined {
-  return edge.data?.link ? alertStatusForLink(edge.data.link, alerts) : undefined;
+function patchSingleAlertEdge(
+  edge: LinkEdgeType,
+  snapshot: SnapshotPayload | null,
+  alertStatusByDevice: ReadonlyMap<string, AlertStatus>,
+  linkAlertsByDevice: ReadonlyMap<string, IndexedLinkAlert[]>,
+): LinkEdgeType | null {
+  if (!edge.data) {
+    return null;
+  }
+
+  const alertStatus = edge.data.link
+    ? alertStatusForLinkIndexed(edge.data.link, linkAlertsByDevice)
+    : undefined;
+  const sourceDeviceId = edge.data.link?.source_device_id ?? edge.source;
+  const targetDeviceId = edge.data.link?.target_device_id ?? edge.target;
+  const suppressSource = Boolean(edge.data.inertVirtualLink && edge.data.sourceIsVirtual);
+  const suppressTarget = Boolean(edge.data.inertVirtualLink && edge.data.targetIsVirtual);
+
+  const nextSourceAlert = suppressSource
+    ? undefined
+    : runtimeAlertStatusForDevice(sourceDeviceId, snapshot, alertStatusByDevice);
+  const nextTargetAlert = suppressTarget
+    ? undefined
+    : runtimeAlertStatusForDevice(targetDeviceId, snapshot, alertStatusByDevice);
+
+  const prevSourceAlert = edge.data.sourceDeviceAlertStatus;
+  const prevTargetAlert = edge.data.targetDeviceAlertStatus;
+  const linkAlertChanged = edge.data.alertStatus !== alertStatus;
+  const sourceAlertChanged = suppressSource
+    ? prevSourceAlert !== undefined
+    : (prevSourceAlert ?? 'normal') !== nextSourceAlert;
+  const targetAlertChanged = suppressTarget
+    ? prevTargetAlert !== undefined
+    : (prevTargetAlert ?? 'normal') !== nextTargetAlert;
+
+  if (!linkAlertChanged && !sourceAlertChanged && !targetAlertChanged) {
+    return null;
+  }
+
+  return {
+    ...edge,
+    data: {
+      ...edge.data,
+      alertStatus,
+      ...(sourceAlertChanged ? { sourceDeviceAlertStatus: nextSourceAlert } : {}),
+      ...(targetAlertChanged ? { targetDeviceAlertStatus: nextTargetAlert } : {}),
+    },
+  };
 }
 
-function patchAlertEdgesByScan(edges: LinkEdgeType[], alerts: AlertDTO[]): LinkEdgeType[] {
+function patchAlertEdgesByScan(
+  edges: LinkEdgeType[],
+  snapshot: SnapshotPayload | null,
+  alertStatusByDevice: ReadonlyMap<string, AlertStatus>,
+  linkAlertsByDevice: ReadonlyMap<string, IndexedLinkAlert[]>,
+): LinkEdgeType[] {
   let nextEdges: LinkEdgeType[] | null = null;
 
   edges.forEach((edge, index) => {
-    const alertStatus = alertStatusForEdge(edge, alerts);
-    if (!edge.data || edge.data.alertStatus === alertStatus) {
+    const patchedEdge = patchSingleAlertEdge(
+      edge,
+      snapshot,
+      alertStatusByDevice,
+      linkAlertsByDevice,
+    );
+    if (!patchedEdge) {
       return;
     }
 
     nextEdges ??= edges.slice();
-    nextEdges[index] = {
-      ...edge,
-      data: {
-        ...edge.data,
-        alertStatus,
-      },
-    };
+    nextEdges[index] = patchedEdge;
   });
 
   return nextEdges ?? edges;
@@ -244,29 +305,34 @@ function patchAlertEdgesByScan(edges: LinkEdgeType[], alerts: AlertDTO[]): LinkE
 function patchAlertEdgesByIndex(
   edges: LinkEdgeType[],
   edgeIndexById: ReadonlyMap<string, number>,
-  alerts: AlertDTO[],
+  snapshot: SnapshotPayload | null,
+  alertStatusByDevice: ReadonlyMap<string, AlertStatus>,
+  linkAlertsByDevice: ReadonlyMap<string, IndexedLinkAlert[]>,
 ): LinkEdgeType[] {
+  if (edgeIndexById.size !== edges.length) {
+    return patchAlertEdgesByScan(edges, snapshot, alertStatusByDevice, linkAlertsByDevice);
+  }
+
   let nextEdges: LinkEdgeType[] | null = null;
 
   for (const [edgeId, edgeIndex] of edgeIndexById) {
     const edge = edges[edgeIndex];
-    if (!edge || edge.id !== edgeId || !edge.data) {
-      continue;
+    if (!edge || edge.id !== edgeId) {
+      return patchAlertEdgesByScan(edges, snapshot, alertStatusByDevice, linkAlertsByDevice);
     }
 
-    const alertStatus = alertStatusForEdge(edge, alerts);
-    if (edge.data.alertStatus === alertStatus) {
+    const patchedEdge = patchSingleAlertEdge(
+      edge,
+      snapshot,
+      alertStatusByDevice,
+      linkAlertsByDevice,
+    );
+    if (!patchedEdge) {
       continue;
     }
 
     nextEdges ??= edges.slice();
-    nextEdges[edgeIndex] = {
-      ...edge,
-      data: {
-        ...edge.data,
-        alertStatus,
-      },
-    };
+    nextEdges[edgeIndex] = patchedEdge;
   }
 
   return nextEdges ?? edges;
@@ -280,12 +346,35 @@ export function patchAlertStatuses(
   snapshot: SnapshotPayload | null,
   alerts: AlertDTO[],
 ): CanvasGraphItemsPatch {
+  if (nodes.length === 0 && edges.length === 0) {
+    return { nodes, edges };
+  }
+
+  const alertStatusByDevice = buildAlertStatusByDeviceMap(alerts);
+  const nextNodes =
+    nodes.length === 0
+      ? nodes
+      : indices.nodeIndexById
+        ? patchAlertNodesByIndex(nodes, indices.nodeIndexById, snapshot, alertStatusByDevice)
+        : patchAlertNodesByScan(nodes, snapshot, alertStatusByDevice);
+
+  if (edges.length === 0) {
+    return { nodes: nextNodes, edges };
+  }
+
+  const linkAlertsByDevice = buildLinkAlertsByDeviceMap(alerts);
+  const nextEdges = indices.edgeIndexById
+    ? patchAlertEdgesByIndex(
+        edges,
+        indices.edgeIndexById,
+        snapshot,
+        alertStatusByDevice,
+        linkAlertsByDevice,
+      )
+    : patchAlertEdgesByScan(edges, snapshot, alertStatusByDevice, linkAlertsByDevice);
+
   return {
-    nodes: indices.nodeIndexById
-      ? patchAlertNodesByIndex(nodes, indices.nodeIndexById, snapshot, alerts)
-      : patchAlertNodesByScan(nodes, snapshot, alerts),
-    edges: indices.edgeIndexById
-      ? patchAlertEdgesByIndex(edges, indices.edgeIndexById, alerts)
-      : patchAlertEdgesByScan(edges, alerts),
+    nodes: nextNodes,
+    edges: nextEdges,
   };
 }

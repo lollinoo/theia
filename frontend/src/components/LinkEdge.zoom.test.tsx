@@ -14,13 +14,16 @@ vi.mock('@xyflow/react', () => ({
   ),
   EdgeLabelRenderer: ({ children }: { children: ReactNode }) => <>{children}</>,
   getBezierPath: () => ['M0 0 C0 0 10 10 10 10', 48, 24],
-  useInternalNode: () => undefined,
   useReactFlow: () => ({
     screenToFlowPosition: ({ x, y }: { x: number; y: number }) => ({ x, y }),
   }),
-  useStore: () => {
-    throw new Error('LinkEdge must not subscribe to the React Flow viewport store');
-  },
+  useStore: <T,>(selector: (state: { nodeLookup: Map<string, unknown>; transform: never }) => T) =>
+    selector({
+      nodeLookup: new Map(),
+      get transform(): never {
+        throw new Error('LinkEdge must not subscribe to the React Flow viewport store');
+      },
+    }),
 }));
 
 describe('LinkEdge zoom performance', () => {

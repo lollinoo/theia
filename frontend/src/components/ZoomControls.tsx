@@ -2,6 +2,7 @@
  * Renders zoom controls UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
+import { memo } from 'react';
 import { MaterialIcon } from './MaterialIcon';
 
 interface ZoomControlsProps {
@@ -10,10 +11,10 @@ interface ZoomControlsProps {
   onFitView: () => void;
 }
 
-export default function ZoomControls({ onZoomIn, onZoomOut, onFitView }: ZoomControlsProps) {
-  const buttonClassName =
-    'flex h-11 w-11 items-center justify-center rounded-2xl border border-transparent text-on-bg-secondary transition-[background-color,color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
+const buttonClassName =
+  'flex h-11 w-11 items-center justify-center rounded-2xl border border-transparent text-on-bg-secondary transition-[background-color,color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
 
+function ZoomControlsInner({ onZoomIn, onZoomOut, onFitView }: ZoomControlsProps) {
   return (
     <div className="pointer-events-none absolute left-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-20 sm:bottom-4">
       <div className="topology-glass topology-floating-shadow pointer-events-auto flex flex-col gap-1 rounded-[20px] p-1.5 transition-colors duration-200">
@@ -48,3 +49,7 @@ export default function ZoomControls({ onZoomIn, onZoomOut, onFitView }: ZoomCon
     </div>
   );
 }
+
+const ZoomControls = memo(ZoomControlsInner);
+
+export default ZoomControls;

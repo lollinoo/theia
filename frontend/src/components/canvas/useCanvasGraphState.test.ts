@@ -209,4 +209,25 @@ describe('useCanvasGraphState', () => {
     expect(result.current.edgeIndexByIdRef.current).not.toBe(previousEdgeIndex);
     expect(result.current.edgeIndexByIdRef.current).toEqual(new Map([['edge-b', 0]]));
   });
+
+  it('preserves edgeIndexByIdRef identity when edge IDs and order are unchanged', () => {
+    const { result } = renderHook(() => useCanvasGraphState());
+
+    act(() => {
+      result.current.setEdges([
+        edge('edge-a', 'node-a', 'node-b'),
+        edge('edge-b', 'node-b', 'node-a'),
+      ]);
+    });
+
+    const initialEdgeIndex = result.current.edgeIndexByIdRef.current;
+
+    act(() => {
+      result.current.setEdges((current) =>
+        current.map((item) => ({ ...item, selected: item.id === 'edge-a' })),
+      );
+    });
+
+    expect(result.current.edgeIndexByIdRef.current).toBe(initialEdgeIndex);
+  });
 });
