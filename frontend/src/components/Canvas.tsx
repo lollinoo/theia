@@ -106,6 +106,23 @@ const ShortcutHelp = lazy(() =>
   })),
 );
 
+const CanvasDiagnosticsPanel = lazy(() =>
+  import('./canvas/CanvasDiagnosticsPanel').then((module) => ({
+    default: module.CanvasDiagnosticsPanel,
+  })),
+);
+const DeviceImportTopologyOverlay = lazy(() =>
+  import('./canvas/DeviceImportTopologyOverlay').then((module) => ({
+    default: module.DeviceImportTopologyOverlay,
+  })),
+);
+const SearchOverlay = lazy(() => import('./SearchOverlay'));
+const ShortcutHelp = lazy(() =>
+  import('./ShortcutHelp').then((module) => ({
+    default: module.ShortcutHelp,
+  })),
+);
+
 const nodeTypes = { device: DeviceCard };
 const edgeTypes = { link: LinkEdge };
 const emptyAlerts: AlertDTO[] = [];
