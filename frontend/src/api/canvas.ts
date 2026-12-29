@@ -56,15 +56,99 @@ interface CachedCanvasBootstrap {
   timerId: ReturnType<typeof setTimeout>;
 }
 
-const canvasBootstrapRequests = new Map<
-  CanvasBootstrapCacheKey,
-  Promise<{ topology: CanvasTopologyResponse }>
->();
+interface InFlightCanvasBootstrap {
+  promise: Promise<{ topology: CanvasTopologyResponse }>;
+  controller: AbortController | null;
+  subscribers: number;
+  settled: boolean;
+  abortScheduled: boolean;
+  abortReason: unknown;
+}
+
+const canvasBootstrapRequests = new Map<CanvasBootstrapCacheKey, InFlightCanvasBootstrap>();
 const recentCanvasBootstraps = new Map<CanvasBootstrapCacheKey, CachedCanvasBootstrap>();
 const keyInvalidationVersions = new Map<CanvasBootstrapCacheKey, number>();
 let nextInvalidationSeq = 0;
 let globalInvalidationVersion = 0;
 let inFlightBootstrapCount = 0;
+
+function createBootstrapAbortError(signal: AbortSignal): unknown {
+  return signal.reason !== undefined
+    ? signal.reason
+    : new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function subscribeToInFlightBootstrap(
+  cacheKey: CanvasBootstrapCacheKey,
+  entry: InFlightCanvasBootstrap,
+  signal?: AbortSignal,
+): Promise<{ topology: CanvasTopologyResponse }> {
+  entry.subscribers += 1;
+  entry.abortReason = undefined;
+
+  if (!signal) {
+    return entry.promise;
+  }
+
+  return new Promise<{ topology: CanvasTopologyResponse }>((resolve, reject) => {
+    let active = true;
+
+    const cleanup = () => {
+      if (!active) {
+        return;
+      }
+      active = false;
+      signal.removeEventListener('abort', handleAbort);
+    };
+
+    const handleAbort = () => {
+      if (!active) {
+        return;
+      }
+      cleanup();
+      entry.subscribers = Math.max(0, entry.subscribers - 1);
+      const abortReason = createBootstrapAbortError(signal);
+      if (entry.controller !== null && entry.subscribers === 0 && !entry.settled) {
+        entry.abortReason = abortReason;
+        if (!entry.abortScheduled) {
+          entry.abortScheduled = true;
+          // Defer aborting the shared fetch by one microtask so synchronous
+          // unmount/remount cycles (e.g. React StrictMode) can re-attach to the
+          // single in-flight HTTP request without issuing a duplicate GET.
+          queueMicrotask(() => {
+            entry.abortScheduled = false;
+            if (entry.subscribers === 0 && !entry.settled) {
+              if (canvasBootstrapRequests.get(cacheKey) === entry) {
+                canvasBootstrapRequests.delete(cacheKey);
+              }
+              entry.controller?.abort(entry.abortReason);
+            }
+          });
+        }
+      }
+      reject(abortReason);
+    };
+
+    signal.addEventListener('abort', handleAbort, { once: true });
+
+    entry.promise.then(
+      (result) => {
+        if (!active) {
+          return;
+        }
+        cleanup();
+        resolve(result);
+      },
+      (error) => {
+        if (!active) {
+          return;
+        }
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
 
 /** Optional controls for canvas topology bootstrap requests. */
 export type FetchCanvasBootstrapOptions = {
@@ -173,9 +257,7 @@ function fetchCanvasBootstrapWithCache(
   pruneExpiredCanvasBootstraps();
 
   if (options.signal?.aborted) {
-    return Promise.reject(
-      options.signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'),
-    );
+    return Promise.reject(createBootstrapAbortError(options.signal));
   }
 
   const recentBootstrap = recentCanvasBootstraps.get(cacheKey);
@@ -183,10 +265,10 @@ function fetchCanvasBootstrapWithCache(
     return Promise.resolve(recentBootstrap.value);
   }
 
-  if (options.force !== true && !options.signal) {
-    const pendingRequest = canvasBootstrapRequests.get(cacheKey);
-    if (pendingRequest) {
-      return pendingRequest;
+  if (options.force !== true) {
+    const pendingEntry = canvasBootstrapRequests.get(cacheKey);
+    if (pendingEntry && !pendingEntry.controller?.signal.aborted) {
+      return subscribeToInFlightBootstrap(cacheKey, pendingEntry, options.signal);
     }
   }
 
@@ -201,7 +283,10 @@ function fetchCanvasBootstrapWithCache(
 
   const requestSeq = nextInvalidationSeq;
   inFlightBootstrapCount += 1;
-  const request = fetchCanvasBootstrapUncached(path, options.signal)
+  const controller = options.signal ? new AbortController() : null;
+  let entry!: InFlightCanvasBootstrap;
+
+  const request = fetchCanvasBootstrapUncached(path, controller?.signal)
     .then((result) => {
       const latestInvalidation = Math.max(
         globalInvalidationVersion,
@@ -213,19 +298,30 @@ function fetchCanvasBootstrapWithCache(
       return result;
     })
     .finally(() => {
+      entry.settled = true;
       inFlightBootstrapCount = Math.max(0, inFlightBootstrapCount - 1);
       if (inFlightBootstrapCount === 0) {
         keyInvalidationVersions.clear();
       }
-      if (canvasBootstrapRequests.get(cacheKey) === request) {
+      if (canvasBootstrapRequests.get(cacheKey) === entry) {
         canvasBootstrapRequests.delete(cacheKey);
       }
     });
 
-  if (!options.signal) {
-    canvasBootstrapRequests.set(cacheKey, request);
-  }
-  return request;
+  // Prevent unhandled rejection warnings when all signal-bound subscribers
+  // abort before the shared underlying fetch settles.
+  request.catch(() => undefined);
+  entry = {
+    promise: request,
+    controller,
+    subscribers: 0,
+    settled: false,
+    abortScheduled: false,
+    abortReason: undefined,
+  };
+  canvasBootstrapRequests.set(cacheKey, entry);
+
+  return subscribeToInFlightBootstrap(cacheKey, entry, options.signal);
 }
 
 function throwCanvasTopologyError(path: string, response: Response, payload: unknown): never {

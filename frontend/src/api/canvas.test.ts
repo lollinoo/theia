@@ -455,23 +455,144 @@ describe('canvas API client', () => {
     await expect(fetchCanvasTopology()).rejects.toBeInstanceOf(ServerError);
   });
 
-  it('forwards AbortSignal on bootstrap and topology fetches', async () => {
-    const controller = new AbortController();
-    const fetchMock = vi.fn().mockResolvedValue(mockResponse(sampleTopologyPayload()));
+  it('forwards AbortSignal on bootstrap and topology fetches and aborts unsubscribed bootstrap', async () => {
+    let capturedBootstrapSignal: AbortSignal | undefined;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce((_url: string, init?: RequestInit) => {
+        capturedBootstrapSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              reject(new DOMException('The operation was aborted.', 'AbortError'));
+            },
+            { once: true },
+          );
+        });
+      })
+      .mockResolvedValueOnce(mockResponse(sampleTopologyPayload()));
     vi.stubGlobal('fetch', fetchMock);
 
-    await fetchCanvasBootstrap({ signal: controller.signal });
-    await fetchCanvasTopology('"etag-1"', controller.signal);
+    const bootstrapController = new AbortController();
+    const bootstrapPromise = fetchCanvasBootstrap({ signal: bootstrapController.signal });
+    bootstrapController.abort();
 
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      '/api/v1/canvas',
-      expect.objectContaining({ signal: controller.signal }),
-    );
+    await expect(bootstrapPromise).rejects.toThrow(/aborted/i);
+    await Promise.resolve();
+    expect(capturedBootstrapSignal).toBeInstanceOf(AbortSignal);
+    expect(capturedBootstrapSignal?.aborted).toBe(true);
+
+    const topologyController = new AbortController();
+    await fetchCanvasTopology('"etag-1"', topologyController.signal);
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
       '/api/v1/topology/canvas',
-      expect.objectContaining({ signal: controller.signal }),
+      expect.objectContaining({ signal: topologyController.signal }),
     );
+  });
+
+  it('deduplicates signal-bound bootstrap requests across synchronous StrictMode abort/remount and shared subscribers', async () => {
+    let resolveFetch!: (res: Response) => void;
+    let capturedSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const firstController = new AbortController();
+    const secondController = new AbortController();
+    const thirdController = new AbortController();
+
+    const firstRequest = fetchCanvasMapBootstrap('map-1', { signal: firstController.signal });
+    // Simulate synchronous StrictMode unmount abort followed immediately by remount subscribe.
+    firstController.abort();
+    const secondRequest = fetchCanvasMapBootstrap('map-1', { signal: secondController.signal });
+    const thirdRequest = fetchCanvasMapBootstrap('map-1', { signal: thirdController.signal });
+
+    // Even if one of the remaining concurrent callers aborts, the shared request stays alive.
+    thirdController.abort();
+
+    await expect(firstRequest).rejects.toThrow(/aborted/i);
+    await expect(thirdRequest).rejects.toThrow(/aborted/i);
+    await Promise.resolve();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    resolveFetch(
+      mockResponse({
+        ...sampleTopologyPayload(),
+        topology_version: 'v-shared',
+      }),
+    );
+
+    const secondResult = await secondRequest;
+    expect(secondResult.topology.topology_version).toBe('v-shared');
+  });
+
+  it('keeps shared bootstrap alive when a no-signal subscriber remains and starts a fresh request after full abort', async () => {
+    let resolveFirst!: (res: Response) => void;
+    let firstSignal: AbortSignal | undefined;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce((_url: string, init?: RequestInit) => {
+        firstSignal = init?.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          resolveFirst = resolve;
+        });
+      })
+      .mockImplementationOnce((_url: string, init?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+            { once: true },
+          );
+        });
+      })
+      .mockResolvedValueOnce(
+        mockResponse({
+          ...sampleTopologyPayload(),
+          topology_version: 'v-retry',
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const signalController = new AbortController();
+    const signalRequest = fetchCanvasMapBootstrap('map-mixed', {
+      signal: signalController.signal,
+    });
+    const noSignalRequest = fetchCanvasMapBootstrap('map-mixed');
+    signalController.abort('caller-cancelled');
+
+    await expect(signalRequest).rejects.toBe('caller-cancelled');
+    await Promise.resolve();
+    expect(firstSignal?.aborted).toBe(false);
+
+    resolveFirst(
+      mockResponse({
+        ...sampleTopologyPayload(),
+        topology_version: 'v-mixed',
+      }),
+    );
+    await expect(noSignalRequest).resolves.toMatchObject({
+      topology: { topology_version: 'v-mixed' },
+    });
+
+    const soloController = new AbortController();
+    const abortedRequest = fetchCanvasMapBootstrap('map-retry', {
+      signal: soloController.signal,
+    });
+    soloController.abort();
+    await expect(abortedRequest).rejects.toThrow(/aborted/i);
+    await Promise.resolve();
+
+    const retryResult = await fetchCanvasMapBootstrap('map-retry');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(retryResult.topology.topology_version).toBe('v-retry');
   });
 });
