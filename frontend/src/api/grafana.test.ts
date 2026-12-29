@@ -89,20 +89,35 @@ describe('grafana client', () => {
     });
   });
 
-  it('normalizes Prometheus health failures to unavailable results', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
-          mockResponse({ error: 'offline' }, { ok: false, status: 503, statusText: 'Unavailable' }),
-        ),
-    );
+  it('normalizes Prometheus health failures to unavailable results and masks 5xx details', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        mockResponse({ error: 'offline' }, { ok: false, status: 503, statusText: 'Unavailable' }),
+      )
+      .mockResolvedValueOnce(
+        mockResponse({ error: 'forbidden' }, { ok: false, status: 403, statusText: 'Forbidden' }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
 
     await expect(checkPrometheusHealth()).resolves.toEqual({
       available: false,
       url: '',
-      error: '/api/v1/prometheus/health failed: 503 offline',
+      error: 'Something went wrong',
     });
+    await expect(checkPrometheusHealth()).resolves.toEqual({
+      available: false,
+      url: '',
+      error: '/api/v1/prometheus/health failed: 403 forbidden',
+    });
+  });
+
+  it('rethrows abort errors from checkPrometheusHealth when caller signal is aborted', async () => {
+    const controller = new AbortController();
+    const abortError = new DOMException('Aborted', 'AbortError');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abortError));
+    controller.abort(abortError);
+
+    await expect(checkPrometheusHealth(controller.signal)).rejects.toBe(abortError);
   });
 });

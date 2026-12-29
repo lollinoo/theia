@@ -3,11 +3,12 @@
  * Keeps API boundary validation close to the transport helpers that consume it.
  */
 import type { PrometheusHealthResult } from './grafana';
+import { recordField } from './parsers';
 
 // parsePrometheusHealthPayload normalizes health payloads and preserves invalid-response fallback behavior.
 export function parsePrometheusHealthPayload(payload: unknown): PrometheusHealthResult {
-  if (typeof payload === 'object' && payload !== null) {
-    const record = payload as Record<string, unknown>;
+  const record = recordField(payload);
+  if (record) {
     return {
       enabled: typeof record.enabled === 'boolean' ? record.enabled : undefined,
       available: record.available === true,

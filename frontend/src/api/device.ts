@@ -14,6 +14,8 @@ import {
   parseLinksResponse,
   type TopologyDiscoveryMode,
 } from '../types/api';
+import { invalidateCanvasBootstrapCache } from './canvas';
+import { finiteNumberField, recordField } from './parsers';
 import { requestJSON, requestJSONWithBody } from './transport';
 
 /** Describes the bridge launch request response contract used by the frontend API boundary. */
@@ -83,10 +85,6 @@ export interface CreateDevicePayload {
   skip_primary_map_membership?: boolean;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
 function isDeviceAddressRole(value: unknown): value is DeviceAddressRole {
   return (
     value === 'primary' ||
@@ -102,12 +100,13 @@ function isIntegerArray(value: unknown): value is number[] {
 }
 
 function isAddressProbePortResult(value: unknown): value is DeviceAddressProbePortResult {
+  const record = recordField(value);
   return (
-    isRecord(value) &&
-    typeof value.port === 'number' &&
-    Number.isInteger(value.port) &&
-    typeof value.reachable === 'boolean' &&
-    typeof value.error === 'string'
+    record !== undefined &&
+    typeof record.port === 'number' &&
+    Number.isInteger(record.port) &&
+    typeof record.reachable === 'boolean' &&
+    typeof record.error === 'string'
   );
 }
 
@@ -118,48 +117,34 @@ function isAddressProbePortResults(value: unknown): value is DeviceAddressProbeP
 function isDeviceAddressReachabilityResult(
   value: unknown,
 ): value is DeviceAddressReachabilityResult {
+  const record = recordField(value);
   return (
-    isRecord(value) &&
-    typeof value.address_id === 'string' &&
-    typeof value.address === 'string' &&
-    isDeviceAddressRole(value.role) &&
-    typeof value.label === 'string' &&
-    typeof value.is_primary === 'boolean' &&
-    isIntegerArray(value.probe_ports) &&
-    isAddressProbePortResults(value.reachable_ports) &&
-    typeof value.reachable === 'boolean' &&
-    typeof value.error === 'string'
+    record !== undefined &&
+    typeof record.address_id === 'string' &&
+    typeof record.address === 'string' &&
+    isDeviceAddressRole(record.role) &&
+    typeof record.label === 'string' &&
+    typeof record.is_primary === 'boolean' &&
+    isIntegerArray(record.probe_ports) &&
+    isAddressProbePortResults(record.reachable_ports) &&
+    typeof record.reachable === 'boolean' &&
+    typeof record.error === 'string'
   );
 }
 
-// fetchDevices loads all devices and keeps legacy error text used by callers.
-export async function fetchDevices(): Promise<Device[]> {
-  try {
-    return parseDevicesResponse(await requestJSON('/api/v1/devices'));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'unknown error';
-    throw new Error(`Failed to fetch devices: ${message}`);
-  }
+// fetchDevices loads all devices while preserving typed transport errors.
+export async function fetchDevices(signal?: AbortSignal): Promise<Device[]> {
+  return parseDevicesResponse(await requestJSON('/api/v1/devices', { signal }));
 }
 
 // fetchOrphanDevices loads devices that are not assigned to a canvas area.
-export async function fetchOrphanDevices(): Promise<Device[]> {
-  try {
-    return parseDevicesResponse(await requestJSON('/api/v1/devices/orphans'));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'unknown error';
-    throw new Error(`Failed to fetch orphan devices: ${message}`);
-  }
+export async function fetchOrphanDevices(signal?: AbortSignal): Promise<Device[]> {
+  return parseDevicesResponse(await requestJSON('/api/v1/devices/orphans', { signal }));
 }
 
-// fetchLinks loads topology links and preserves the caller-facing failure message.
-export async function fetchLinks(): Promise<Link[]> {
-  try {
-    return parseLinksResponse(await requestJSON('/api/v1/links'));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'unknown error';
-    throw new Error(`Failed to fetch links: ${message}`);
-  }
+// fetchLinks loads topology links while preserving typed transport errors.
+export async function fetchLinks(signal?: AbortSignal): Promise<Link[]> {
+  return parseLinksResponse(await requestJSON('/api/v1/links', { signal }));
 }
 
 function parseSingleDeviceEnvelope(
@@ -167,7 +152,7 @@ function parseSingleDeviceEnvelope(
   invalidMessage: string,
   emptyMessage: string,
 ): Device {
-  const data = (response as Record<string, unknown>)?.data;
+  const data = recordField(response)?.data;
   if (!data) {
     throw new Error(invalidMessage);
   }
@@ -179,8 +164,12 @@ function parseSingleDeviceEnvelope(
 }
 
 // createDevice creates a device and unwraps the single returned resource from the API envelope.
-export async function createDevice(payload: CreateDevicePayload): Promise<Device> {
-  const response = await requestJSONWithBody('/api/v1/devices', 'POST', payload);
+export async function createDevice(
+  payload: CreateDevicePayload,
+  signal?: AbortSignal,
+): Promise<Device> {
+  const response = await requestJSONWithBody('/api/v1/devices', 'POST', payload, { signal });
+  invalidateCanvasBootstrapCache();
   return parseSingleDeviceEnvelope(
     response,
     'Invalid create device response',
@@ -208,12 +197,15 @@ export async function updateDevice(
     polling_enabled: boolean;
     area_ids: string[];
   }>,
+  signal?: AbortSignal,
 ): Promise<Device> {
   const response = await requestJSONWithBody(
     `/api/v1/devices/${encodeURIComponent(id)}`,
     'PUT',
     payload,
+    { signal },
   );
+  invalidateCanvasBootstrapCache();
   return parseSingleDeviceEnvelope(
     response,
     'Invalid update device response',
@@ -222,45 +214,54 @@ export async function updateDevice(
 }
 
 // deleteDevice removes one device by ID.
-export async function deleteDevice(id: string): Promise<void> {
-  await requestJSONWithBody(`/api/v1/devices/${encodeURIComponent(id)}`, 'DELETE');
+export async function deleteDevice(id: string, signal?: AbortSignal): Promise<void> {
+  await requestJSONWithBody(`/api/v1/devices/${encodeURIComponent(id)}`, 'DELETE', undefined, {
+    signal,
+  });
+  invalidateCanvasBootstrapCache();
 }
 
 // runTopologyDiscovery triggers backend topology discovery for one device.
-export async function runTopologyDiscovery(id: string): Promise<void> {
-  await requestJSONWithBody(`/api/v1/devices/${encodeURIComponent(id)}/topology-discovery`, 'POST');
+export async function runTopologyDiscovery(id: string, signal?: AbortSignal): Promise<void> {
+  await requestJSONWithBody(
+    `/api/v1/devices/${encodeURIComponent(id)}/topology-discovery`,
+    'POST',
+    undefined,
+    { signal },
+  );
+  invalidateCanvasBootstrapCache();
 }
 
 // checkDeviceAddressReachability asks the backend to probe all saved addresses for one device.
 export async function checkDeviceAddressReachability(
   id: string,
+  signal?: AbortSignal,
 ): Promise<DeviceAddressReachabilityResult[]> {
   const response = await requestJSONWithBody(
     `/api/v1/devices/${encodeURIComponent(id)}/addresses/reachability`,
     'POST',
+    undefined,
+    { signal },
   );
-  const data = (response as { data?: unknown }).data;
+  const data = recordField(response)?.data;
   return Array.isArray(data) ? data.filter(isDeviceAddressReachabilityResult) : [];
 }
 
 // fetchDeviceInterfaces loads interface telemetry metadata for one device.
-export async function fetchDeviceInterfaces(deviceId: string): Promise<InterfaceInfo[]> {
-  try {
-    return parseInterfacesResponse(
-      await requestJSON(`/api/v1/devices/${encodeURIComponent(deviceId)}/interfaces`),
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'unknown error';
-    throw new Error(`Failed to fetch interfaces: ${message}`);
-  }
+export async function fetchDeviceInterfaces(
+  deviceId: string,
+  signal?: AbortSignal,
+): Promise<InterfaceInfo[]> {
+  return parseInterfacesResponse(
+    await requestJSON(`/api/v1/devices/${encodeURIComponent(deviceId)}/interfaces`, { signal }),
+  );
 }
 
 function parseSingleLinkEnvelope(response: unknown, invalidMessage: string): Link {
-  const data = (response as Record<string, unknown>)?.data;
-  if (!data || typeof data !== 'object') {
+  const record = recordField(recordField(response)?.data);
+  if (!record) {
     throw new Error(invalidMessage);
   }
-  const record = data as Record<string, unknown>;
   return {
     id: typeof record.id === 'string' ? record.id : '',
     source_device_id: typeof record.source_device_id === 'string' ? record.source_device_id : '',
@@ -269,24 +270,28 @@ function parseSingleLinkEnvelope(response: unknown, invalidMessage: string): Lin
     target_if_name: typeof record.target_if_name === 'string' ? record.target_if_name : '',
     discovery_protocol:
       typeof record.discovery_protocol === 'string' ? record.discovery_protocol : 'manual',
-    source_if_speed: typeof record.source_if_speed === 'number' ? record.source_if_speed : 0,
+    source_if_speed: finiteNumberField(record, 'source_if_speed'),
     source_if_oper_status:
       typeof record.source_if_oper_status === 'string' ? record.source_if_oper_status : '',
-    target_if_speed: typeof record.target_if_speed === 'number' ? record.target_if_speed : 0,
+    target_if_speed: finiteNumberField(record, 'target_if_speed'),
     target_if_oper_status:
       typeof record.target_if_oper_status === 'string' ? record.target_if_oper_status : '',
   };
 }
 
 // createLink creates a manual topology link and preserves legacy field defaults.
-export async function createLink(payload: {
-  source_device_id: string;
-  source_if_name: string;
-  target_device_id: string;
-  target_if_name: string;
-  migration_source?: 'browser_localstorage';
-}): Promise<Link> {
-  const response = await requestJSONWithBody('/api/v1/links', 'POST', payload);
+export async function createLink(
+  payload: {
+    source_device_id: string;
+    source_if_name: string;
+    target_device_id: string;
+    target_if_name: string;
+    migration_source?: 'browser_localstorage';
+  },
+  signal?: AbortSignal,
+): Promise<Link> {
+  const response = await requestJSONWithBody('/api/v1/links', 'POST', payload, { signal });
+  invalidateCanvasBootstrapCache();
   return parseSingleLinkEnvelope(response, 'Invalid create link response');
 }
 
@@ -294,22 +299,31 @@ export async function createLink(payload: {
 export async function updateLink(
   id: string,
   payload: { source_if_name: string; target_if_name: string },
+  signal?: AbortSignal,
 ): Promise<Link> {
   const response = await requestJSONWithBody(
     `/api/v1/links/${encodeURIComponent(id)}`,
     'PUT',
     payload,
+    { signal },
   );
+  invalidateCanvasBootstrapCache();
   return parseSingleLinkEnvelope(response, 'Invalid update link response');
 }
 
 // deleteLink removes one topology link by ID.
-export async function deleteLink(id: string): Promise<void> {
-  await requestJSONWithBody(`/api/v1/links/${encodeURIComponent(id)}`, 'DELETE');
+export async function deleteLink(id: string, signal?: AbortSignal): Promise<void> {
+  await requestJSONWithBody(`/api/v1/links/${encodeURIComponent(id)}`, 'DELETE', undefined, {
+    signal,
+  });
+  invalidateCanvasBootstrapCache();
 }
 
 // testSNMPConnection runs the backend SNMP connectivity probe for one device.
-export async function testSNMPConnection(deviceId: string): Promise<{
+export async function testSNMPConnection(
+  deviceId: string,
+  signal?: AbortSignal,
+): Promise<{
   success: boolean;
   sys_name?: string;
   sys_descr?: string;
@@ -320,8 +334,10 @@ export async function testSNMPConnection(deviceId: string): Promise<{
   const response = await requestJSONWithBody(
     `/api/v1/devices/${encodeURIComponent(deviceId)}/snmp-test`,
     'POST',
+    undefined,
+    { signal },
   );
-  const data = response as Record<string, unknown>;
+  const data = recordField(response) ?? {};
   return {
     success: data.success === true,
     sys_name: typeof data.sys_name === 'string' ? data.sys_name : undefined,
@@ -335,19 +351,26 @@ export async function testSNMPConnection(deviceId: string): Promise<{
 // fetchDeviceCredentialProfiles loads credential assignments for one device.
 export async function fetchDeviceCredentialProfiles(
   deviceId: string,
+  signal?: AbortSignal,
 ): Promise<DeviceCredentialProfile[]> {
   const payload = await requestJSON(
     `/api/v1/devices/${encodeURIComponent(deviceId)}/credential-profiles`,
+    { signal },
   );
   return parseDeviceCredentialProfilesResponse(payload);
 }
 
 // assignCredentialProfile assigns an existing credential profile to one device.
-export async function assignCredentialProfile(deviceId: string, profileId: string): Promise<void> {
+export async function assignCredentialProfile(
+  deviceId: string,
+  profileId: string,
+  signal?: AbortSignal,
+): Promise<void> {
   await requestJSONWithBody(
     `/api/v1/devices/${encodeURIComponent(deviceId)}/credential-profiles`,
     'POST',
     { profile_id: profileId },
+    { signal },
   );
 }
 
@@ -355,39 +378,52 @@ export async function assignCredentialProfile(deviceId: string, profileId: strin
 export async function unassignCredentialProfile(
   deviceId: string,
   profileId: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   await requestJSONWithBody(
     `/api/v1/devices/${encodeURIComponent(deviceId)}/credential-profiles/${encodeURIComponent(profileId)}`,
     'DELETE',
+    undefined,
+    { signal },
   );
 }
 
 // setWinBoxProfile assigns the WinBox credential profile for one device.
-export async function setWinBoxProfile(deviceId: string, profileId: string): Promise<void> {
+export async function setWinBoxProfile(
+  deviceId: string,
+  profileId: string,
+  signal?: AbortSignal,
+): Promise<void> {
   await requestJSONWithBody(
     `/api/v1/devices/${encodeURIComponent(deviceId)}/winbox-profile`,
     'PUT',
     { profile_id: profileId },
+    { signal },
   );
 }
 
 // clearWinBoxProfile removes the WinBox credential profile for one device.
-export async function clearWinBoxProfile(deviceId: string): Promise<void> {
+export async function clearWinBoxProfile(deviceId: string, signal?: AbortSignal): Promise<void> {
   await requestJSONWithBody(
     `/api/v1/devices/${encodeURIComponent(deviceId)}/winbox-profile`,
     'DELETE',
+    undefined,
+    { signal },
   );
 }
 
 // createBridgeLaunchRequest creates a short-lived bridge launch token for one device.
 export async function createBridgeLaunchRequest(
   deviceId: string,
+  signal?: AbortSignal,
 ): Promise<BridgeLaunchRequestResponse> {
   const payload = await requestJSONWithBody(
     `/api/v1/bridge/launch-requests/${encodeURIComponent(deviceId)}`,
     'POST',
+    undefined,
+    { signal },
   );
-  const p = payload as Record<string, unknown>;
+  const p = recordField(payload);
   if (typeof p?.launch_token !== 'string' || p.launch_token === '') {
     throw new Error('invalid bridge launch response');
   }
@@ -405,12 +441,17 @@ export type SSHConnectionTestResult = {
 };
 
 // testSSHConnection runs the backend SSH credential probe for one device.
-export async function testSSHConnection(deviceId: string): Promise<SSHConnectionTestResult> {
+export async function testSSHConnection(
+  deviceId: string,
+  signal?: AbortSignal,
+): Promise<SSHConnectionTestResult> {
   const response = await requestJSONWithBody(
     `/api/v1/devices/${encodeURIComponent(deviceId)}/ssh-credentials/test`,
     'POST',
+    undefined,
+    { signal },
   );
-  const data = response as Record<string, unknown>;
+  const data = recordField(response) ?? {};
   return {
     success: data.success === true,
     error: typeof data.error === 'string' ? data.error : undefined,

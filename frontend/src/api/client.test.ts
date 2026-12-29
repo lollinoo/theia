@@ -71,7 +71,7 @@ import {
   updateDevice,
   ValidationError,
 } from './client';
-import { ServerError } from './errors';
+import { ApiHttpError, ServerError } from './errors';
 
 function emptyTopologyPayload() {
   return {
@@ -504,7 +504,7 @@ describe('fetchDevices', () => {
     expect(result[0].status).toBe('up');
   });
 
-  it('throws on HTTP error', async () => {
+  it('preserves typed ServerError on HTTP 500 error', async () => {
     vi.stubGlobal(
       'fetch',
       vi
@@ -517,7 +517,7 @@ describe('fetchDevices', () => {
         ),
     );
 
-    await expect(fetchDevices()).rejects.toThrow('Failed to fetch devices');
+    await expect(fetchDevices()).rejects.toBeInstanceOf(ServerError);
   });
 
   it('constructs correct URL', async () => {
@@ -595,7 +595,7 @@ describe('fetchOrphanDevices', () => {
     expect(result[0].hostname).toBe('orphan-01');
   });
 
-  it('wraps HTTP errors with orphan device context', async () => {
+  it('preserves typed ServerError on orphan device HTTP 500 error', async () => {
     vi.stubGlobal(
       'fetch',
       vi
@@ -608,7 +608,7 @@ describe('fetchOrphanDevices', () => {
         ),
     );
 
-    await expect(fetchOrphanDevices()).rejects.toThrow('Failed to fetch orphan devices');
+    await expect(fetchOrphanDevices()).rejects.toBeInstanceOf(ServerError);
   });
 });
 
@@ -726,7 +726,7 @@ describe('fetchSettings', () => {
     expect(result).toEqual({});
   });
 
-  it('throws on HTTP error', async () => {
+  it('preserves typed ApiHttpError on HTTP 401 error', async () => {
     vi.stubGlobal(
       'fetch',
       vi
@@ -739,7 +739,12 @@ describe('fetchSettings', () => {
         ),
     );
 
-    await expect(fetchSettings()).rejects.toThrow('Failed to fetch settings');
+    const request = fetchSettings();
+    await expect(request).rejects.toBeInstanceOf(ApiHttpError);
+    await expect(request).rejects.toMatchObject({
+      status: 401,
+      message: '/api/v1/settings failed: 401 Unauthorized',
+    });
   });
 });
 

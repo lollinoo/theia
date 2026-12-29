@@ -64,7 +64,24 @@ export type FieldState = 'ok' | 'missing' | 'error' | 'stale';
 /** ReachabilityEvidence preserves tri-state collector evidence instead of coercing to boolean. */
 export type ReachabilityEvidence = 'true' | 'false' | 'unknown';
 
-const runtimeReasons = [
+const wsMessageTypes: ReadonlySet<WSMessageType> = new Set<WSMessageType>([
+  'ready',
+  'snapshot',
+  'snapshot_delta',
+  'runtime_delta',
+  'runtime_replay',
+  'topology_delta',
+  'metrics',
+  'link_metrics',
+  'alert',
+  'prometheus_status',
+  'polling_health_changed',
+  'resync_required',
+  'topology_changed',
+  'device_import_topology_run_changed',
+]);
+
+const runtimeReasons: ReadonlySet<RuntimeReason> = new Set<RuntimeReason>([
   'ok',
   'awaiting_poll',
   'stale',
@@ -73,33 +90,75 @@ const runtimeReasons = [
   'no_data',
   'unmonitored',
   'unsupported',
-] as const;
+]);
 
-const operationalStatuses = ['up', 'down', 'probing', 'unknown', 'unmonitored'] as const;
-const reachabilityStatuses = ['up', 'soft_down', 'hard_down', 'unknown', 'unmonitored'] as const;
-const healthStatuses = ['healthy', 'warning', 'critical', 'unknown'] as const;
-const freshnessStatuses = ['fresh', 'stale', 'awaiting_poll', 'unmonitored'] as const;
-const metricsStatuses = ['available', 'partial', 'unavailable', 'unmonitored'] as const;
-const linkMetricsStatuses = ['available', 'partial', 'unavailable'] as const;
-const alertStatuses = ['normal', 'degraded', 'down'] as const;
-const primaryHealthStates = [
+const operationalStatuses: ReadonlySet<OperationalStatus> = new Set<OperationalStatus>([
+  'up',
+  'down',
+  'probing',
+  'unknown',
+  'unmonitored',
+]);
+const reachabilityStatuses: ReadonlySet<ReachabilityStatus> = new Set<ReachabilityStatus>([
+  'up',
+  'soft_down',
+  'hard_down',
+  'unknown',
+  'unmonitored',
+]);
+const healthStatuses: ReadonlySet<HealthStatus> = new Set<HealthStatus>([
+  'healthy',
+  'warning',
+  'critical',
+  'unknown',
+]);
+const freshnessStatuses: ReadonlySet<FreshnessStatus> = new Set<FreshnessStatus>([
+  'fresh',
+  'stale',
+  'awaiting_poll',
+  'unmonitored',
+]);
+const metricsStatuses: ReadonlySet<MetricsStatus> = new Set<MetricsStatus>([
+  'available',
+  'partial',
+  'unavailable',
+  'unmonitored',
+]);
+const linkMetricsStatuses: ReadonlySet<LinkMetricsStatus> = new Set<LinkMetricsStatus>([
+  'available',
+  'partial',
+  'unavailable',
+]);
+const alertStatuses: ReadonlySet<AlertStatus> = new Set<AlertStatus>([
+  'normal',
+  'degraded',
+  'down',
+]);
+const primaryHealthStates: ReadonlySet<PrimaryHealth> = new Set<PrimaryHealth>([
   'probing',
   'up_fresh',
   'up_stale',
   'snmp_degraded',
   'unreachable',
   'quarantined',
-] as const;
-const runtimeFlags = [
+]);
+const runtimeFlags: ReadonlySet<RuntimeFlag> = new Set<RuntimeFlag>([
   'deadline_missed',
   'overloaded',
   'background_pending',
   'partial_telemetry',
   'degraded_risk',
   'persistence_lagging',
-] as const;
-const fieldStates = ['ok', 'missing', 'error', 'stale'] as const;
-const reachabilityEvidenceStates = ['true', 'false', 'unknown'] as const;
+]);
+const fieldStates: ReadonlySet<FieldState> = new Set<FieldState>([
+  'ok',
+  'missing',
+  'error',
+  'stale',
+]);
+const reachabilityEvidenceStates: ReadonlySet<ReachabilityEvidence> = new Set<ReachabilityEvidence>(
+  ['true', 'false', 'unknown'],
+);
 
 /** DeviceRuntimeDTO is the runtime overlay for one canonical device. */
 export interface DeviceRuntimeDTO {
@@ -431,10 +490,15 @@ function readRequiredString(record: APIRecord, key: string, allowEmpty = false):
   throw new Error(`invalid required field: ${key}`);
 }
 
+/** Validates that a runtime or alert version cursor is a non-negative JavaScript safe integer. */
+export function isSafeRuntimeVersion(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 // readRequiredRuntimeVersion accepts only JavaScript integers that can represent a uint64 cursor exactly.
 function readRequiredRuntimeVersion(record: APIRecord, key: string): number {
   const value = record[key];
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+  if (isSafeRuntimeVersion(value)) {
     return value;
   }
   throw new Error(`invalid runtime replay version: ${key}`);
@@ -480,10 +544,10 @@ function readRequiredNullableNumber(record: APIRecord, key: string): number | nu
 function readRequiredEnum<T extends string>(
   record: APIRecord,
   key: string,
-  allowedValues: readonly T[],
+  allowedValues: ReadonlySet<T>,
 ): T {
   const value = record[key];
-  if (typeof value === 'string' && allowedValues.includes(value as T)) {
+  if (typeof value === 'string' && allowedValues.has(value as T)) {
     return value as T;
   }
   throw new Error(`invalid required field: ${key}`);
@@ -497,7 +561,7 @@ function readRuntimeFlags(record: APIRecord, key: string): RuntimeFlag[] {
   }
 
   return value.map((entry) => {
-    if (typeof entry === 'string' && runtimeFlags.includes(entry as RuntimeFlag)) {
+    if (typeof entry === 'string' && runtimeFlags.has(entry as RuntimeFlag)) {
       return entry as RuntimeFlag;
     }
     throw new Error(`invalid required field: ${key}`);
@@ -844,6 +908,60 @@ export function parseRuntimePatchPayload(value: unknown): RuntimePatchPayload {
   };
 }
 
+// hasOwnKeys checks whether a delta map contains any own enumerable entries.
+function hasOwnKeys(record: Record<string, unknown>): boolean {
+  return Object.keys(record).length > 0;
+}
+
+// runtimePatchValueEqual compares JSON-like runtime values without reference sensitivity.
+function runtimePatchValueEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) {
+    return true;
+  }
+  if (left === null || right === null || left === undefined || right === undefined) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    return left.every((value, index) => runtimePatchValueEqual(value, right[index]));
+  }
+  if (typeof left === 'object' && typeof right === 'object') {
+    const leftRecord = left as Record<string, unknown>;
+    const rightRecord = right as Record<string, unknown>;
+    const leftKeys = Object.keys(leftRecord);
+    const rightKeys = Object.keys(rightRecord);
+    if (leftKeys.length !== rightKeys.length) {
+      return false;
+    }
+    return leftKeys.every((key) => runtimePatchValueEqual(leftRecord[key], rightRecord[key]));
+  }
+  return false;
+}
+
+// mergeRecord preserves immutable identity fields and skips cloning when no patch field changes.
+function mergeRecord<T extends object, K extends keyof T>(
+  current: T,
+  patch: Partial<T>,
+  idKey: K,
+): T {
+  let recordChanged = false;
+  for (const key of Object.keys(patch) as Array<keyof T>) {
+    if (key === idKey) {
+      continue;
+    }
+    if (!runtimePatchValueEqual(current[key], patch[key])) {
+      recordChanged = true;
+      break;
+    }
+  }
+  if (!recordChanged) {
+    return current;
+  }
+  return { ...current, ...patch, [idKey]: current[idKey] } as T;
+}
+
 /**
  * Replaces atomic device/link records only for keys present in the delta.
  */
@@ -852,9 +970,14 @@ export function mergeSnapshotDelta(
   existing: SnapshotPayload,
   delta: SnapshotPayload,
 ): SnapshotPayload {
+  const hasDevices = hasOwnKeys(delta.devices);
+  const hasLinks = hasOwnKeys(delta.links);
+  if (!hasDevices && !hasLinks) {
+    return existing;
+  }
   return {
-    devices: { ...existing.devices, ...delta.devices },
-    links: { ...existing.links, ...delta.links },
+    devices: hasDevices ? { ...existing.devices, ...delta.devices } : existing.devices,
+    links: hasLinks ? { ...existing.links, ...delta.links } : existing.links,
   };
 }
 
@@ -867,46 +990,6 @@ export function mergeRuntimeDeltaPatch(
   let devices = existing.devices;
   let links = existing.links;
   let changed = false;
-
-  // mergeRecord preserves immutable identity fields while applying one parsed patch.
-  function mergeRecord<T extends object, K extends keyof T>(
-    current: T,
-    patch: Partial<T>,
-    idKey: K,
-  ): T {
-    const next = { ...current, ...patch, [idKey]: current[idKey] } as T;
-    const recordChanged = (Object.keys(patch) as Array<keyof T>).some(
-      (key) => !runtimePatchValueEqual(current[key], next[key]),
-    );
-    return recordChanged ? next : current;
-  }
-
-  // runtimePatchValueEqual compares JSON-like runtime values without reference sensitivity.
-  function runtimePatchValueEqual(left: unknown, right: unknown): boolean {
-    if (Object.is(left, right)) {
-      return true;
-    }
-    if (left === null || right === null || left === undefined || right === undefined) {
-      return false;
-    }
-    if (Array.isArray(left) || Array.isArray(right)) {
-      if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
-        return false;
-      }
-      return left.every((value, index) => runtimePatchValueEqual(value, right[index]));
-    }
-    if (typeof left === 'object' && typeof right === 'object') {
-      const leftRecord = left as Record<string, unknown>;
-      const rightRecord = right as Record<string, unknown>;
-      const leftKeys = Object.keys(leftRecord);
-      const rightKeys = Object.keys(rightRecord);
-      if (leftKeys.length !== rightKeys.length) {
-        return false;
-      }
-      return leftKeys.every((key) => runtimePatchValueEqual(leftRecord[key], rightRecord[key]));
-    }
-    return false;
-  }
 
   for (const [deviceId, patch] of Object.entries(delta.devices)) {
     const current = devices[deviceId];
@@ -962,44 +1045,28 @@ export function parseWSMessage(
     throw new Error('invalid websocket message');
   }
 
-  const type = readString(value, 'type');
-  if (
-    type !== 'ready' &&
-    type !== 'snapshot' &&
-    type !== 'snapshot_delta' &&
-    type !== 'runtime_delta' &&
-    type !== 'runtime_replay' &&
-    type !== 'topology_delta' &&
-    type !== 'metrics' &&
-    type !== 'link_metrics' &&
-    type !== 'alert' &&
-    type !== 'prometheus_status' &&
-    type !== 'polling_health_changed' &&
-    type !== 'resync_required' &&
-    type !== 'topology_changed' &&
-    type !== 'device_import_topology_run_changed'
-  ) {
-    throw new Error(`unsupported websocket message type: ${type}`);
+  const rawType = readString(value, 'type');
+  if (!wsMessageTypes.has(rawType as WSMessageType)) {
+    throw new Error(`unsupported websocket message type: ${rawType}`);
   }
+  const type = rawType as WSMessageType;
 
   if (type === 'ready') {
     const payload = isRecord(value.payload) ? value.payload : {};
     return {
       type,
       payload: {
-        runtime_version:
-          typeof payload.runtime_version === 'number' && Number.isFinite(payload.runtime_version)
-            ? payload.runtime_version
-            : undefined,
+        runtime_version: isSafeRuntimeVersion(payload.runtime_version)
+          ? payload.runtime_version
+          : undefined,
         ...(typeof payload.runtime_stream_id === 'string'
           ? { runtime_stream_id: payload.runtime_stream_id }
           : {}),
         runtime_identity:
           typeof payload.runtime_identity === 'string' ? payload.runtime_identity : undefined,
-        alert_version:
-          typeof payload.alert_version === 'number' && Number.isFinite(payload.alert_version)
-            ? payload.alert_version
-            : undefined,
+        alert_version: isSafeRuntimeVersion(payload.alert_version)
+          ? payload.alert_version
+          : undefined,
         ...(typeof payload.sync_mode === 'string' ? { sync_mode: payload.sync_mode } : {}),
       },
     } as ReadyWSMessage;
@@ -1008,10 +1075,7 @@ export function parseWSMessage(
   if (type === 'snapshot') {
     const payload = isRecord(value.payload) ? value.payload : {};
     if ('version' in payload || 'snapshot' in payload) {
-      const version =
-        typeof payload.version === 'number' && Number.isFinite(payload.version)
-          ? payload.version
-          : null;
+      const version = isSafeRuntimeVersion(payload.version) ? payload.version : null;
       return {
         type,
         payload: {
@@ -1037,19 +1101,17 @@ export function parseWSMessage(
   if (type === 'snapshot_delta') {
     const payload = isRecord(value.payload) ? value.payload : {};
     if ('delta' in payload || 'version' in payload || 'base_version' in payload) {
-      const baseVersion =
-        typeof payload.base_version === 'number' && Number.isFinite(payload.base_version)
-          ? payload.base_version
-          : undefined;
-      const version =
-        typeof payload.version === 'number' && Number.isFinite(payload.version)
-          ? payload.version
-          : undefined;
+      if (payload.base_version !== undefined && !isSafeRuntimeVersion(payload.base_version)) {
+        throw new Error('invalid snapshot delta base_version');
+      }
+      if (payload.version !== undefined && !isSafeRuntimeVersion(payload.version)) {
+        throw new Error('invalid snapshot delta version');
+      }
       return {
         type,
         payload: {
-          base_version: baseVersion,
-          version,
+          base_version: payload.base_version,
+          version: payload.version,
           runtime_identity:
             typeof payload.runtime_identity === 'string' ? payload.runtime_identity : undefined,
           delta: parseSnapshotPayload(payload.delta),
@@ -1067,19 +1129,17 @@ export function parseWSMessage(
   if (type === 'runtime_delta') {
     const payload = isRecord(value.payload) ? value.payload : {};
     if ('delta' in payload || 'version' in payload || 'base_version' in payload) {
-      const baseVersion =
-        typeof payload.base_version === 'number' && Number.isFinite(payload.base_version)
-          ? payload.base_version
-          : undefined;
-      const version =
-        typeof payload.version === 'number' && Number.isFinite(payload.version)
-          ? payload.version
-          : undefined;
+      if (payload.base_version !== undefined && !isSafeRuntimeVersion(payload.base_version)) {
+        throw new Error('invalid runtime delta base_version');
+      }
+      if (payload.version !== undefined && !isSafeRuntimeVersion(payload.version)) {
+        throw new Error('invalid runtime delta version');
+      }
       return {
         type,
         payload: {
-          base_version: baseVersion,
-          version,
+          base_version: payload.base_version,
+          version: payload.version,
           ...(typeof payload.runtime_stream_id === 'string'
             ? { runtime_stream_id: payload.runtime_stream_id }
             : {}),
@@ -1157,16 +1217,10 @@ export function parseWSMessage(
       alerts = payload.map(parseAlert);
     } else if (isRecord(payload) && Array.isArray(payload.alerts)) {
       alerts = payload.alerts.map(parseAlert);
-      version =
-        typeof payload.version === 'number' && Number.isFinite(payload.version)
-          ? payload.version
-          : undefined;
+      version = isSafeRuntimeVersion(payload.version) ? payload.version : undefined;
     } else if (isRecord(payload) && 'alerts' in payload && payload.alerts === null) {
       alerts = [];
-      version =
-        typeof payload.version === 'number' && Number.isFinite(payload.version)
-          ? payload.version
-          : undefined;
+      version = isSafeRuntimeVersion(payload.version) ? payload.version : undefined;
     } else if (isRecord(payload)) {
       alerts = [parseAlert(payload)];
     } else {
@@ -1205,9 +1259,7 @@ export function parseWSMessage(
         scope,
         reason,
         ...(payload.strategy === 'stream' ? { strategy: payload.strategy } : {}),
-        ...(typeof payload.target_version === 'number' &&
-        Number.isSafeInteger(payload.target_version) &&
-        payload.target_version >= 0
+        ...(isSafeRuntimeVersion(payload.target_version)
           ? { target_version: payload.target_version }
           : {}),
         ...(typeof payload.runtime_stream_id === 'string'
@@ -1306,21 +1358,39 @@ export function utilizationColor(value: number): string {
   return 'var(--color-status-up)';
 }
 
-// alertStatusForDevice derives device alert status from active firing alerts.
+// alertStatusForDevice derives device alert status from active firing alerts without intermediate arrays.
 export function alertStatusForDevice(deviceId: string, alerts: AlertDTO[]): AlertStatus {
-  const activeAlerts = alerts.filter(
-    (alert) => alert.device_id === deviceId && alert.state === 'firing',
-  );
-
-  if (activeAlerts.some((alert) => alert.severity === 'critical')) {
-    return 'down';
+  let status: AlertStatus = 'normal';
+  for (let index = 0; index < alerts.length; index += 1) {
+    const alert = alerts[index];
+    if (alert.device_id !== deviceId || alert.state !== 'firing') {
+      continue;
+    }
+    if (alert.severity === 'critical') {
+      return 'down';
+    }
+    if (alert.severity === 'warning') {
+      status = 'degraded';
+    }
   }
+  return status;
+}
 
-  if (activeAlerts.some((alert) => alert.severity === 'warning')) {
-    return 'degraded';
+/** Indexes active firing alerts into per-device visual severity in a single O(A) pass. */
+export function buildAlertStatusByDeviceMap(alerts: AlertDTO[]): Map<string, AlertStatus> {
+  const statusByDevice = new Map<string, AlertStatus>();
+  for (let index = 0; index < alerts.length; index += 1) {
+    const alert = alerts[index];
+    if (alert.state !== 'firing') {
+      continue;
+    }
+    if (alert.severity === 'critical') {
+      statusByDevice.set(alert.device_id, 'down');
+    } else if (alert.severity === 'warning' && statusByDevice.get(alert.device_id) !== 'down') {
+      statusByDevice.set(alert.device_id, 'degraded');
+    }
   }
-
-  return 'normal';
+  return statusByDevice;
 }
 
 // isPrometheusUnavailable reports unavailable Prometheus only when it is enabled.

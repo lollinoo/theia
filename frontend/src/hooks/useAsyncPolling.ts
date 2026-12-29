@@ -17,8 +17,9 @@ interface AsyncPollingControls {
 
 interface PollingState {
   active: boolean;
-  inFlightVersion: number | null;
+  inFlight: boolean;
   mounted: boolean;
+  pendingRestart: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   version: number;
 }
@@ -39,8 +40,9 @@ export function useAsyncPolling<T>({
 }: AsyncPollingOptions<T>): AsyncPollingControls {
   const stateRef = useRef<PollingState>({
     active: false,
-    inFlightVersion: null,
+    inFlight: false,
     mounted: false,
+    pendingRestart: false,
     timer: null,
     version: 0,
   });
@@ -66,7 +68,7 @@ export function useAsyncPolling<T>({
   const schedule = useCallback(
     (version: number) => {
       const state = stateRef.current;
-      if (!state.mounted || !state.active || state.version !== version) return;
+      if (!state.mounted || !state.active || state.version !== version || state.inFlight) return;
       clearTimer();
       if (isDocumentHidden()) return;
       state.timer = setTimeout(() => {
@@ -83,29 +85,35 @@ export function useAsyncPolling<T>({
       !state.mounted ||
       !state.active ||
       state.version !== version ||
-      state.inFlightVersion === version ||
+      state.inFlight ||
       isDocumentHidden()
     ) {
       return;
     }
 
-    state.inFlightVersion = version;
+    state.inFlight = true;
+    state.pendingRestart = false;
     try {
       const result = await pollRef.current();
       if (!state.mounted || !state.active || state.version !== version) return;
       if (onResultRef.current(result) === false) {
         state.active = false;
         state.version += 1;
+        state.pendingRestart = false;
       }
     } catch (error) {
       if (state.mounted && state.active && state.version === version) {
         onErrorRef.current?.(error);
       }
     } finally {
-      if (state.inFlightVersion === version) {
-        state.inFlightVersion = null;
-      }
-      if (state.mounted && state.active && state.version === version && !isDocumentHidden()) {
+      state.inFlight = false;
+      const shouldSchedule =
+        state.mounted &&
+        state.active &&
+        !isDocumentHidden() &&
+        (state.version === version || state.pendingRestart);
+      state.pendingRestart = false;
+      if (shouldSchedule) {
         schedule(state.version);
       }
     }
@@ -114,6 +122,7 @@ export function useAsyncPolling<T>({
   const stop = useCallback(() => {
     const state = stateRef.current;
     state.active = false;
+    state.pendingRestart = false;
     state.version += 1;
     clearTimer();
   }, [clearTimer]);
@@ -123,7 +132,10 @@ export function useAsyncPolling<T>({
     state.active = true;
     state.version += 1;
     clearTimer();
-    if (state.inFlightVersion !== state.version) {
+    if (state.inFlight) {
+      state.pendingRestart = true;
+    } else {
+      state.pendingRestart = false;
       schedule(state.version);
     }
   }, [clearTimer, schedule]);
@@ -132,6 +144,11 @@ export function useAsyncPolling<T>({
     const state = stateRef.current;
     state.mounted = true;
 
+    // Pick up start() calls triggered by child/earlier effects before this mount effect ran.
+    if (state.active && !state.inFlight && state.timer === null && !isDocumentHidden()) {
+      schedule(state.version);
+    }
+
     const handleVisibilityChange = () => {
       const currentState = stateRef.current;
       if (isDocumentHidden()) {
@@ -139,7 +156,7 @@ export function useAsyncPolling<T>({
       } else if (
         currentState.mounted &&
         currentState.active &&
-        currentState.inFlightVersion !== currentState.version &&
+        !currentState.inFlight &&
         currentState.timer === null
       ) {
         schedule(currentState.version);

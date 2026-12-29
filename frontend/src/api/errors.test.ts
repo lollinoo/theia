@@ -2,8 +2,13 @@
  * Exercises errors API boundary behavior so refactors preserve the documented contract.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { type CreateDevicePayload, createDevice } from './client';
-import { ServerError, ValidationError } from './errors';
+import {
+  ApiHttpError,
+  type CreateDevicePayload,
+  createDevice,
+  ServerError,
+  ValidationError,
+} from './client';
 
 // Helper to create a mock Response
 function mockResponse(
@@ -79,6 +84,26 @@ describe('ServerError', () => {
   it('.correlationId is undefined when not provided', () => {
     const err = new ServerError('error', undefined);
     expect(err.correlationId).toBeUndefined();
+  });
+});
+
+// --- ApiHttpError class ---
+
+describe('ApiHttpError', () => {
+  it('exposes status, path, message, and name while extending Error', () => {
+    const err = new ApiHttpError(
+      404,
+      '/api/v1/devices/1',
+      '/api/v1/devices/1 failed: 404 Not Found',
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect(err).toBeInstanceOf(ApiHttpError);
+    expect(err).not.toBeInstanceOf(ValidationError);
+    expect(err).not.toBeInstanceOf(ServerError);
+    expect(err.status).toBe(404);
+    expect(err.path).toBe('/api/v1/devices/1');
+    expect(err.message).toBe('/api/v1/devices/1 failed: 404 Not Found');
+    expect(err.name).toBe('ApiHttpError');
   });
 });
 
@@ -219,6 +244,9 @@ describe('client typed errors', () => {
     }
 
     expect(caughtError instanceof Error).toBe(true);
+    expect(caughtError instanceof ApiHttpError).toBe(true);
+    expect((caughtError as ApiHttpError).status).toBe(401);
+    expect((caughtError as ApiHttpError).path).toBe('/api/v1/devices');
     expect(caughtError instanceof ValidationError).toBe(false);
     expect(caughtError instanceof ServerError).toBe(false);
   });
@@ -241,6 +269,8 @@ describe('client typed errors', () => {
     }
 
     expect(caughtError instanceof Error).toBe(true);
+    expect(caughtError instanceof ApiHttpError).toBe(true);
+    expect((caughtError as ApiHttpError).status).toBe(403);
     expect(caughtError instanceof ValidationError).toBe(false);
     expect(caughtError instanceof ServerError).toBe(false);
   });

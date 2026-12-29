@@ -8,6 +8,7 @@ import {
   SNMP_AUTH_PROTOCOLS,
   SNMP_PRIV_PROTOCOLS,
   SNMP_SECURITY_LEVELS,
+  sanitizeBridgePort,
   validateIntervalAllowlist,
   validateIPOrHostname,
   validateMaxLength,
@@ -149,6 +150,17 @@ describe('validateIPOrHostname', () => {
     expect(validateIPOrHostname('  router-01.local  ')).toBeNull();
   });
 
+  it('accepts RFC 1123 hostnames with purely numeric intermediate labels', () => {
+    expect(validateIPOrHostname('sw-core.10.corp.local')).toBeNull();
+    expect(validateIPOrHostname('router.01.dc.net')).toBeNull();
+    expect(validateIPOrHostname('100.example.com')).toBeNull();
+  });
+
+  it('rejects invalid IPv4 addresses and numeric TLDs', () => {
+    expect(validateIPOrHostname('999.1.1.1')).toBe('Invalid IP address or hostname');
+    expect(validateIPOrHostname('1.2.3.4.5')).toBe('Invalid IP address or hostname');
+  });
+
   it('rejects malformed IPv6 strings', () => {
     expect(validateIPOrHostname(':')).toBe('Invalid IP address or hostname');
     expect(validateIPOrHostname('::::')).toBe('Invalid IP address or hostname');
@@ -224,6 +236,45 @@ describe('validateURL', () => {
 
   it('returns error for http:// with no host', () => {
     expect(validateURL('http://', 'URL')).toBe('URL must have a host');
+  });
+
+  it('accepts valid URLs with surrounding whitespace and uppercase protocols', () => {
+    expect(validateURL('  https://grafana.local  ', 'URL')).toBeNull();
+    expect(validateURL('HTTP://LOCALHOST:3000/metrics', 'URL')).toBeNull();
+    expect(validateURL('   ', 'URL')).toBeNull();
+  });
+
+  it('rejects non-http/https schemes and empty uppercase schemes', () => {
+    expect(validateURL('javascript:alert(1)', 'URL')).toBe(
+      'URL must start with http:// or https://',
+    );
+    expect(validateURL('  HTTPS://  ', 'URL')).toBe('URL must have a host');
+  });
+});
+
+// --- sanitizeBridgePort ---
+
+describe('sanitizeBridgePort', () => {
+  it('returns valid integer ports within 1..65535', () => {
+    expect(sanitizeBridgePort('1')).toBe('1');
+    expect(sanitizeBridgePort('1337')).toBe('1337');
+    expect(sanitizeBridgePort('65535')).toBe('65535');
+    expect(sanitizeBridgePort(9000)).toBe('9000');
+  });
+
+  it('falls back when port contains extra characters, authority delimiters, paths, or whitespace', () => {
+    expect(sanitizeBridgePort('1337@attacker.tld#')).toBe('1337');
+    expect(sanitizeBridgePort('1337/path')).toBe('1337');
+    expect(sanitizeBridgePort(' 1337 ')).toBe('1337');
+    expect(sanitizeBridgePort('01337')).toBe('1337');
+    expect(sanitizeBridgePort('0')).toBe('1337');
+    expect(sanitizeBridgePort('65536')).toBe('1337');
+    expect(sanitizeBridgePort(-1)).toBe('1337');
+    expect(sanitizeBridgePort(1337.5)).toBe('1337');
+    expect(sanitizeBridgePort(Number.NaN)).toBe('1337');
+    expect(sanitizeBridgePort(null)).toBe('1337');
+    expect(sanitizeBridgePort(undefined)).toBe('1337');
+    expect(sanitizeBridgePort('bad', '9000')).toBe('9000');
   });
 });
 

@@ -2,7 +2,7 @@
  * Defines api type contracts shared across frontend modules.
  * Keeps backend-facing domain shapes explicit at compile time.
  */
-import { parseSnapshotPayload, type SnapshotPayload } from './metrics';
+import { isSafeRuntimeVersion, parseSnapshotPayload, type SnapshotPayload } from './metrics';
 
 /** DeviceType mirrors backend device categories used for visualization and polling defaults. */
 export type DeviceType = 'router' | 'switch' | 'ap' | 'firewall' | 'virtual' | 'unknown';
@@ -773,10 +773,9 @@ export function parseCanvasTopologyResponse(payload: unknown): CanvasTopologyRes
     topology_version: readString(payload, 'topology_version'),
     runtime_stream_id:
       typeof payload.runtime_stream_id === 'string' ? payload.runtime_stream_id : undefined,
-    runtime_version:
-      typeof payload.runtime_version === 'number' && Number.isFinite(payload.runtime_version)
-        ? payload.runtime_version
-        : undefined,
+    runtime_version: isSafeRuntimeVersion(payload.runtime_version)
+      ? payload.runtime_version
+      : undefined,
     runtime_identity:
       typeof payload.runtime_identity === 'string' ? payload.runtime_identity : undefined,
     runtime_snapshot:
@@ -822,9 +821,7 @@ export function parseRuntimeOverviewResponse(payload: unknown): RuntimeOverviewR
     payload.schema_version !== 1 ||
     typeof streamID !== 'string' ||
     streamID.trim() === '' ||
-    typeof version !== 'number' ||
-    !Number.isSafeInteger(version) ||
-    version < 0 ||
+    !isSafeRuntimeVersion(version) ||
     typeof identity !== 'string' ||
     identity.trim() === ''
   ) {

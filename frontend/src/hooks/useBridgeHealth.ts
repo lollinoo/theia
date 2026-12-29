@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchBridgeWithTimeout, getBridgeHealthErrorMessage } from '../utils/bridgeRequests';
+import { sanitizeBridgePort } from '../utils/validation';
 
 /** Coordinates bridge health behavior for the React hook lifecycle. */
 export function useBridgeHealth(bridgePort: string): {
@@ -17,35 +18,57 @@ export function useBridgeHealth(bridgePort: string): {
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const unmountedRef = useRef(false);
   const latestCheckRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // Reset on mount/remount so React StrictMode double-effect replay never leaves this stuck true.
+    unmountedRef.current = false;
+    return () => {
       unmountedRef.current = true;
-    },
-    [],
-  );
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
 
   const checkBridgeHealth = useCallback(
     (bridgePortOverride?: string) => {
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       const checkId = latestCheckRef.current + 1;
       latestCheckRef.current = checkId;
       setBridgeChecked(false);
       setBridgeError(null);
-      const url = `http://localhost:${bridgePortOverride ?? bridgePort}/health`;
+
+      const safePort = sanitizeBridgePort(bridgePortOverride ?? bridgePort);
+      const url = new URL('/health', `http://localhost:${safePort}`).toString();
 
       void (async () => {
         try {
-          const resp = await fetchBridgeWithTimeout(url);
-          if (!unmountedRef.current && latestCheckRef.current === checkId) {
+          const resp = await fetchBridgeWithTimeout(url, { signal: controller.signal });
+          if (
+            !unmountedRef.current &&
+            latestCheckRef.current === checkId &&
+            !controller.signal.aborted
+          ) {
             setBridgeRunning(resp.ok);
             setBridgeChecked(true);
             setBridgeError(resp.ok ? null : `WinBox bridge health check failed (${resp.status}).`);
           }
         } catch (error) {
-          if (!unmountedRef.current && latestCheckRef.current === checkId) {
+          if (
+            !unmountedRef.current &&
+            latestCheckRef.current === checkId &&
+            !controller.signal.aborted
+          ) {
             setBridgeRunning(false);
             setBridgeChecked(true);
             setBridgeError(getBridgeHealthErrorMessage(error));
+          }
+        } finally {
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
           }
         }
       })();

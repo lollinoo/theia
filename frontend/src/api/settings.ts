@@ -4,8 +4,11 @@
  */
 import {
   parseBridgeConnectorConfig,
+  parseBridgeCredentialMetadata,
+  parseBridgeSecretResult,
   parseHealthRuntimePayload,
   parseSettingsPayload,
+  parseUserSettingsResponse,
 } from './settingsParsers';
 import { requestJSON, requestJSONWithBody } from './transport';
 
@@ -98,58 +101,74 @@ export interface SettingsWithMetadata {
 }
 
 // fetchUserSettings loads account-scoped settings for the current user.
-export async function fetchUserSettings(): Promise<UserSettingsResponse> {
-  return (await requestJSON('/api/v1/settings/me')) as UserSettingsResponse;
+export async function fetchUserSettings(signal?: AbortSignal): Promise<UserSettingsResponse> {
+  return parseUserSettingsResponse(await requestJSON('/api/v1/settings/me', { signal }));
 }
 
 // updateUserSettings patches account preferences and bridge overrides.
 export async function updateUserSettings(
   payload: UpdateUserSettingsPayload,
+  signal?: AbortSignal,
 ): Promise<UserSettingsResponse> {
-  return (await requestJSONWithBody(
-    '/api/v1/settings/me',
-    'PATCH',
-    payload,
-  )) as UserSettingsResponse;
+  return parseUserSettingsResponse(
+    await requestJSONWithBody('/api/v1/settings/me', 'PATCH', payload, { signal }),
+  );
 }
 
 // generateBridgeSecret creates a bridge credential and returns the one-time secret.
-export async function generateBridgeSecret(): Promise<BridgeSecretResult> {
-  return (await requestJSONWithBody(
-    '/api/v1/settings/bridge/secret',
-    'POST',
-  )) as BridgeSecretResult;
+export async function generateBridgeSecret(signal?: AbortSignal): Promise<BridgeSecretResult> {
+  return parseBridgeSecretResult(
+    await requestJSONWithBody('/api/v1/settings/bridge/secret', 'POST', undefined, { signal }),
+  );
 }
 
 // rotateBridgeSecret rotates the bridge credential with a persisted audit reason.
-export async function rotateBridgeSecret(reason = 'rotated by user'): Promise<BridgeSecretResult> {
-  return (await requestJSONWithBody('/api/v1/settings/bridge/secret/rotate', 'POST', {
-    reason,
-  })) as BridgeSecretResult;
+export async function rotateBridgeSecret(
+  reason = 'rotated by user',
+  signal?: AbortSignal,
+): Promise<BridgeSecretResult> {
+  return parseBridgeSecretResult(
+    await requestJSONWithBody(
+      '/api/v1/settings/bridge/secret/rotate',
+      'POST',
+      { reason },
+      {
+        signal,
+      },
+    ),
+  );
 }
 
 // revokeBridgeSecret revokes the bridge credential with a persisted audit reason.
 export async function revokeBridgeSecret(
   reason = 'revoked by user',
+  signal?: AbortSignal,
 ): Promise<BridgeCredentialMetadata> {
-  return (await requestJSONWithBody('/api/v1/settings/bridge/secret/revoke', 'POST', {
-    reason,
-  })) as BridgeCredentialMetadata;
+  return parseBridgeCredentialMetadata(
+    await requestJSONWithBody(
+      '/api/v1/settings/bridge/secret/revoke',
+      'POST',
+      { reason },
+      {
+        signal,
+      },
+    ),
+  );
 }
 
 // fetchBridgeConnectorConfig loads connector configuration and available binary downloads.
-export async function fetchBridgeConnectorConfig(): Promise<BridgeConnectorConfigResponse> {
-  return parseBridgeConnectorConfig(await requestJSON('/api/v1/settings/bridge/connector/config'));
+export async function fetchBridgeConnectorConfig(
+  signal?: AbortSignal,
+): Promise<BridgeConnectorConfigResponse> {
+  return parseBridgeConnectorConfig(
+    await requestJSON('/api/v1/settings/bridge/connector/config', { signal }),
+  );
 }
 
-// fetchHealthRuntime returns deployment environment metadata with a development fallback.
-export async function fetchHealthRuntime(): Promise<HealthRuntime> {
-  try {
-    const payload = await requestJSON('/api/v1/health');
-    return parseHealthRuntimePayload(payload);
-  } catch {
-    return { environment: 'development' };
-  }
+// fetchHealthRuntime returns deployment environment metadata from the health endpoint.
+export async function fetchHealthRuntime(signal?: AbortSignal): Promise<HealthRuntime> {
+  const payload = await requestJSON('/api/v1/health', { signal });
+  return parseHealthRuntimePayload(payload);
 }
 
 let inFlightSettingsRequest: Promise<SettingsWithMetadata> | null = null;
@@ -160,19 +179,21 @@ export function resetSettingsRequestCacheForTests(): void {
 }
 
 // fetchSettingsWithMetadata loads global settings and secret redaction metadata.
-export async function fetchSettingsWithMetadata(): Promise<SettingsWithMetadata> {
+export async function fetchSettingsWithMetadata(
+  signal?: AbortSignal,
+): Promise<SettingsWithMetadata> {
+  if (signal !== undefined) {
+    const payload = await requestJSON('/api/v1/settings', { signal });
+    return parseSettingsPayload(payload);
+  }
+
   if (inFlightSettingsRequest !== null) {
     return inFlightSettingsRequest;
   }
 
   const request = (async () => {
-    try {
-      const payload = await requestJSON('/api/v1/settings');
-      return parseSettingsPayload(payload);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'unknown error';
-      throw new Error(`Failed to fetch settings: ${message}`);
-    }
+    const payload = await requestJSON('/api/v1/settings');
+    return parseSettingsPayload(payload);
   })();
 
   inFlightSettingsRequest = request;
@@ -186,13 +207,22 @@ export async function fetchSettingsWithMetadata(): Promise<SettingsWithMetadata>
 }
 
 // fetchSettings preserves the legacy settings-only API by dropping metadata.
-export async function fetchSettings(): Promise<Record<string, string>> {
-  const settings = await fetchSettingsWithMetadata();
+export async function fetchSettings(signal?: AbortSignal): Promise<Record<string, string>> {
+  const settings = await fetchSettingsWithMetadata(signal);
   return settings.data;
 }
 
 // updateSetting stores one global setting value by encoded key.
-export async function updateSetting(key: string, value: string): Promise<void> {
-  await requestJSONWithBody(`/api/v1/settings/${encodeURIComponent(key)}`, 'PUT', { value });
+export async function updateSetting(
+  key: string,
+  value: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await requestJSONWithBody(
+    `/api/v1/settings/${encodeURIComponent(key)}`,
+    'PUT',
+    { value },
+    { signal },
+  );
   inFlightSettingsRequest = null;
 }

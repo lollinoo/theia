@@ -9,7 +9,7 @@ import type {
   AdminRole,
 } from './admin';
 import { type AuthUser, parseAuthUser } from './auth';
-import { permissionKeysArray, recordField, stringField } from './parsers';
+import { finiteNumberField, permissionKeysArray, recordField, stringField } from './parsers';
 
 // parseAdminAuditLog normalizes audit log records while preserving optional metadata fields.
 export function parseAdminAuditLog(value: unknown): AdminAuditLog {
@@ -35,15 +35,12 @@ export function parseAdminDashboard(payload: unknown): AdminDashboardResponse {
   const logs = Array.isArray(record.recent_audit_logs) ? record.recent_audit_logs : [];
   return {
     stats: {
-      total_users: typeof stats.total_users === 'number' ? stats.total_users : 0,
-      active_users: typeof stats.active_users === 'number' ? stats.active_users : 0,
-      disabled_users: typeof stats.disabled_users === 'number' ? stats.disabled_users : 0,
-      locked_users: typeof stats.locked_users === 'number' ? stats.locked_users : 0,
-      recent_logins: typeof stats.recent_logins === 'number' ? stats.recent_logins : 0,
-      recent_failed_login_attempts:
-        typeof stats.recent_failed_login_attempts === 'number'
-          ? stats.recent_failed_login_attempts
-          : 0,
+      total_users: finiteNumberField(stats, 'total_users'),
+      active_users: finiteNumberField(stats, 'active_users'),
+      disabled_users: finiteNumberField(stats, 'disabled_users'),
+      locked_users: finiteNumberField(stats, 'locked_users'),
+      recent_logins: finiteNumberField(stats, 'recent_logins'),
+      recent_failed_login_attempts: finiteNumberField(stats, 'recent_failed_login_attempts'),
     },
     recent_audit_logs: logs.map(parseAdminAuditLog),
   };

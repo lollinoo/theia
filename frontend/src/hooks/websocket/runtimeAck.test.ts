@@ -260,4 +260,60 @@ describe('createRuntimeAckScheduler', () => {
     expect(versions).toEqual([1, 2]);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('invokes default global timer methods with globalThis receiver to avoid Illegal invocation', () => {
+    const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
+    const scheduled = new Map<number, () => void>();
+    let nextHandle = 0;
+
+    globalThis.setTimeout = function strictSetTimeout(
+      this: unknown,
+      handler: TimerHandler,
+    ): ReturnType<typeof setTimeout> {
+      if (this !== globalThis) {
+        throw new TypeError('Illegal invocation');
+      }
+      nextHandle += 1;
+      if (typeof handler === 'function') {
+        scheduled.set(nextHandle, handler as () => void);
+      }
+      return nextHandle as unknown as ReturnType<typeof setTimeout>;
+    } as typeof globalThis.setTimeout;
+
+    globalThis.clearTimeout = function strictClearTimeout(
+      this: unknown,
+      handle?: ReturnType<typeof setTimeout>,
+    ): void {
+      if (this !== globalThis) {
+        throw new TypeError('Illegal invocation');
+      }
+      scheduled.delete(handle as unknown as number);
+    } as typeof globalThis.clearTimeout;
+
+    try {
+      const send = vi.fn();
+      const scheduler = createRuntimeAckScheduler({ send });
+
+      expect(() => scheduler.schedule({ streamId: 'runtime-stream-1', version: 4 })).not.toThrow();
+      expect(scheduled.size).toBe(1);
+      expect(() => scheduler.cancel()).not.toThrow();
+      expect(scheduled.size).toBe(0);
+
+      scheduler.schedule({ streamId: 'runtime-stream-1', version: 5 });
+      const callback = Array.from(scheduled.values())[0];
+      expect(callback).toBeDefined();
+      callback?.();
+      expect(send).toHaveBeenCalledWith({
+        type: 'runtime_ack',
+        payload: {
+          runtime_stream_id: 'runtime-stream-1',
+          runtime_version: 5,
+        },
+      });
+    } finally {
+      globalThis.setTimeout = originalSetTimeout;
+      globalThis.clearTimeout = originalClearTimeout;
+    }
+  });
 });

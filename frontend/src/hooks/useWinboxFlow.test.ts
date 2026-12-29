@@ -50,7 +50,10 @@ describe('useWinboxFlow', () => {
     });
 
     expect(result.current.winboxError).toBeNull();
-    expect(apiMocks.createBridgeLaunchRequest).toHaveBeenCalledWith('dev-1');
+    expect(apiMocks.createBridgeLaunchRequest).toHaveBeenCalledWith(
+      'dev-1',
+      expect.any(AbortSignal),
+    );
     expect(global.fetch).toHaveBeenCalledWith(
       'http://localhost:1337/launch',
       expect.objectContaining({ body: JSON.stringify({ launch_token: 'launch-token' }) }),
@@ -124,7 +127,10 @@ describe('useWinboxFlow', () => {
       await launchPromise;
     });
 
-    expect(apiMocks.createBridgeLaunchRequest).toHaveBeenCalledWith('dev-1');
+    expect(apiMocks.createBridgeLaunchRequest).toHaveBeenCalledWith(
+      'dev-1',
+      expect.any(AbortSignal),
+    );
     expect(result.current.winboxError).toBeNull();
   });
 
@@ -180,7 +186,10 @@ describe('useWinboxFlow', () => {
       await Promise.resolve();
     });
 
-    expect(apiMocks.fetchDeviceCredentialProfiles).toHaveBeenCalledWith('dev-1');
+    expect(apiMocks.fetchDeviceCredentialProfiles).toHaveBeenCalledWith(
+      'dev-1',
+      expect.any(AbortSignal),
+    );
     expect(result.current.deviceWinboxState['dev-1']).toBe(false);
     expect(global.fetch).not.toHaveBeenCalled();
 
@@ -233,5 +242,106 @@ describe('useWinboxFlow', () => {
     });
 
     expect(result.current.deviceWinboxState['dev-1']).toBe(true);
+  });
+
+  it('sanitizes malicious bridge_port values from settings before health and launch requests', async () => {
+    apiMocks.fetchUserSettings.mockResolvedValue({
+      preferences: { bridge_port: '1337@attacker.tld#' },
+    });
+    apiMocks.fetchDeviceCredentialProfiles.mockResolvedValue([
+      { profile_id: 'p1', name: 'Admin', role: 'Admin', is_winbox: true },
+    ]);
+    apiMocks.createBridgeLaunchRequest.mockResolvedValue({ launch_token: 'launch-token' });
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true });
+
+    const { result } = renderHook(() => useWinboxFlow());
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await result.current.openDeviceMenu('dev-1');
+    });
+
+    expect(global.fetch).toHaveBeenNthCalledWith(
+      1,
+      'http://localhost:1337/health',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+
+    await act(async () => {
+      await result.current.launchWinbox('dev-1');
+    });
+
+    expect(global.fetch).toHaveBeenNthCalledWith(
+      2,
+      'http://localhost:1337/launch',
+      expect.objectContaining({ body: JSON.stringify({ launch_token: 'launch-token' }) }),
+    );
+  });
+
+  it('prevents overlapping concurrent launchWinbox requests on rapid double-clicks', async () => {
+    let resolveToken: ((value: { launch_token: string }) => void) | null = null;
+    apiMocks.createBridgeLaunchRequest.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveToken = resolve;
+        }),
+    );
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true });
+
+    const { result } = renderHook(() => useWinboxFlow());
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    let firstLaunch!: Promise<void>;
+    let secondLaunch!: Promise<void>;
+    act(() => {
+      firstLaunch = result.current.launchWinbox('dev-1');
+      secondLaunch = result.current.launchWinbox('dev-1');
+    });
+
+    expect(apiMocks.createBridgeLaunchRequest).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveToken?.({ launch_token: 'tok-1' });
+      await Promise.all([firstLaunch, secondLaunch]);
+    });
+
+    expect(apiMocks.createBridgeLaunchRequest).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+
+    // After the first launch completes, a subsequent launch works normally.
+    apiMocks.createBridgeLaunchRequest.mockResolvedValueOnce({ launch_token: 'tok-2' });
+    await act(async () => {
+      await result.current.launchWinbox('dev-1');
+    });
+    expect(apiMocks.createBridgeLaunchRequest).toHaveBeenCalledTimes(2);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts an in-flight launch request and skips checkBridgeHealth when unmounted', async () => {
+    let resolveSettings: ((value: { preferences: { bridge_port: number } }) => void) | null = null;
+    apiMocks.fetchUserSettings.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSettings = resolve;
+        }),
+    );
+    apiMocks.fetchDeviceCredentialProfiles.mockResolvedValue([]);
+
+    const { result, unmount } = renderHook(() => useWinboxFlow());
+
+    const menuPromise = result.current.openDeviceMenu('dev-1');
+    unmount();
+
+    await act(async () => {
+      resolveSettings?.({ preferences: { bridge_port: 9000 } });
+      await menuPromise;
+    });
+
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });

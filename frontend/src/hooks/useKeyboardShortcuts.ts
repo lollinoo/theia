@@ -2,7 +2,10 @@
  * Coordinates keyboard shortcuts state and side effects for consuming components.
  * Owns cleanup-sensitive lifecycle work so callers receive stable state and actions.
  */
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+
+const EDITABLE_TARGET_SELECTOR =
+  'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="textbox"], [role="combobox"]';
 
 /** Describes the shortcut handler contract used by the React hook lifecycle. */
 export interface ShortcutHandler {
@@ -12,32 +15,53 @@ export interface ShortcutHandler {
   description: string;
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) {
+    return false;
+  }
+  if (target.closest(EDITABLE_TARGET_SELECTOR) !== null) {
+    return true;
+  }
+  return target instanceof HTMLElement && target.isContentEditable;
+}
+
 /** Coordinates keyboard shortcuts behavior for the React hook lifecycle. */
 export function useKeyboardShortcuts(shortcuts: Record<string, ShortcutHandler>) {
+  const shortcutsRef = useRef(shortcuts);
+  useLayoutEffect(() => {
+    shortcutsRef.current = shortcuts;
+  }, [shortcuts]);
+
   useEffect(() => {
+    const isMac =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.platform === 'string' &&
+      navigator.platform.toUpperCase().includes('MAC');
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore when focused in input, textarea, or select
-      const target = e.target as HTMLElement;
-      if (
-        target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.tagName === 'SELECT' ||
-        target.isContentEditable
-      ) {
+      if (e.defaultPrevented || e.isComposing) {
         return;
       }
 
-      const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
-      const ctrlKey = isMac ? e.metaKey : e.ctrlKey;
+      if (isEditableTarget(e.target)) {
+        return;
+      }
+
+      // Never hijack Alt chords, AltGr combinations, or OS/browser shortcuts using the non-primary modifier.
+      if (e.altKey || (isMac ? e.ctrlKey : e.metaKey)) {
+        return;
+      }
+
+      if (typeof e.key !== 'string') {
+        return;
+      }
+
+      const primaryModifier = isMac ? e.metaKey : e.ctrlKey;
       const key = e.key.toLowerCase();
 
-      // For +/- we also want to catch NumpadAdd/NumpadSubtract if they correspond to + or -
-      // But e.key generally normalizes those.
-      // Also + usually requires Shift on some layouts (shift+= is +).
-      // We look at e.key, which handles shift properly.
-
-      for (const def of Object.values(shortcuts)) {
-        if (def.key.toLowerCase() === key && !!def.ctrl === ctrlKey) {
+      // For +/- and ? we look at e.key which normalizes Shift and numpad keys across layouts.
+      for (const def of Object.values(shortcutsRef.current)) {
+        if (def.key.toLowerCase() === key && Boolean(def.ctrl) === primaryModifier) {
           e.preventDefault();
           def.handler();
           return;
@@ -47,5 +71,5 @@ export function useKeyboardShortcuts(shortcuts: Record<string, ShortcutHandler>)
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [shortcuts]);
+  }, []);
 }

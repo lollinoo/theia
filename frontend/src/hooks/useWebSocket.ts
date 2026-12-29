@@ -15,6 +15,7 @@ import {
   type AlertDTO,
   type AlertWSMessage,
   type DeviceImportTopologyRunChangedWSMessage,
+  isSafeRuntimeVersion,
   mergeRuntimeDeltaPatch,
   mergeSnapshotDelta,
   type PollingHealthPayload,
@@ -70,14 +71,129 @@ interface UseWebSocketResult {
   pollingHealth: PollingHealthPayload | null;
 }
 
-/** Options that coordinate HTTP runtime bootstrap and canvas interaction-paused rendering. */
+/** Options that coordinate HTTP runtime bootstrap, pause buffering, and optional React state tracking. */
 interface UseWebSocketOptions {
   requireRuntimeBootstrap?: boolean;
   runtimeUpdatesPaused?: boolean;
+  trackPollingHealth?: boolean;
+  trackConnected?: boolean;
 }
 
 /** Client control messages for per-device detail subscriptions on the shared socket. */
 type DetailControlType = 'subscribe_detail' | 'unsubscribe_detail';
+
+interface ActiveRuntimeFallback {
+  generation: number;
+  socket: WebSocket;
+  controller: AbortController;
+  deadlineTimer: number | null;
+  phase: 'request' | 'ready-barrier';
+}
+
+// countOwnKeys counts own enumerable properties for diagnostic event metadata.
+function countOwnKeys(record: Record<string, unknown>): number {
+  return Object.keys(record).length;
+}
+
+// areAlertListsEqual performs shallow element-wise equality so identical alert pushes skip re-renders.
+function areAlertListsEqual(left: AlertDTO[], right: AlertDTO[]): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (
+      a.device_id !== b.device_id ||
+      a.severity !== b.severity ||
+      a.alert_name !== b.alert_name ||
+      a.state !== b.state ||
+      a.summary !== b.summary
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// arePollingHealthPayloadsEqual compares parsed polling health payloads to avoid redundant state updates.
+function arePollingHealthPayloadsEqual(
+  left: PollingHealthPayload | null,
+  right: PollingHealthPayload | null,
+): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left === null || right === null) {
+    return false;
+  }
+  if (
+    left.essential_overloaded !== right.essential_overloaded ||
+    left.degraded_risk !== right.degraded_risk ||
+    left.essential_queue_lag_seconds !== right.essential_queue_lag_seconds ||
+    left.deadline_miss_total !== right.deadline_miss_total ||
+    left.active_workers !== right.active_workers ||
+    left.configured_workers !== right.configured_workers
+  ) {
+    return false;
+  }
+
+  const leftQueues = left.queues;
+  const rightQueues = right.queues;
+  if (leftQueues !== rightQueues) {
+    if (leftQueues === undefined || rightQueues === undefined) {
+      return false;
+    }
+    const leftQueueKeys = Object.keys(leftQueues);
+    if (leftQueueKeys.length !== countOwnKeys(rightQueues)) {
+      return false;
+    }
+    for (let index = 0; index < leftQueueKeys.length; index += 1) {
+      const key = leftQueueKeys[index];
+      const leftQueue = leftQueues[key];
+      const rightQueue = rightQueues[key];
+      if (
+        rightQueue === undefined ||
+        leftQueue.ready_depth !== rightQueue.ready_depth ||
+        leftQueue.lag_seconds !== rightQueue.lag_seconds ||
+        leftQueue.active_workers !== rightQueue.active_workers ||
+        leftQueue.configured_workers !== rightQueue.configured_workers
+      ) {
+        return false;
+      }
+    }
+  }
+
+  const leftWarnings = left.warnings;
+  const rightWarnings = right.warnings;
+  if (leftWarnings !== rightWarnings) {
+    if (
+      leftWarnings === undefined ||
+      rightWarnings === undefined ||
+      leftWarnings.length !== rightWarnings.length
+    ) {
+      return false;
+    }
+    for (let index = 0; index < leftWarnings.length; index += 1) {
+      const leftWarning = leftWarnings[index];
+      const rightWarning = rightWarnings[index];
+      if (leftWarning.code !== rightWarning.code || leftWarning.message !== rightWarning.message) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+// computeReconnectDelayMs applies bounded lower jitter [0.75 * base, base] to spread reconnect storms.
+function computeReconnectDelayMs(attempt: number): number {
+  const baseDelay = Math.min(1_000 * 2 ** attempt, 30_000);
+  return Math.round(baseDelay * (0.75 + Math.random() * 0.25));
+}
 
 /**
  * Maintains the canvas WebSocket connection, runtime snapshot versioning, and alert/polling health state.
@@ -91,6 +207,8 @@ export function useWebSocket(
 ): UseWebSocketResult {
   const requireRuntimeBootstrap = options.requireRuntimeBootstrap === true;
   const runtimeUpdatesPaused = options.runtimeUpdatesPaused === true;
+  const trackPollingHealth = options.trackPollingHealth !== false;
+  const trackConnected = options.trackConnected !== false;
   const initialRuntimeBootstrap = requireRuntimeBootstrap ? getCanvasRuntimeBootstrap() : null;
   const [snapshot, setSnapshot] = useState<SnapshotPayload | null>(
     initialRuntimeBootstrap?.snapshot ?? null,
@@ -109,10 +227,14 @@ export function useWebSocket(
   const lastSubscribedDeviceIdRef = useRef<string | null>(null);
   const hasRuntimeSnapshotRef = useRef(initialRuntimeBootstrap !== null);
   const runtimeUpdatesPausedRef = useRef(runtimeUpdatesPaused);
+  const trackPollingHealthRef = useRef(trackPollingHealth);
+  const trackConnectedRef = useRef(trackConnected);
   const snapshotStateRef = useRef<SnapshotPayload | null>(
     initialRuntimeBootstrap?.snapshot ?? null,
   );
   const pendingSnapshotFlushRef = useRef(false);
+  const alertsStateRef = useRef<AlertDTO[]>([]);
+  const pendingAlertsFlushRef = useRef(false);
   const pollingHealthStateRef = useRef<PollingHealthPayload | null>(null);
   const pendingPollingHealthFlushRef = useRef(false);
   const snapshotVersionRef = useRef<number | null>(initialRuntimeBootstrap?.runtimeVersion ?? null);
@@ -124,6 +246,8 @@ export function useWebSocket(
   );
   const alertVersionRef = useRef<number | null>(null);
   const runtimeRecoveryStateRef = useRef<RuntimeRecoveryState>(createRuntimeRecoveryState());
+  const runtimeRecoveryDeadlineTimerRef = useRef<number | null>(null);
+  const activeRuntimeFallbackRef = useRef<ActiveRuntimeFallback | null>(null);
   const runtimeAckSchedulerRef = useRef<RuntimeAckScheduler | null>(null);
   const awaitingLegacyRuntimeBootstrapRef = useRef(false);
   const runtimeRecoveryModeRef = useRef<'current' | 'replay' | 'snapshot' | 'http-fallback' | null>(
@@ -170,6 +294,14 @@ export function useWebSocket(
     );
   }
 
+  /** Updates connected React state only when the caller opted into tracking it. */
+  function setConnectedIfTracked(nextConnected: boolean): void {
+    if (!trackConnectedRef.current) {
+      return;
+    }
+    setConnected(nextConnected);
+  }
+
   /** Publishes runtime state immediately or defers it until canvas interaction pause ends. */
   function publishRuntimeSnapshot(nextSnapshot: SnapshotPayload | null): void {
     snapshotStateRef.current = nextSnapshot;
@@ -184,20 +316,80 @@ export function useWebSocket(
 
   /** Publishes polling health immediately or defers it alongside runtime snapshots during canvas interaction. */
   function publishPollingHealth(nextPollingHealth: PollingHealthPayload | null): void {
+    if (arePollingHealthPayloadsEqual(pollingHealthStateRef.current, nextPollingHealth)) {
+      return;
+    }
     pollingHealthStateRef.current = nextPollingHealth;
+    if (!trackPollingHealthRef.current) {
+      return;
+    }
     if (runtimeUpdatesPausedRef.current) {
       pendingPollingHealthFlushRef.current = true;
       return;
     }
 
     pendingPollingHealthFlushRef.current = false;
-    setPollingHealth(nextPollingHealth);
+    setPollingHealth((prev) =>
+      arePollingHealthPayloadsEqual(prev, nextPollingHealth) ? prev : nextPollingHealth,
+    );
+  }
+
+  /** Publishes alert lists immediately or defers them during canvas interaction while skipping identical lists. */
+  function publishAlerts(nextAlerts: AlertDTO[]): void {
+    if (areAlertListsEqual(alertsStateRef.current, nextAlerts)) {
+      return;
+    }
+    alertsStateRef.current = nextAlerts;
+    if (runtimeUpdatesPausedRef.current) {
+      pendingAlertsFlushRef.current = true;
+      return;
+    }
+
+    pendingAlertsFlushRef.current = false;
+    setAlerts((prev) => (areAlertListsEqual(prev, nextAlerts) ? prev : nextAlerts));
   }
 
   /** Clears alert version state when reconnecting so the server can send a fresh alert baseline. */
-  function resetAlertState() {
+  function resetAlertState(forceImmediate = false) {
     alertVersionRef.current = null;
+    alertsStateRef.current = [];
+    if (!forceImmediate && runtimeUpdatesPausedRef.current) {
+      pendingAlertsFlushRef.current = true;
+      return;
+    }
+    pendingAlertsFlushRef.current = false;
     setAlerts((prev) => (prev.length === 0 ? prev : []));
+  }
+
+  /** Clears the active stream recovery deadline timer across bootstrap and socket lifecycles. */
+  function clearRuntimeRecoveryDeadline(): void {
+    if (runtimeRecoveryDeadlineTimerRef.current !== null) {
+      window.clearTimeout(runtimeRecoveryDeadlineTimerRef.current);
+      runtimeRecoveryDeadlineTimerRef.current = null;
+    }
+  }
+
+  /** Releases and optionally aborts the active HTTP fallback for one socket. */
+  function releaseRuntimeFallback(token: ActiveRuntimeFallback, abort: boolean): void {
+    if (token.deadlineTimer !== null) {
+      window.clearTimeout(token.deadlineTimer);
+      token.deadlineTimer = null;
+    }
+    if (activeRuntimeFallbackRef.current === token) {
+      activeRuntimeFallbackRef.current = null;
+    }
+    if (abort && !token.controller.signal.aborted) {
+      token.controller.abort();
+    }
+  }
+
+  /** Cancels a pending HTTP fallback owned by the expected socket (or any socket when omitted). */
+  function abortRuntimeFallback(socket?: WebSocket): void {
+    const token = activeRuntimeFallbackRef.current;
+    if (token === null || (socket !== undefined && token.socket !== socket)) {
+      return;
+    }
+    releaseRuntimeFallback(token, true);
   }
 
   /** Returns the last fully applied protocol-v2 cursor when both lineage fields are valid. */
@@ -208,9 +400,7 @@ export function useWebSocket(
       !hasRuntimeSnapshotRef.current ||
       streamId === null ||
       streamId.trim().length === 0 ||
-      version === null ||
-      !Number.isSafeInteger(version) ||
-      version < 0
+      !isSafeRuntimeVersion(version)
     ) {
       return null;
     }
@@ -232,33 +422,56 @@ export function useWebSocket(
   }
 
   useEffect(() => {
+    trackPollingHealthRef.current = trackPollingHealth;
+    trackConnectedRef.current = trackConnected;
+  }, [trackConnected, trackPollingHealth]);
+
+  useEffect(() => {
     if (!requireRuntimeBootstrap) {
       return;
     }
 
     return subscribeCanvasRuntimeBootstrap((bootstrap) => {
-      hasRuntimeSnapshotRef.current = true;
       const previousStreamId = runtimeStreamIdRef.current;
-      runtimeStreamIdRef.current = bootstrap.runtimeStreamId ?? null;
+      const incomingStreamId = bootstrap.runtimeStreamId ?? null;
+      const incomingVersion = bootstrap.runtimeVersion ?? null;
+      const currentVersion = snapshotVersionRef.current;
+      if (
+        previousStreamId === incomingStreamId &&
+        shouldIgnoreStaleRuntimeSnapshot(
+          incomingVersion,
+          currentVersion,
+          hasRuntimeSnapshotRef.current,
+        )
+      ) {
+        recordIgnoredStaleRuntimeSnapshot({
+          version: incomingVersion!,
+          currentVersion: currentVersion!,
+          runtimeIdentity: bootstrap.runtimeIdentity,
+        });
+        return;
+      }
+
+      hasRuntimeSnapshotRef.current = true;
+      runtimeStreamIdRef.current = incomingStreamId;
       if (previousStreamId !== runtimeStreamIdRef.current) {
         runtimeAckSchedulerRef.current?.reset();
       }
-      snapshotVersionRef.current = bootstrap.runtimeVersion ?? null;
+      snapshotVersionRef.current = incomingVersion;
       runtimeIdentityRef.current = bootstrap.runtimeIdentity ?? null;
+      clearRuntimeRecoveryDeadline();
+      abortRuntimeFallback();
       runtimeRecoveryStateRef.current = {
         phase: 'idle',
         generation: runtimeRecoveryStateRef.current.generation,
       };
+      runtimeRecoveryModeRef.current = null;
       awaitingLegacyRuntimeBootstrapRef.current = false;
-      updateCanvasDiagnosticsState({
-        websocket: {
-          runtimeRecoveryPhase: 'idle',
-        },
-      });
       publishRuntimeSnapshot(bootstrap.snapshot);
       setRuntimeBootstrapReady(true);
       updateCanvasDiagnosticsState({
         websocket: {
+          runtimeRecoveryPhase: 'idle',
           lastAppliedSnapshotVersion:
             bootstrap.runtimeVersion === undefined ? undefined : String(bootstrap.runtimeVersion),
           ...(bootstrap.runtimeIdentity !== undefined
@@ -275,8 +488,8 @@ export function useWebSocket(
         message: 'Runtime snapshot applied from HTTP canvas bootstrap',
         metadata: {
           version: bootstrap.runtimeVersion,
-          deviceCount: Object.keys(bootstrap.snapshot.devices).length,
-          linkCount: Object.keys(bootstrap.snapshot.links).length,
+          deviceCount: countOwnKeys(bootstrap.snapshot.devices),
+          linkCount: countOwnKeys(bootstrap.snapshot.links),
           runtimeIdentity: bootstrap.runtimeIdentity,
         },
       });
@@ -306,7 +519,18 @@ export function useWebSocket(
 
     if (pendingPollingHealthFlushRef.current) {
       pendingPollingHealthFlushRef.current = false;
-      setPollingHealth(pollingHealthStateRef.current);
+      if (trackPollingHealthRef.current) {
+        const nextPollingHealth = pollingHealthStateRef.current;
+        setPollingHealth((prev) =>
+          arePollingHealthPayloadsEqual(prev, nextPollingHealth) ? prev : nextPollingHealth,
+        );
+      }
+    }
+
+    if (pendingAlertsFlushRef.current) {
+      pendingAlertsFlushRef.current = false;
+      const nextAlerts = alertsStateRef.current;
+      setAlerts((prev) => (areAlertListsEqual(prev, nextAlerts) ? prev : nextAlerts));
     }
   }, [runtimeUpdatesPaused]);
 
@@ -317,14 +541,6 @@ export function useWebSocket(
 
     disposed.current = false;
     let reconnectTimer: number | null = null;
-    let runtimeRecoveryDeadlineTimer: number | null = null;
-    let activeRuntimeFallback: {
-      generation: number;
-      socket: WebSocket;
-      controller: AbortController;
-      deadlineTimer: number | null;
-      phase: 'request' | 'ready-barrier';
-    } | null = null;
 
     function clearReconnectTimer() {
       if (reconnectTimer !== null) {
@@ -333,46 +549,13 @@ export function useWebSocket(
       }
     }
 
-    function clearRuntimeRecoveryDeadline() {
-      if (runtimeRecoveryDeadlineTimer !== null) {
-        window.clearTimeout(runtimeRecoveryDeadlineTimer);
-        runtimeRecoveryDeadlineTimer = null;
-      }
-    }
-
-    /** Releases and optionally aborts the active HTTP fallback for one socket. */
-    function releaseRuntimeFallback(
-      token: NonNullable<typeof activeRuntimeFallback>,
-      abort: boolean,
-    ): void {
-      if (token.deadlineTimer !== null) {
-        window.clearTimeout(token.deadlineTimer);
-        token.deadlineTimer = null;
-      }
-      if (activeRuntimeFallback === token) {
-        activeRuntimeFallback = null;
-      }
-      if (abort && !token.controller.signal.aborted) {
-        token.controller.abort();
-      }
-    }
-
-    /** Cancels a pending HTTP fallback owned by the expected socket. */
-    function abortRuntimeFallback(socket?: WebSocket): void {
-      const token = activeRuntimeFallback;
-      if (token === null || (socket !== undefined && token.socket !== socket)) {
-        return;
-      }
-      releaseRuntimeFallback(token, true);
-    }
-
-    /** Schedules exponential reconnect and clears alert baselines so the next connection can resync them. */
+    /** Schedules exponential reconnect with jitter and clears alert baselines so the next connection can resync them. */
     function scheduleReconnect() {
       if (disposed.current || reconnectTimer !== null) return;
 
       resetAlertState();
       setReconnecting(true);
-      const delay = Math.min(1_000 * 2 ** reconnectAttemptRef.current, 30_000);
+      const delay = computeReconnectDelayMs(reconnectAttemptRef.current);
 
       reconnectTimer = window.setTimeout(() => {
         reconnectTimer = null;
@@ -413,6 +596,7 @@ export function useWebSocket(
       const initialHelloPayload = buildHelloPayload();
       const ws = new WebSocket(appendHelloQueryParams(buildWebSocketURL(url), initialHelloPayload));
       socketRef.current = ws;
+      let hasOpenedCurrentSocket = false;
 
       runtimeAckSchedulerRef.current?.cancel();
       const runtimeAckScheduler = createRuntimeAckScheduler({
@@ -478,7 +662,7 @@ export function useWebSocket(
 
       /** Arms one phase-owned HTTP recovery deadline without leaving timer gaps. */
       function armRuntimeFallbackDeadline(
-        token: NonNullable<typeof activeRuntimeFallback>,
+        token: ActiveRuntimeFallback,
         phase: 'request' | 'ready-barrier',
         timeoutMs: number,
         failureReason: string,
@@ -488,7 +672,7 @@ export function useWebSocket(
         }
         token.phase = phase;
         token.deadlineTimer = window.setTimeout(() => {
-          if (activeRuntimeFallback !== token || token.phase !== phase) {
+          if (activeRuntimeFallbackRef.current !== token || token.phase !== phase) {
             return;
           }
           releaseRuntimeFallback(token, true);
@@ -499,20 +683,21 @@ export function useWebSocket(
       /** Applies the compact HTTP snapshot only while its socket and recovery generation are current. */
       async function runRuntimeFallback(generation: number): Promise<void> {
         if (
-          activeRuntimeFallback?.socket === ws &&
-          activeRuntimeFallback.generation === generation
+          activeRuntimeFallbackRef.current?.socket === ws &&
+          activeRuntimeFallbackRef.current.generation === generation
         ) {
           return;
         }
         abortRuntimeFallback();
-        const fallbackToken: NonNullable<typeof activeRuntimeFallback> = {
+        const fallbackStartCursor = getAppliedRuntimeCursor();
+        const fallbackToken: ActiveRuntimeFallback = {
           generation,
           socket: ws,
           controller: new AbortController(),
-          deadlineTimer: null as number | null,
+          deadlineTimer: null,
           phase: 'request',
         };
-        activeRuntimeFallback = fallbackToken;
+        activeRuntimeFallbackRef.current = fallbackToken;
         armRuntimeFallbackDeadline(
           fallbackToken,
           'request',
@@ -526,18 +711,44 @@ export function useWebSocket(
           if (
             disposed.current ||
             socketRef.current !== ws ||
+            activeRuntimeFallbackRef.current !== fallbackToken ||
+            fallbackToken.controller.signal.aborted ||
             recoveryState.phase !== 'http-fallback' ||
             recoveryState.generation !== generation
           ) {
             return;
           }
 
+          if (ws.readyState !== WebSocket.OPEN) {
+            throw new Error('runtime fallback socket is not open');
+          }
+
           const currentCursor = getAppliedRuntimeCursor();
-          if (
+          const wsAdvancedDuringFallback =
+            currentCursor !== null &&
+            (fallbackStartCursor === null ||
+              currentCursor.streamId !== fallbackStartCursor.streamId ||
+              currentCursor.version > fallbackStartCursor.version);
+          const stalePreviousStream =
+            fallbackStartCursor !== null &&
+            currentCursor !== null &&
+            currentCursor.streamId !== fallbackStartCursor.streamId &&
+            response.runtime_stream_id === fallbackStartCursor.streamId;
+          const sameStreamRegressed =
             currentCursor !== null &&
             currentCursor.streamId === response.runtime_stream_id &&
-            response.runtime_version < currentCursor.version
-          ) {
+            response.runtime_version < currentCursor.version;
+          if (stalePreviousStream || sameStreamRegressed) {
+            if (stalePreviousStream || wsAdvancedDuringFallback) {
+              // WebSocket recovery already advanced past the slower HTTP fallback; stay open for its ready barrier.
+              armRuntimeFallbackDeadline(
+                fallbackToken,
+                'ready-barrier',
+                RUNTIME_HTTP_READY_BARRIER_DEADLINE_MS,
+                'runtime fallback ready barrier deadline exceeded',
+              );
+              return;
+            }
             throw new Error('runtime fallback cursor regressed');
           }
 
@@ -573,8 +784,8 @@ export function useWebSocket(
             metadata: {
               generation,
               version: cursor.version,
-              deviceCount: Object.keys(response.runtime_snapshot.devices).length,
-              linkCount: Object.keys(response.runtime_snapshot.links).length,
+              deviceCount: countOwnKeys(response.runtime_snapshot.devices),
+              linkCount: countOwnKeys(response.runtime_snapshot.links),
             },
           });
           publishRuntimeSnapshot(response.runtime_snapshot);
@@ -582,6 +793,9 @@ export function useWebSocket(
           runtimeAckScheduler.flush();
           // Resume opens a new server recovery attempt whose ready barrier may repeat this cursor.
           runtimeAckScheduler.reset();
+          if (ws.readyState !== WebSocket.OPEN) {
+            throw new Error('runtime fallback socket is not open');
+          }
           armRuntimeFallbackDeadline(
             fallbackToken,
             'ready-barrier',
@@ -602,7 +816,7 @@ export function useWebSocket(
         } finally {
           const recoveryState = runtimeRecoveryStateRef.current;
           const waitingForReady =
-            activeRuntimeFallback === fallbackToken &&
+            activeRuntimeFallbackRef.current === fallbackToken &&
             fallbackToken.phase === 'ready-barrier' &&
             recoveryState.phase === 'http-fallback' &&
             recoveryState.generation === generation;
@@ -614,7 +828,7 @@ export function useWebSocket(
 
       /** Arms the single fixed recovery deadline for the active stream generation. */
       function scheduleRuntimeRecoveryDeadline(state: RuntimeRecoveryState): void {
-        if (state.phase !== 'stream' || runtimeRecoveryDeadlineTimer !== null) {
+        if (state.phase !== 'stream' || runtimeRecoveryDeadlineTimerRef.current !== null) {
           return;
         }
         const remainingMs = Math.max(
@@ -622,8 +836,8 @@ export function useWebSocket(
           state.startedAt + RUNTIME_RECOVERY_DEADLINE_MS - Date.now(),
         );
         const generation = state.generation;
-        runtimeRecoveryDeadlineTimer = window.setTimeout(() => {
-          runtimeRecoveryDeadlineTimer = null;
+        runtimeRecoveryDeadlineTimerRef.current = window.setTimeout(() => {
+          runtimeRecoveryDeadlineTimerRef.current = null;
           const currentState = runtimeRecoveryStateRef.current;
           if (
             disposed.current ||
@@ -745,6 +959,11 @@ export function useWebSocket(
 
         const cursor = getAppliedRuntimeCursor();
         if (cursor === null) {
+          // Without a usable base cursor, re-send hello so the server immediately streams a fresh baseline.
+          sendHello(ws);
+          return;
+        }
+        if (ws.readyState !== WebSocket.OPEN) {
           return;
         }
         ws.send(
@@ -763,12 +982,13 @@ export function useWebSocket(
           ws.close();
           return;
         }
+        hasOpenedCurrentSocket = true;
         const wasReconnect = reconnectAttemptRef.current > 0;
         if (wasReconnect) {
           reconnectCountRef.current += 1;
         }
         reconnectAttemptRef.current = 0;
-        setConnected(true);
+        setConnectedIfTracked(true);
         setReconnecting(false);
         updateCanvasDiagnosticsState({
           websocket: {
@@ -798,465 +1018,457 @@ export function useWebSocket(
           raw = JSON.parse(event.data) as unknown;
           const message = parseWSMessage(raw);
           const messageAt = new Date().toISOString();
-          updateCanvasDiagnosticsState({
-            websocket: {
-              lastMessageAt: messageAt,
-              lastMessageType: message.type,
-            },
-          });
-
-          if (message.type === 'ready') {
-            const payload = (message as ReadyWSMessage).payload;
-            if (!hasRuntimeSnapshotRef.current) {
-              if (payload.runtime_stream_id !== undefined) {
-                requestRuntimeRecovery(
-                  'missing_base_snapshot',
-                  payload.runtime_version ?? null,
-                  true,
-                );
-              } else {
-                requestLegacyResync('client_missing_runtime_snapshot', 'missing_base_snapshot');
-              }
+          const websocketDiagnosticsPatch: Parameters<
+            typeof updateCanvasDiagnosticsState
+          >[0]['websocket'] = {
+            lastMessageAt: messageAt,
+            lastMessageType: message.type,
+          };
+          let runtimeDiagnosticsPatch:
+            | Parameters<typeof updateCanvasDiagnosticsState>[0]['runtime']
+            | undefined;
+          let diagnosticsFlushed = false;
+          const flushMessageDiagnostics = () => {
+            if (diagnosticsFlushed) {
               return;
             }
-            const downgradeCandidate =
-              runtimeRecoveryStateRef.current.phase === 'idle' &&
-              runtimeStreamIdRef.current !== null &&
-              payload.runtime_stream_id === undefined;
-            const hasV2Cursor =
-              !downgradeCandidate &&
-              (runtimeStreamIdRef.current !== null || payload.runtime_stream_id !== undefined);
-            if (hasV2Cursor) {
-              const readyCursor =
-                payload.runtime_stream_id !== undefined && payload.runtime_version !== undefined
-                  ? {
-                      streamId: payload.runtime_stream_id,
-                      version: payload.runtime_version,
-                    }
-                  : null;
-              const readyDecision = applyRuntimeRecoveryReady(
-                runtimeRecoveryStateRef.current,
-                getAppliedRuntimeCursor(),
-                readyCursor,
-              );
-              if (readyDecision.kind === 'reject') {
-                if (runtimeRecoveryStateRef.current.phase === 'idle') {
+            diagnosticsFlushed = true;
+            updateCanvasDiagnosticsState({
+              websocket: websocketDiagnosticsPatch,
+              ...(runtimeDiagnosticsPatch !== undefined
+                ? { runtime: runtimeDiagnosticsPatch }
+                : {}),
+            });
+          };
+
+          try {
+            if (message.type === 'ready') {
+              const payload = (message as ReadyWSMessage).payload;
+              if (!hasRuntimeSnapshotRef.current) {
+                if (payload.runtime_stream_id !== undefined) {
                   requestRuntimeRecovery(
-                    readyDecision.reason,
+                    'missing_base_snapshot',
                     payload.runtime_version ?? null,
                     true,
                   );
+                } else {
+                  requestLegacyResync('client_missing_runtime_snapshot', 'missing_base_snapshot');
                 }
                 return;
               }
-              const recoveryStateBeforeReady = runtimeRecoveryStateRef.current;
-              runtimeRecoveryStateRef.current = readyDecision.state;
-              if (
-                (recoveryStateBeforeReady.phase === 'stream' ||
-                  recoveryStateBeforeReady.phase === 'http-fallback') &&
-                readyDecision.state.phase === 'idle'
-              ) {
-                abortRuntimeFallback(ws);
-              }
-              awaitingLegacyRuntimeBootstrapRef.current = false;
-              clearRuntimeRecoveryDeadline();
-              if (payload.runtime_identity !== undefined) {
-                runtimeIdentityRef.current = payload.runtime_identity;
-              }
-              if (payload.alert_version !== undefined) {
-                alertVersionRef.current = payload.alert_version;
-              }
-              runtimeAckScheduler.schedule(readyDecision.cursor);
-              runtimeAckScheduler.flush();
-              const recoveryMetadata = buildRuntimeRecoveryDiagnosticMetadata(
-                recoveryStateBeforeReady,
-                Date.now(),
-              );
-              if (
-                recoveryStateBeforeReady.phase === 'stream' ||
-                recoveryStateBeforeReady.phase === 'http-fallback'
-              ) {
-                if (runtimeRecoveryModeRef.current === null) {
-                  if (
-                    payload.sync_mode === 'current' ||
-                    payload.sync_mode === 'replay' ||
-                    payload.sync_mode === 'snapshot'
-                  ) {
-                    runtimeRecoveryModeRef.current = payload.sync_mode;
+              const downgradeCandidate =
+                runtimeRecoveryStateRef.current.phase === 'idle' &&
+                runtimeStreamIdRef.current !== null &&
+                payload.runtime_stream_id === undefined;
+              const hasV2Cursor =
+                !downgradeCandidate &&
+                (runtimeStreamIdRef.current !== null || payload.runtime_stream_id !== undefined);
+              if (hasV2Cursor) {
+                const readyCursor =
+                  payload.runtime_stream_id !== undefined && payload.runtime_version !== undefined
+                    ? {
+                        streamId: payload.runtime_stream_id,
+                        version: payload.runtime_version,
+                      }
+                    : null;
+                const readyDecision = applyRuntimeRecoveryReady(
+                  runtimeRecoveryStateRef.current,
+                  getAppliedRuntimeCursor(),
+                  readyCursor,
+                );
+                if (readyDecision.kind === 'reject') {
+                  if (runtimeRecoveryStateRef.current.phase === 'idle') {
+                    requestRuntimeRecovery(
+                      readyDecision.reason,
+                      payload.runtime_version ?? null,
+                      true,
+                    );
                   }
+                  return;
                 }
-                const completedMode = runtimeRecoveryModeRef.current;
-                if (completedMode === 'replay') {
-                  runtimeReplayRecoveryCountRef.current = incrementCanvasDiagnosticCount(
-                    runtimeReplayRecoveryCountRef.current,
-                  );
-                } else if (completedMode === 'snapshot') {
-                  runtimeSnapshotRecoveryCountRef.current = incrementCanvasDiagnosticCount(
-                    runtimeSnapshotRecoveryCountRef.current,
-                  );
+                const recoveryStateBeforeReady = runtimeRecoveryStateRef.current;
+                runtimeRecoveryStateRef.current = readyDecision.state;
+                if (
+                  (recoveryStateBeforeReady.phase === 'stream' ||
+                    recoveryStateBeforeReady.phase === 'http-fallback') &&
+                  readyDecision.state.phase === 'idle'
+                ) {
+                  abortRuntimeFallback(ws);
                 }
-                updateCanvasDiagnosticsState({
-                  websocket: {
-                    runtimeRecoveryPhase: readyDecision.state.phase,
-                    ...(completedMode !== null ? { lastRuntimeRecoveryMode: completedMode } : {}),
-                    lastRuntimeRecoveryDurationMs:
-                      recoveryMetadata.phase === 'stream' ||
-                      recoveryMetadata.phase === 'http-fallback'
-                        ? recoveryMetadata.durationMs
-                        : undefined,
-                    runtimeReplayRecoveryCount: runtimeReplayRecoveryCountRef.current,
-                    runtimeSnapshotRecoveryCount: runtimeSnapshotRecoveryCountRef.current,
+                awaitingLegacyRuntimeBootstrapRef.current = false;
+                clearRuntimeRecoveryDeadline();
+                if (payload.runtime_identity !== undefined) {
+                  runtimeIdentityRef.current = payload.runtime_identity;
+                }
+                if (payload.alert_version !== undefined) {
+                  alertVersionRef.current = payload.alert_version;
+                }
+                runtimeAckScheduler.schedule(readyDecision.cursor);
+                runtimeAckScheduler.flush();
+                const recoveryMetadata = buildRuntimeRecoveryDiagnosticMetadata(
+                  recoveryStateBeforeReady,
+                  Date.now(),
+                );
+                if (
+                  recoveryStateBeforeReady.phase === 'stream' ||
+                  recoveryStateBeforeReady.phase === 'http-fallback'
+                ) {
+                  if (runtimeRecoveryModeRef.current === null) {
+                    if (
+                      payload.sync_mode === 'current' ||
+                      payload.sync_mode === 'replay' ||
+                      payload.sync_mode === 'snapshot'
+                    ) {
+                      runtimeRecoveryModeRef.current = payload.sync_mode;
+                    }
+                  }
+                  const completedMode = runtimeRecoveryModeRef.current;
+                  if (completedMode === 'replay') {
+                    runtimeReplayRecoveryCountRef.current = incrementCanvasDiagnosticCount(
+                      runtimeReplayRecoveryCountRef.current,
+                    );
+                  } else if (completedMode === 'snapshot') {
+                    runtimeSnapshotRecoveryCountRef.current = incrementCanvasDiagnosticCount(
+                      runtimeSnapshotRecoveryCountRef.current,
+                    );
+                  }
+                  websocketDiagnosticsPatch.runtimeRecoveryPhase = readyDecision.state.phase;
+                  if (completedMode !== null) {
+                    websocketDiagnosticsPatch.lastRuntimeRecoveryMode = completedMode;
+                  }
+                  websocketDiagnosticsPatch.lastRuntimeRecoveryDurationMs =
+                    recoveryMetadata.phase === 'stream' ||
+                    recoveryMetadata.phase === 'http-fallback'
+                      ? recoveryMetadata.durationMs
+                      : undefined;
+                  websocketDiagnosticsPatch.runtimeReplayRecoveryCount =
+                    runtimeReplayRecoveryCountRef.current;
+                  websocketDiagnosticsPatch.runtimeSnapshotRecoveryCount =
+                    runtimeSnapshotRecoveryCountRef.current;
+                }
+              } else {
+                const hasExactLegacyReady =
+                  isSafeRuntimeVersion(payload.runtime_version) &&
+                  snapshotVersionRef.current !== null &&
+                  payload.runtime_version === snapshotVersionRef.current;
+                if (!hasExactLegacyReady) {
+                  requestLegacyResync('client_resync_scheduled', 'ready_version_mismatch');
+                  return;
+                }
+                if (downgradeCandidate) {
+                  runtimeAckScheduler.reset();
+                  runtimeStreamIdRef.current = null;
+                  websocketDiagnosticsPatch.runtimeStreamId = undefined;
+                }
+                awaitingLegacyRuntimeBootstrapRef.current = false;
+                if (payload.runtime_identity !== undefined) {
+                  runtimeIdentityRef.current = payload.runtime_identity;
+                }
+                if (payload.alert_version !== undefined) {
+                  alertVersionRef.current = payload.alert_version;
+                }
+              }
+              if (payload.runtime_identity !== undefined) {
+                websocketDiagnosticsPatch.lastAppliedRuntimeIdentity = payload.runtime_identity;
+              }
+              websocketDiagnosticsPatch.lastRejectedDeltaReason = undefined;
+              recordCanvasDiagnosticEvent({
+                level: 'info',
+                source: 'websocket',
+                event: 'websocket.ready',
+                message: 'Canvas WebSocket runtime state already current',
+                metadata: {
+                  runtimeVersion: payload.runtime_version,
+                  runtimeIdentity: payload.runtime_identity,
+                  alertVersion: payload.alert_version,
+                },
+              });
+            } else if (message.type === 'snapshot') {
+              const payload = (message as SnapshotWSMessage).payload;
+              const currentVersion = snapshotVersionRef.current;
+              const hasRuntimeStreamField = payload.runtime_stream_id !== undefined;
+              const incomingStreamId = payload.runtime_stream_id?.trim();
+              const hasIncomingRuntimeStream =
+                incomingStreamId !== undefined && incomingStreamId.length > 0;
+              const hasSafeIncomingVersion = isSafeRuntimeVersion(payload.version);
+              const isActiveRuntimeRecovery =
+                runtimeRecoveryStateRef.current.phase === 'stream' ||
+                runtimeRecoveryStateRef.current.phase === 'http-fallback';
+              const hasValidIncomingCursor = hasIncomingRuntimeStream && hasSafeIncomingVersion;
+              if (isActiveRuntimeRecovery && !hasValidIncomingCursor) {
+                websocketDiagnosticsPatch.lastRejectedDeltaReason = 'invalid_snapshot_cursor';
+                recordCanvasDiagnosticEvent({
+                  level: 'warn',
+                  source: 'runtime',
+                  event: 'runtime.snapshot.rejected',
+                  message: 'Runtime recovery snapshot rejected because its cursor is invalid',
+                  metadata: {
+                    version: payload.version,
+                    runtimeStreamId: payload.runtime_stream_id,
                   },
                 });
-              }
-            } else {
-              const hasExactLegacyReady =
-                payload.runtime_version !== undefined &&
-                Number.isSafeInteger(payload.runtime_version) &&
-                payload.runtime_version >= 0 &&
-                snapshotVersionRef.current !== null &&
-                payload.runtime_version === snapshotVersionRef.current;
-              if (!hasExactLegacyReady) {
-                requestLegacyResync('client_resync_scheduled', 'ready_version_mismatch');
                 return;
               }
-              if (downgradeCandidate) {
+              if (hasRuntimeStreamField && !hasIncomingRuntimeStream) {
+                requestRuntimeRecovery('invalid_snapshot_cursor', payload.version, true);
+                return;
+              }
+              if (hasIncomingRuntimeStream && !hasSafeIncomingVersion) {
+                requestRuntimeRecovery('invalid_snapshot_cursor', null, true);
+                return;
+              }
+              const isLegacyDowngrade =
+                !isActiveRuntimeRecovery &&
+                runtimeStreamIdRef.current !== null &&
+                !hasIncomingRuntimeStream;
+              const hasDifferentRuntimeLineage =
+                (hasIncomingRuntimeStream && incomingStreamId !== runtimeStreamIdRef.current) ||
+                isLegacyDowngrade;
+              if (
+                !hasDifferentRuntimeLineage &&
+                shouldIgnoreStaleRuntimeSnapshot(
+                  payload.version,
+                  currentVersion,
+                  hasRuntimeSnapshotRef.current,
+                )
+              ) {
+                recordIgnoredStaleRuntimeSnapshot({
+                  version: payload.version!,
+                  currentVersion: currentVersion!,
+                  runtimeIdentity: payload.runtime_identity,
+                });
+                return;
+              }
+              hasRuntimeSnapshotRef.current = true;
+              awaitingLegacyRuntimeBootstrapRef.current = false;
+              if (hasIncomingRuntimeStream) {
+                if (runtimeStreamIdRef.current !== incomingStreamId) {
+                  runtimeAckScheduler.reset();
+                }
+                runtimeStreamIdRef.current = incomingStreamId;
+              } else if (isLegacyDowngrade) {
                 runtimeAckScheduler.reset();
                 runtimeStreamIdRef.current = null;
-                updateCanvasDiagnosticsState({
-                  websocket: {
-                    runtimeStreamId: undefined,
-                  },
-                });
               }
-              awaitingLegacyRuntimeBootstrapRef.current = false;
+              snapshotVersionRef.current = payload.version;
+              runtimeIdentityRef.current = payload.runtime_identity ?? null;
+              const snapshotCursor = getAppliedRuntimeCursor();
+              if (
+                snapshotCursor !== null &&
+                (runtimeRecoveryStateRef.current.phase === 'stream' ||
+                  runtimeRecoveryStateRef.current.phase === 'http-fallback')
+              ) {
+                const appliedSnapshot = applyRuntimeRecoverySnapshot(
+                  runtimeRecoveryStateRef.current,
+                  snapshotCursor,
+                );
+                runtimeRecoveryStateRef.current = appliedSnapshot.state;
+                if (
+                  (appliedSnapshot.state.phase === 'stream' ||
+                    appliedSnapshot.state.phase === 'http-fallback') &&
+                  runtimeRecoveryModeRef.current === null
+                ) {
+                  runtimeRecoveryModeRef.current = 'snapshot';
+                }
+              }
+              websocketDiagnosticsPatch.lastAppliedSnapshotVersion =
+                payload.version === null ? undefined : String(payload.version);
               if (payload.runtime_identity !== undefined) {
-                runtimeIdentityRef.current = payload.runtime_identity;
+                websocketDiagnosticsPatch.lastAppliedRuntimeIdentity = payload.runtime_identity;
               }
-              if (payload.alert_version !== undefined) {
-                alertVersionRef.current = payload.alert_version;
-              }
-            }
-            updateCanvasDiagnosticsState({
-              websocket: {
-                ...(payload.runtime_identity !== undefined
-                  ? { lastAppliedRuntimeIdentity: payload.runtime_identity }
-                  : {}),
-                lastRejectedDeltaReason: undefined,
-              },
-            });
-            recordCanvasDiagnosticEvent({
-              level: 'info',
-              source: 'websocket',
-              event: 'websocket.ready',
-              message: 'Canvas WebSocket runtime state already current',
-              metadata: {
-                runtimeVersion: payload.runtime_version,
-                runtimeIdentity: payload.runtime_identity,
-                alertVersion: payload.alert_version,
-              },
-            });
-          } else if (message.type === 'snapshot') {
-            const payload = (message as SnapshotWSMessage).payload;
-            const currentVersion = snapshotVersionRef.current;
-            const hasRuntimeStreamField = payload.runtime_stream_id !== undefined;
-            const incomingStreamId = payload.runtime_stream_id?.trim();
-            const hasIncomingRuntimeStream =
-              incomingStreamId !== undefined && incomingStreamId.length > 0;
-            const hasSafeIncomingVersion =
-              payload.version !== null &&
-              Number.isSafeInteger(payload.version) &&
-              payload.version >= 0;
-            const isActiveRuntimeRecovery =
-              runtimeRecoveryStateRef.current.phase === 'stream' ||
-              runtimeRecoveryStateRef.current.phase === 'http-fallback';
-            const hasValidIncomingCursor = hasIncomingRuntimeStream && hasSafeIncomingVersion;
-            if (isActiveRuntimeRecovery && !hasValidIncomingCursor) {
-              updateCanvasDiagnosticsState({
-                websocket: {
-                  lastRejectedDeltaReason: 'invalid_snapshot_cursor',
-                },
-              });
+              websocketDiagnosticsPatch.runtimeStreamId = runtimeStreamIdRef.current ?? undefined;
+              websocketDiagnosticsPatch.runtimeRecoveryPhase =
+                runtimeRecoveryStateRef.current.phase;
+              websocketDiagnosticsPatch.lastRejectedDeltaReason = undefined;
               recordCanvasDiagnosticEvent({
-                level: 'warn',
+                level: 'info',
                 source: 'runtime',
-                event: 'runtime.snapshot.rejected',
-                message: 'Runtime recovery snapshot rejected because its cursor is invalid',
+                event: 'runtime.snapshot.applied',
+                message: 'Runtime snapshot applied',
                 metadata: {
                   version: payload.version,
-                  runtimeStreamId: payload.runtime_stream_id,
+                  deviceCount: countOwnKeys(payload.snapshot.devices),
+                  linkCount: countOwnKeys(payload.snapshot.links),
+                  runtimeIdentity: payload.runtime_identity,
                 },
               });
-              return;
-            }
-            if (hasRuntimeStreamField && !hasIncomingRuntimeStream) {
-              requestRuntimeRecovery('invalid_snapshot_cursor', payload.version, true);
-              return;
-            }
-            if (hasIncomingRuntimeStream && !hasSafeIncomingVersion) {
-              requestRuntimeRecovery('invalid_snapshot_cursor', null, true);
-              return;
-            }
-            const isLegacyDowngrade =
-              !isActiveRuntimeRecovery &&
-              runtimeStreamIdRef.current !== null &&
-              !hasIncomingRuntimeStream;
-            const hasDifferentRuntimeLineage =
-              (hasIncomingRuntimeStream && incomingStreamId !== runtimeStreamIdRef.current) ||
-              isLegacyDowngrade;
-            if (
-              !hasDifferentRuntimeLineage &&
-              shouldIgnoreStaleRuntimeSnapshot(
-                payload.version,
-                currentVersion,
-                hasRuntimeSnapshotRef.current,
-              )
-            ) {
-              recordIgnoredStaleRuntimeSnapshot({
-                version: payload.version!,
-                currentVersion: currentVersion!,
-                runtimeIdentity: payload.runtime_identity,
-              });
-              return;
-            }
-            hasRuntimeSnapshotRef.current = true;
-            awaitingLegacyRuntimeBootstrapRef.current = false;
-            if (hasIncomingRuntimeStream) {
-              if (runtimeStreamIdRef.current !== incomingStreamId) {
-                runtimeAckScheduler.reset();
+              publishRuntimeSnapshot(payload.snapshot);
+              runtimeAckScheduler.schedule(getAppliedRuntimeCursor());
+            } else if (message.type === 'runtime_replay') {
+              const payload = (message as RuntimeReplayWSMessage).payload;
+              const cursor = getAppliedRuntimeCursor();
+              const currentSnapshot = snapshotStateRef.current;
+              if (cursor === null || currentSnapshot === null) {
+                requestRuntimeRecovery('missing_base_snapshot', payload.version, true);
+                return;
               }
-              runtimeStreamIdRef.current = incomingStreamId;
-            } else if (isLegacyDowngrade) {
-              runtimeAckScheduler.reset();
-              runtimeStreamIdRef.current = null;
-            }
-            snapshotVersionRef.current = payload.version;
-            runtimeIdentityRef.current = payload.runtime_identity ?? null;
-            const snapshotCursor = getAppliedRuntimeCursor();
-            if (
-              snapshotCursor !== null &&
-              (runtimeRecoveryStateRef.current.phase === 'stream' ||
-                runtimeRecoveryStateRef.current.phase === 'http-fallback')
-            ) {
-              const appliedSnapshot = applyRuntimeRecoverySnapshot(
-                runtimeRecoveryStateRef.current,
-                snapshotCursor,
-              );
-              runtimeRecoveryStateRef.current = appliedSnapshot.state;
+              const replayDecision = classifyRuntimeReplay(cursor, payload);
+              if (replayDecision.kind === 'reject') {
+                requestRuntimeRecovery(replayDecision.reason, payload.version, true);
+                return;
+              }
+
+              snapshotVersionRef.current = replayDecision.cursor.version;
               if (
-                (appliedSnapshot.state.phase === 'stream' ||
-                  appliedSnapshot.state.phase === 'http-fallback') &&
+                (runtimeRecoveryStateRef.current.phase === 'stream' ||
+                  runtimeRecoveryStateRef.current.phase === 'http-fallback') &&
                 runtimeRecoveryModeRef.current === null
               ) {
-                runtimeRecoveryModeRef.current = 'snapshot';
+                runtimeRecoveryModeRef.current = 'replay';
               }
-            }
-            updateCanvasDiagnosticsState({
-              websocket: {
-                lastAppliedSnapshotVersion:
-                  payload.version === null ? undefined : String(payload.version),
-                ...(payload.runtime_identity !== undefined
-                  ? { lastAppliedRuntimeIdentity: payload.runtime_identity }
-                  : {}),
-                runtimeStreamId: runtimeStreamIdRef.current ?? undefined,
-                runtimeRecoveryPhase: runtimeRecoveryStateRef.current.phase,
-                lastRejectedDeltaReason: undefined,
-              },
-            });
-            recordCanvasDiagnosticEvent({
-              level: 'info',
-              source: 'runtime',
-              event: 'runtime.snapshot.applied',
-              message: 'Runtime snapshot applied',
-              metadata: {
-                version: payload.version,
-                deviceCount: Object.keys(payload.snapshot.devices).length,
-                linkCount: Object.keys(payload.snapshot.links).length,
-                runtimeIdentity: payload.runtime_identity,
-              },
-            });
-            publishRuntimeSnapshot(payload.snapshot);
-            runtimeAckScheduler.schedule(getAppliedRuntimeCursor());
-          } else if (message.type === 'runtime_replay') {
-            const payload = (message as RuntimeReplayWSMessage).payload;
-            const cursor = getAppliedRuntimeCursor();
-            const currentSnapshot = snapshotStateRef.current;
-            if (cursor === null || currentSnapshot === null) {
-              requestRuntimeRecovery('missing_base_snapshot', payload.version, true);
-              return;
-            }
-            const replayDecision = classifyRuntimeReplay(cursor, payload);
-            if (replayDecision.kind === 'reject') {
-              requestRuntimeRecovery(replayDecision.reason, payload.version, true);
-              return;
-            }
-
-            snapshotVersionRef.current = replayDecision.cursor.version;
-            if (
-              (runtimeRecoveryStateRef.current.phase === 'stream' ||
-                runtimeRecoveryStateRef.current.phase === 'http-fallback') &&
-              runtimeRecoveryModeRef.current === null
-            ) {
-              runtimeRecoveryModeRef.current = 'replay';
-            }
-            const nextSnapshot = mergeRuntimeDeltaPatch(currentSnapshot, payload.delta);
-            updateCanvasDiagnosticsState({
-              websocket: {
-                lastAppliedDeltaVersion: String(replayDecision.cursor.version),
-                runtimeStreamId: replayDecision.cursor.streamId,
-                runtimeRecoveryPhase: runtimeRecoveryStateRef.current.phase,
-                lastRejectedDeltaReason: undefined,
-              },
-            });
-            recordCanvasDiagnosticEvent({
-              level: 'debug',
-              source: 'runtime',
-              event: 'runtime.replay.applied',
-              message: 'Runtime replay applied',
-              metadata: {
-                fromVersion: payload.from_version,
-                version: payload.version,
-                deviceCount: Object.keys(payload.delta.devices).length,
-                linkCount: Object.keys(payload.delta.links).length,
-              },
-            });
-            publishRuntimeSnapshot(nextSnapshot);
-            runtimeAckScheduler.schedule(replayDecision.cursor);
-          } else if (message.type === 'snapshot_delta' || message.type === 'runtime_delta') {
-            const payload =
-              message.type === 'runtime_delta'
-                ? (message as RuntimeDeltaWSMessage).payload
-                : (message as SnapshotDeltaWSMessage).payload;
-            const incomingRuntimeStreamId =
-              message.type === 'runtime_delta'
-                ? (payload as RuntimeDeltaWSMessage['payload']).runtime_stream_id
-                : undefined;
-            if (awaitingLegacyRuntimeBootstrapRef.current) {
-              return;
-            }
-            if (runtimeRecoveryStateRef.current.phase !== 'idle') {
-              requestRuntimeRecovery(
-                runtimeRecoveryStateRef.current.phase === 'stream'
-                  ? runtimeRecoveryStateRef.current.reason
-                  : 'runtime_recovery_in_progress',
-                payload.version ?? null,
-                true,
+              const nextSnapshot = mergeRuntimeDeltaPatch(currentSnapshot, payload.delta);
+              websocketDiagnosticsPatch.lastAppliedDeltaVersion = String(
+                replayDecision.cursor.version,
               );
-              return;
-            }
-
-            const deltaDecision = classifyRuntimeDelta(message.type, payload, {
-              currentVersion: snapshotVersionRef.current,
-              currentStreamId: runtimeStreamIdRef.current,
-              hasRuntimeSnapshot: hasRuntimeSnapshotRef.current,
-            });
-            if (deltaDecision.kind === 'request_resync') {
-              if (runtimeStreamIdRef.current !== null || incomingRuntimeStreamId !== undefined) {
+              websocketDiagnosticsPatch.runtimeStreamId = replayDecision.cursor.streamId;
+              websocketDiagnosticsPatch.runtimeRecoveryPhase =
+                runtimeRecoveryStateRef.current.phase;
+              websocketDiagnosticsPatch.lastRejectedDeltaReason = undefined;
+              recordCanvasDiagnosticEvent({
+                level: 'debug',
+                source: 'runtime',
+                event: 'runtime.replay.applied',
+                message: 'Runtime replay applied',
+                metadata: {
+                  fromVersion: payload.from_version,
+                  version: payload.version,
+                  deviceCount: countOwnKeys(payload.delta.devices),
+                  linkCount: countOwnKeys(payload.delta.links),
+                },
+              });
+              publishRuntimeSnapshot(nextSnapshot);
+              runtimeAckScheduler.schedule(replayDecision.cursor);
+            } else if (message.type === 'snapshot_delta' || message.type === 'runtime_delta') {
+              const payload =
+                message.type === 'runtime_delta'
+                  ? (message as RuntimeDeltaWSMessage).payload
+                  : (message as SnapshotDeltaWSMessage).payload;
+              const incomingRuntimeStreamId =
+                message.type === 'runtime_delta'
+                  ? (payload as RuntimeDeltaWSMessage['payload']).runtime_stream_id
+                  : undefined;
+              if (awaitingLegacyRuntimeBootstrapRef.current) {
+                return;
+              }
+              if (runtimeRecoveryStateRef.current.phase !== 'idle') {
                 requestRuntimeRecovery(
-                  deltaDecision.diagnosticReason,
+                  runtimeRecoveryStateRef.current.phase === 'stream'
+                    ? runtimeRecoveryStateRef.current.reason
+                    : 'runtime_recovery_in_progress',
                   payload.version ?? null,
                   true,
                 );
-              } else {
-                requestLegacyResync(deltaDecision.payloadReason, deltaDecision.diagnosticReason);
+                return;
               }
-              return;
-            }
-            if (deltaDecision.kind === 'ignore_stale') {
-              recordIgnoredStaleRuntimeDelta({
-                messageType: deltaDecision.messageType,
-                baseVersion: deltaDecision.baseVersion,
-                version: deltaDecision.version,
-                currentVersion: deltaDecision.currentVersion,
+
+              const deltaDecision = classifyRuntimeDelta(message.type, payload, {
+                currentVersion: snapshotVersionRef.current,
+                currentStreamId: runtimeStreamIdRef.current,
+                hasRuntimeSnapshot: hasRuntimeSnapshotRef.current,
               });
-              return;
-            }
-            if (deltaDecision.kind === 'reject_missing_unversioned_base') {
-              recordCanvasDiagnosticEvent({
-                level: 'warn',
-                source: 'runtime',
-                event: 'runtime.delta.rejected',
-                message: 'Runtime delta rejected because no base snapshot is available',
-                metadata: {
-                  reason: 'missing_base_snapshot',
-                },
-              });
-              return;
-            }
-            if (deltaDecision.kind === 'apply_versioned') {
-              snapshotVersionRef.current = deltaDecision.nextVersion;
-              if (deltaDecision.runtimeIdentity !== undefined) {
-                runtimeIdentityRef.current = deltaDecision.runtimeIdentity;
-              }
-              updateCanvasDiagnosticsState({
-                websocket: {
-                  lastAppliedDeltaVersion: String(deltaDecision.nextVersion),
-                  ...(deltaDecision.runtimeIdentity !== undefined
-                    ? { lastAppliedRuntimeIdentity: deltaDecision.runtimeIdentity }
-                    : {}),
-                  lastRejectedDeltaReason: undefined,
-                },
-              });
-            }
-            recordCanvasDiagnosticEvent({
-              level: 'debug',
-              source: 'runtime',
-              event: 'runtime.delta.applied',
-              message: 'Runtime delta applied',
-              metadata: {
-                type: message.type,
-                baseVersion: payload.base_version,
-                version: payload.version,
-                deviceCount: Object.keys(payload.delta.devices).length,
-                linkCount: Object.keys(payload.delta.links).length,
-                runtimeIdentity: payload.runtime_identity,
-              },
-            });
-            const currentSnapshot = snapshotStateRef.current;
-            if (currentSnapshot === null) {
-              return;
-            }
-            const nextSnapshot =
-              message.type === 'runtime_delta'
-                ? mergeRuntimeDeltaPatch(
-                    currentSnapshot,
-                    (payload as RuntimeDeltaWSMessage['payload']).delta,
-                  )
-                : mergeSnapshotDelta(
-                    currentSnapshot,
-                    (payload as SnapshotDeltaWSMessage['payload']).delta,
+              if (deltaDecision.kind === 'request_resync') {
+                if (runtimeStreamIdRef.current !== null || incomingRuntimeStreamId !== undefined) {
+                  requestRuntimeRecovery(
+                    deltaDecision.diagnosticReason,
+                    payload.version ?? null,
+                    true,
                   );
-            publishRuntimeSnapshot(nextSnapshot);
-            if (deltaDecision.kind === 'apply_versioned') {
-              runtimeAckScheduler.schedule(getAppliedRuntimeCursor());
-            }
-          } else if (message.type === 'prometheus_status') {
-            const payload = message.payload as PrometheusStatusPayload;
-            const nextStatus = payload as PrometheusStatusPayload & {
-              status?: unknown;
-              checkedAt?: unknown;
-            };
-            setPrometheusStatus((prev) => {
-              const prevStatus = prev as
-                | (PrometheusStatusPayload & {
-                    status?: unknown;
-                    checkedAt?: unknown;
-                  })
-                | null;
-              if (
-                prev &&
-                prevStatus?.status === nextStatus.status &&
-                prevStatus?.checkedAt === nextStatus.checkedAt &&
-                prev?.error === nextStatus.error &&
-                prev?.available === nextStatus.available &&
-                prev?.enabled === nextStatus.enabled
-              ) {
-                return prev;
+                } else {
+                  requestLegacyResync(deltaDecision.payloadReason, deltaDecision.diagnosticReason);
+                }
+                return;
               }
-              return nextStatus;
-            });
-            updateCanvasDiagnosticsState({
-              runtime: {
+              if (deltaDecision.kind === 'ignore_stale') {
+                recordIgnoredStaleRuntimeDelta({
+                  messageType: deltaDecision.messageType,
+                  baseVersion: deltaDecision.baseVersion,
+                  version: deltaDecision.version,
+                  currentVersion: deltaDecision.currentVersion,
+                });
+                return;
+              }
+              if (deltaDecision.kind === 'reject_missing_unversioned_base') {
+                recordCanvasDiagnosticEvent({
+                  level: 'warn',
+                  source: 'runtime',
+                  event: 'runtime.delta.rejected',
+                  message: 'Runtime delta rejected because no base snapshot is available',
+                  metadata: {
+                    reason: 'missing_base_snapshot',
+                  },
+                });
+                return;
+              }
+              if (deltaDecision.kind === 'apply_versioned') {
+                snapshotVersionRef.current = deltaDecision.nextVersion;
+                if (deltaDecision.runtimeIdentity !== undefined) {
+                  runtimeIdentityRef.current = deltaDecision.runtimeIdentity;
+                  websocketDiagnosticsPatch.lastAppliedRuntimeIdentity =
+                    deltaDecision.runtimeIdentity;
+                }
+                websocketDiagnosticsPatch.lastAppliedDeltaVersion = String(
+                  deltaDecision.nextVersion,
+                );
+                websocketDiagnosticsPatch.lastRejectedDeltaReason = undefined;
+              }
+              recordCanvasDiagnosticEvent({
+                level: 'debug',
+                source: 'runtime',
+                event: 'runtime.delta.applied',
+                message: 'Runtime delta applied',
+                metadata: {
+                  type: message.type,
+                  baseVersion: payload.base_version,
+                  version: payload.version,
+                  deviceCount: countOwnKeys(payload.delta.devices),
+                  linkCount: countOwnKeys(payload.delta.links),
+                  runtimeIdentity: payload.runtime_identity,
+                },
+              });
+              const currentSnapshot = snapshotStateRef.current;
+              if (currentSnapshot === null) {
+                return;
+              }
+              const nextSnapshot =
+                message.type === 'runtime_delta'
+                  ? mergeRuntimeDeltaPatch(
+                      currentSnapshot,
+                      (payload as RuntimeDeltaWSMessage['payload']).delta,
+                    )
+                  : mergeSnapshotDelta(
+                      currentSnapshot,
+                      (payload as SnapshotDeltaWSMessage['payload']).delta,
+                    );
+              publishRuntimeSnapshot(nextSnapshot);
+              if (deltaDecision.kind === 'apply_versioned') {
+                runtimeAckScheduler.schedule(getAppliedRuntimeCursor());
+              }
+            } else if (message.type === 'prometheus_status') {
+              const payload = message.payload as PrometheusStatusPayload;
+              const nextStatus = payload as PrometheusStatusPayload & {
+                status?: unknown;
+                checkedAt?: unknown;
+              };
+              setPrometheusStatus((prev) => {
+                const prevStatus = prev as
+                  | (PrometheusStatusPayload & {
+                      status?: unknown;
+                      checkedAt?: unknown;
+                    })
+                  | null;
+                if (
+                  prev &&
+                  prevStatus?.status === nextStatus.status &&
+                  prevStatus?.checkedAt === nextStatus.checkedAt &&
+                  prev?.error === nextStatus.error &&
+                  prev?.available === nextStatus.available &&
+                  prev?.enabled === nextStatus.enabled
+                ) {
+                  return prev;
+                }
+                return nextStatus;
+              });
+              runtimeDiagnosticsPatch = {
                 prometheusStatus:
                   payload.enabled === false
                     ? 'disabled'
@@ -1264,86 +1476,78 @@ export function useWebSocket(
                       ? 'available'
                       : 'unavailable',
                 prometheusError: payload.error,
-              },
-            });
-          } else if (message.type === 'polling_health_changed') {
-            publishPollingHealth(message.payload as PollingHealthPayload);
-          } else if (message.type === 'alert') {
-            const payload = (message as AlertWSMessage).payload;
-            if (
-              payload.version !== undefined &&
-              alertVersionRef.current !== null &&
-              payload.version < alertVersionRef.current
-            ) {
-              return;
-            }
-            if (payload.version !== undefined) {
-              alertVersionRef.current = payload.version;
-            }
-            setAlerts((prev) =>
-              prev.length === 0 && payload.alerts.length === 0 ? prev : payload.alerts,
-            );
-          } else if (message.type === 'resync_required') {
-            const payload = (message as ResyncRequiredWSMessage).payload;
-            if (payload.strategy === 'stream') {
-              requestRuntimeRecovery(payload.reason, payload.target_version ?? null, false);
+              };
+            } else if (message.type === 'polling_health_changed') {
+              publishPollingHealth(message.payload as PollingHealthPayload);
+            } else if (message.type === 'alert') {
+              const payload = (message as AlertWSMessage).payload;
+              if (
+                payload.version !== undefined &&
+                alertVersionRef.current !== null &&
+                payload.version < alertVersionRef.current
+              ) {
+                return;
+              }
+              if (payload.version !== undefined) {
+                alertVersionRef.current = payload.version;
+              }
+              publishAlerts(payload.alerts);
+            } else if (message.type === 'resync_required') {
+              const payload = (message as ResyncRequiredWSMessage).payload;
+              if (payload.strategy === 'stream') {
+                requestRuntimeRecovery(payload.reason, payload.target_version ?? null, false);
+                recordCanvasDiagnosticEvent({
+                  level: 'warn',
+                  source: 'websocket',
+                  event: 'websocket.resync_required',
+                  message: 'Backend scheduled runtime stream recovery',
+                  metadata: { ...payload },
+                });
+                return;
+              }
+              awaitingLegacyRuntimeBootstrapRef.current = true;
+              resyncRequiredCountRef.current += 1;
+              websocketDiagnosticsPatch.resyncRequiredCount = resyncRequiredCountRef.current;
               recordCanvasDiagnosticEvent({
                 level: 'warn',
                 source: 'websocket',
                 event: 'websocket.resync_required',
-                message: 'Backend scheduled runtime stream recovery',
+                message: 'Backend requested a canvas runtime resync',
                 metadata: { ...payload },
               });
-              return;
+              resetAlertState();
+              dispatchBackendResyncRequired(payload);
+            } else if (message.type === 'device_import_topology_run_changed') {
+              window.dispatchEvent(
+                new CustomEvent('device-import-topology-run-changed', {
+                  detail: (message as DeviceImportTopologyRunChangedWSMessage).payload,
+                }),
+              );
+            } else if (message.type === 'topology_changed' || message.type === 'topology_delta') {
+              const topologyPayload =
+                message.type === 'topology_changed'
+                  ? (message as TopologyChangedWSMessage).payload
+                  : null;
+              topologyChangedCountRef.current += 1;
+              websocketDiagnosticsPatch.topologyChangedCount = topologyChangedCountRef.current;
+              recordCanvasDiagnosticEvent({
+                level: 'info',
+                source: 'topology',
+                event: 'topology.changed.received',
+                message: 'Topology change notification received',
+                metadata: {
+                  type: message.type,
+                  ...(topologyPayload ?? {}),
+                },
+              });
+              window.dispatchEvent(
+                new CustomEvent('topology-changed', {
+                  detail: topologyPayload,
+                }),
+              );
             }
-            awaitingLegacyRuntimeBootstrapRef.current = true;
-            resyncRequiredCountRef.current += 1;
-            updateCanvasDiagnosticsState({
-              websocket: {
-                resyncRequiredCount: resyncRequiredCountRef.current,
-              },
-            });
-            recordCanvasDiagnosticEvent({
-              level: 'warn',
-              source: 'websocket',
-              event: 'websocket.resync_required',
-              message: 'Backend requested a canvas runtime resync',
-              metadata: { ...payload },
-            });
-            resetAlertState();
-            dispatchBackendResyncRequired(payload);
-          } else if (message.type === 'device_import_topology_run_changed') {
-            window.dispatchEvent(
-              new CustomEvent('device-import-topology-run-changed', {
-                detail: (message as DeviceImportTopologyRunChangedWSMessage).payload,
-              }),
-            );
-          } else if (message.type === 'topology_changed' || message.type === 'topology_delta') {
-            const topologyPayload =
-              message.type === 'topology_changed'
-                ? (message as TopologyChangedWSMessage).payload
-                : null;
-            topologyChangedCountRef.current += 1;
-            updateCanvasDiagnosticsState({
-              websocket: {
-                topologyChangedCount: topologyChangedCountRef.current,
-              },
-            });
-            recordCanvasDiagnosticEvent({
-              level: 'info',
-              source: 'topology',
-              event: 'topology.changed.received',
-              message: 'Topology change notification received',
-              metadata: {
-                type: message.type,
-                ...(topologyPayload ?? {}),
-              },
-            });
-            window.dispatchEvent(
-              new CustomEvent('topology-changed', {
-                detail: topologyPayload,
-              }),
-            );
+          } finally {
+            flushMessageDiagnostics();
           }
         } catch (error) {
           console.error('Failed to parse WebSocket message', error);
@@ -1362,15 +1566,28 @@ export function useWebSocket(
             (typeof rawRuntimeStreamId === 'string' && rawRuntimeStreamId.trim().length > 0);
           if (
             hasProtocolV2Lineage &&
-            (messageType === 'runtime_delta' || messageType === 'runtime_replay')
+            (messageType === 'runtime_delta' ||
+              messageType === 'runtime_replay' ||
+              messageType === 'snapshot')
           ) {
             requestRuntimeRecovery(
-              'invalid_runtime_delta_payload',
-              typeof rawPayload?.version === 'number' ? rawPayload.version : null,
+              messageType === 'snapshot'
+                ? 'invalid_snapshot_payload'
+                : 'invalid_runtime_delta_payload',
+              isSafeRuntimeVersion(rawPayload?.version) ? rawPayload.version : null,
               true,
             );
-          } else if (messageType === 'runtime_delta' || messageType === 'snapshot_delta') {
-            requestLegacyResync('client_resync_scheduled', 'invalid_runtime_delta_payload');
+          } else if (
+            messageType === 'runtime_delta' ||
+            messageType === 'snapshot_delta' ||
+            messageType === 'snapshot'
+          ) {
+            requestLegacyResync(
+              'client_resync_scheduled',
+              messageType === 'snapshot'
+                ? 'invalid_snapshot_payload'
+                : 'invalid_runtime_delta_payload',
+            );
           }
         }
       };
@@ -1392,8 +1609,10 @@ export function useWebSocket(
           generation: runtimeRecoveryStateRef.current.generation,
         };
         runtimeRecoveryModeRef.current = null;
-        window.dispatchEvent(new Event(BACKEND_SESSION_CHECK_REQUIRED_EVENT));
-        setConnected(false);
+        if (hasOpenedCurrentSocket || reconnectAttemptRef.current === 0) {
+          window.dispatchEvent(new Event(BACKEND_SESSION_CHECK_REQUIRED_EVENT));
+        }
+        setConnectedIfTracked(false);
         updateCanvasDiagnosticsState({
           websocket: {
             connected: false,
@@ -1419,7 +1638,9 @@ export function useWebSocket(
       clearReconnectTimer();
       clearRuntimeRecoveryDeadline();
       abortRuntimeFallback();
-      setConnected(false);
+      reconnectAttemptRef.current = 0;
+      lastSubscribedDeviceIdRef.current = null;
+      setConnectedIfTracked(false);
       setReconnecting(false);
       hasRuntimeSnapshotRef.current = false;
       snapshotStateRef.current = null;
@@ -1429,12 +1650,13 @@ export function useWebSocket(
       snapshotVersionRef.current = null;
       runtimeStreamIdRef.current = null;
       runtimeIdentityRef.current = null;
+      runtimeRecoveryModeRef.current = null;
       updateCanvasDiagnosticsState({
         websocket: {
           connected: false,
         },
       });
-      resetAlertState();
+      resetAlertState(true);
       runtimeAckSchedulerRef.current?.cancel();
       runtimeAckSchedulerRef.current = null;
       runtimeRecoveryStateRef.current = {

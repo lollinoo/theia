@@ -13,24 +13,26 @@ import {
   type BulkBackupRunStatus,
   type BulkOperationStatus,
 } from '../types/api';
-import { recordField } from './parsers';
+import { finiteNumberField, recordField } from './parsers';
 
 // parseBackupFile normalizes backup file rows while preserving empty-string and zero defaults.
-export function parseBackupFile(data: Record<string, unknown>): BackupFile {
+export function parseBackupFile(value: unknown): BackupFile {
+  const data = recordField(value) ?? {};
   return {
     id: typeof data.id === 'string' ? data.id : '',
     job_id: typeof data.job_id === 'string' ? data.job_id : '',
     file_type: typeof data.file_type === 'string' ? data.file_type : '',
     file_name: typeof data.file_name === 'string' ? data.file_name : '',
     file_hash: typeof data.file_hash === 'string' ? data.file_hash : '',
-    size_bytes: typeof data.size_bytes === 'number' ? data.size_bytes : 0,
+    size_bytes: finiteNumberField(data, 'size_bytes'),
     created_at: typeof data.created_at === 'string' ? data.created_at : '',
   };
 }
 
 // parseBackupJob normalizes backup jobs and their nested files.
-export function parseBackupJob(data: Record<string, unknown>): BackupJob {
-  const status = data.status as string;
+export function parseBackupJob(value: unknown): BackupJob {
+  const data = recordField(value) ?? {};
+  const status = typeof data.status === 'string' ? data.status : '';
   const filesRaw = Array.isArray(data.files) ? data.files : [];
   return {
     id: typeof data.id === 'string' ? data.id : '',
@@ -41,7 +43,7 @@ export function parseBackupJob(data: Record<string, unknown>): BackupJob {
     error_message: typeof data.error_message === 'string' ? data.error_message : '',
     error_code: typeof data.error_code === 'string' ? data.error_code : undefined,
     created_at: typeof data.created_at === 'string' ? data.created_at : '',
-    files: filesRaw.map((file) => parseBackupFile(file as Record<string, unknown>)),
+    files: filesRaw.map(parseBackupFile),
   };
 }
 
@@ -68,7 +70,8 @@ const bulkBackupRunItemStatuses: BulkBackupRunItemStatus[] = [
 ];
 
 // parseBulkBackupRunItem normalizes one bulk-run item with the existing checking fallback.
-export function parseBulkBackupRunItem(data: Record<string, unknown>): BulkBackupRunItem {
+export function parseBulkBackupRunItem(value: unknown): BulkBackupRunItem {
+  const data = recordField(value) ?? {};
   const status = typeof data.status === 'string' ? data.status : '';
   return {
     id: typeof data.id === 'string' ? data.id : '',
@@ -80,8 +83,8 @@ export function parseBulkBackupRunItem(data: Record<string, unknown>): BulkBacku
       : 'checking',
     reason: typeof data.reason === 'string' ? data.reason : undefined,
     backup_job_id: typeof data.backup_job_id === 'string' ? data.backup_job_id : undefined,
-    file_count: typeof data.file_count === 'number' ? data.file_count : 0,
-    byte_count: typeof data.byte_count === 'number' ? data.byte_count : 0,
+    file_count: finiteNumberField(data, 'file_count'),
+    byte_count: finiteNumberField(data, 'byte_count'),
     created_at: typeof data.created_at === 'string' ? data.created_at : '',
     updated_at: typeof data.updated_at === 'string' ? data.updated_at : '',
     completed_at: typeof data.completed_at === 'string' ? data.completed_at : undefined,
@@ -89,7 +92,8 @@ export function parseBulkBackupRunItem(data: Record<string, unknown>): BulkBacku
 }
 
 // parseBulkBackupRun normalizes bulk-run counters, state, and nested items.
-export function parseBulkBackupRun(data: Record<string, unknown>): BulkBackupRun {
+export function parseBulkBackupRun(value: unknown): BulkBackupRun {
+  const data = recordField(value) ?? {};
   const status = typeof data.status === 'string' ? data.status : '';
   const items = Array.isArray(data.items) ? data.items : [];
   return {
@@ -97,17 +101,17 @@ export function parseBulkBackupRun(data: Record<string, unknown>): BulkBackupRun
     status: bulkBackupRunStatuses.includes(status as BulkBackupRunStatus)
       ? (status as BulkBackupRunStatus)
       : 'running',
-    batch_size: typeof data.batch_size === 'number' ? data.batch_size : 0,
-    total_count: typeof data.total_count === 'number' ? data.total_count : 0,
-    queued_count: typeof data.queued_count === 'number' ? data.queued_count : 0,
-    running_count: typeof data.running_count === 'number' ? data.running_count : 0,
-    completed_count: typeof data.completed_count === 'number' ? data.completed_count : 0,
-    success_count: typeof data.success_count === 'number' ? data.success_count : 0,
-    failed_count: typeof data.failed_count === 'number' ? data.failed_count : 0,
-    skipped_count: typeof data.skipped_count === 'number' ? data.skipped_count : 0,
-    cancelled_count: typeof data.cancelled_count === 'number' ? data.cancelled_count : 0,
-    file_count: typeof data.file_count === 'number' ? data.file_count : 0,
-    byte_count: typeof data.byte_count === 'number' ? data.byte_count : 0,
+    batch_size: finiteNumberField(data, 'batch_size'),
+    total_count: finiteNumberField(data, 'total_count'),
+    queued_count: finiteNumberField(data, 'queued_count'),
+    running_count: finiteNumberField(data, 'running_count'),
+    completed_count: finiteNumberField(data, 'completed_count'),
+    success_count: finiteNumberField(data, 'success_count'),
+    failed_count: finiteNumberField(data, 'failed_count'),
+    skipped_count: finiteNumberField(data, 'skipped_count'),
+    cancelled_count: finiteNumberField(data, 'cancelled_count'),
+    file_count: finiteNumberField(data, 'file_count'),
+    byte_count: finiteNumberField(data, 'byte_count'),
     current_device_id:
       typeof data.current_device_id === 'string' ? data.current_device_id : undefined,
     current_device_name:
@@ -119,20 +123,15 @@ export function parseBulkBackupRun(data: Record<string, unknown>): BulkBackupRun
     created_at: typeof data.created_at === 'string' ? data.created_at : '',
     started_at: typeof data.started_at === 'string' ? data.started_at : undefined,
     completed_at: typeof data.completed_at === 'string' ? data.completed_at : undefined,
-    items: items.map((item) => parseBulkBackupRunItem(item as Record<string, unknown>)),
+    items: items.map(parseBulkBackupRunItem),
   };
 }
 
 // parseBulkBackupRunResponse extracts the nullable run payload used by latest and conflict responses.
 export function parseBulkBackupRunResponse(payload: unknown): BulkBackupRun | null {
-  const data = (payload as Record<string, unknown>)?.data;
-  if (data === null || typeof data !== 'object') return null;
-  return parseBulkBackupRun(data as Record<string, unknown>);
-}
-
-// numericField reads numeric metadata fields with the existing zero fallback.
-function numericField(record: Record<string, unknown> | undefined, key: string): number {
-  return record && typeof record[key] === 'number' ? record[key] : 0;
+  const data = recordField(recordField(payload)?.data);
+  if (!data) return null;
+  return parseBulkBackupRun(data);
 }
 
 // booleanField reads boolean metadata fields with the existing false fallback.
@@ -149,29 +148,29 @@ export function parseBulkOperationStatus(payload: unknown): BulkOperationStatus 
 
   return {
     bulk_backup_run: {
-      max_devices: numericField(bulkBackupRun, 'max_devices'),
-      max_queued_jobs: numericField(bulkBackupRun, 'max_queued_jobs'),
-      batch_size: numericField(bulkBackupRun, 'batch_size'),
-      max_active_runs: numericField(bulkBackupRun, 'max_active_runs'),
+      max_devices: finiteNumberField(bulkBackupRun, 'max_devices'),
+      max_queued_jobs: finiteNumberField(bulkBackupRun, 'max_queued_jobs'),
+      batch_size: finiteNumberField(bulkBackupRun, 'batch_size'),
+      max_active_runs: finiteNumberField(bulkBackupRun, 'max_active_runs'),
       configurable_concurrency: booleanField(bulkBackupRun, 'configurable_concurrency'),
       distributed: booleanField(bulkBackupRun, 'distributed'),
-      distributed_max_active_runs: numericField(bulkBackupRun, 'distributed_max_active_runs'),
+      distributed_max_active_runs: finiteNumberField(bulkBackupRun, 'distributed_max_active_runs'),
       can_pause: booleanField(bulkBackupRun, 'can_pause'),
       can_resume: booleanField(bulkBackupRun, 'can_resume'),
       can_cancel: booleanField(bulkBackupRun, 'can_cancel'),
     },
     bulk_download: {
-      max_devices: numericField(bulkDownload, 'max_devices'),
-      max_files: numericField(bulkDownload, 'max_files'),
-      max_bytes: numericField(bulkDownload, 'max_bytes'),
-      max_concurrent_per_actor: numericField(bulkDownload, 'max_concurrent_per_actor'),
-      max_concurrent_global: numericField(bulkDownload, 'max_concurrent_global'),
+      max_devices: finiteNumberField(bulkDownload, 'max_devices'),
+      max_files: finiteNumberField(bulkDownload, 'max_files'),
+      max_bytes: finiteNumberField(bulkDownload, 'max_bytes'),
+      max_concurrent_per_actor: finiteNumberField(bulkDownload, 'max_concurrent_per_actor'),
+      max_concurrent_global: finiteNumberField(bulkDownload, 'max_concurrent_global'),
       distributed: booleanField(bulkDownload, 'distributed'),
-      distributed_max_concurrent_per_actor: numericField(
+      distributed_max_concurrent_per_actor: finiteNumberField(
         bulkDownload,
         'distributed_max_concurrent_per_actor',
       ),
-      distributed_max_concurrent_global: numericField(
+      distributed_max_concurrent_global: finiteNumberField(
         bulkDownload,
         'distributed_max_concurrent_global',
       ),
@@ -181,9 +180,10 @@ export function parseBulkOperationStatus(payload: unknown): BulkOperationStatus 
 
 // parseBackupFileContent normalizes inline content and accepts a caller-provided fallback URL.
 export function parseBackupFileContent(
-  data: Record<string, unknown>,
+  value: unknown,
   fallbackDownloadUrl: string,
 ): BackupFileContent {
+  const data = recordField(value) ?? {};
   const content = typeof data.content === 'string' ? data.content : '';
   const inline = data.inline !== false;
   const downloadURL =
@@ -197,8 +197,7 @@ export function parseBackupFileContent(
     inline,
     download_url: downloadURL,
     ...(reason ? { reason } : {}),
-    size_bytes: typeof data.size_bytes === 'number' ? data.size_bytes : 0,
-    max_inline_size_bytes:
-      typeof data.max_inline_size_bytes === 'number' ? data.max_inline_size_bytes : 0,
+    size_bytes: finiteNumberField(data, 'size_bytes'),
+    max_inline_size_bytes: finiteNumberField(data, 'max_inline_size_bytes'),
   };
 }

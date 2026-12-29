@@ -12,6 +12,7 @@ import {
   instanceBackupDownloadUrl,
   restoreInstanceBackup,
 } from './instanceBackup';
+import { parseInstanceBackup, parseRestoreReport } from './instanceBackupParsers';
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -198,7 +199,7 @@ describe('instance backup client', () => {
     ).rejects.toMatchObject({ name: 'RestoreOutcomeUnknownError' });
   });
 
-  it('keeps a dry-run gateway response as a normal request failure', async () => {
+  it('keeps a dry-run gateway response as a masked ServerError rather than an unknown outcome', async () => {
     vi.stubGlobal(
       'fetch',
       vi
@@ -212,9 +213,64 @@ describe('instance backup client', () => {
       await restoreInstanceBackup(new File(['archive'], 'backup.tar.gz'), true);
       throw new Error('expected dry-run restore to fail');
     } catch (error) {
-      expect(error).toBeInstanceOf(Error);
+      expect(error).toBeInstanceOf(ServerError);
       expect((error as Error).name).not.toBe('RestoreOutcomeUnknownError');
-      expect((error as Error).message).toContain('502');
     }
+  });
+
+  it('maps 409 conflicts and malformed 200 JSON responses on restoreInstanceBackup to ValidationError and forwards signal', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        mockResponse({ error: 'restore already running' }, { ok: false, status: 409 }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: () => Promise.reject(new SyntaxError('Unexpected token < in JSON')),
+        headers: new Headers(),
+      } as unknown as Response);
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      restoreInstanceBackup(
+        new File(['archive'], 'backup.tar.gz'),
+        true,
+        undefined,
+        controller.signal,
+      ),
+    ).rejects.toEqual(new ValidationError('restore already running'));
+    await expect(
+      restoreInstanceBackup(new File(['archive'], 'backup.tar.gz'), true),
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/v1/instance-backups/restore?dry_run=true',
+      expect.objectContaining({ signal: controller.signal }),
+    );
+  });
+
+  it('guards instance backup parsers against missing envelopes and non-finite numbers', () => {
+    expect(parseInstanceBackup(undefined)).toMatchObject({
+      id: '',
+      size_bytes: 0,
+      migration_version: 0,
+      status: 'running',
+      trigger: 'manual',
+    });
+    expect(
+      parseRestoreReport({
+        valid: true,
+        db_size_bytes: Number.NaN,
+        total_size_bytes: Number.POSITIVE_INFINITY,
+      }),
+    ).toMatchObject({
+      valid: true,
+      db_size_bytes: 0,
+      total_size_bytes: 0,
+    });
   });
 });

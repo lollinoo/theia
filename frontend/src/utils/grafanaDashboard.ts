@@ -14,6 +14,26 @@ export interface GrafanaMapContext {
 
 const placeholderPattern = /\{\{\s*(hostname|ip|map_name|map_id)\s*\}\}/g;
 
+/**
+ * Validates that a candidate URL uses an explicit http: or https: scheme with a non-empty host.
+ * Returns the canonical URL string if valid, or '' otherwise.
+ */
+export function sanitizeHttpUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return '';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 /** Resolves grafana dashboard url for the shared frontend utility layer. */
 export function resolveGrafanaDashboardUrl(
   config: GrafanaDashboardConfig | null,
@@ -21,19 +41,21 @@ export function resolveGrafanaDashboardUrl(
   mapContext: GrafanaMapContext,
   globalGrafanaUrl: string,
 ): string {
-  if (!device) return globalGrafanaUrl;
+  if (!device) return sanitizeHttpUrl(globalGrafanaUrl);
   const override = config?.device_overrides[device.id];
   if (override?.custom_url.trim()) {
-    return override.custom_url.trim();
+    return sanitizeHttpUrl(override.custom_url);
   }
 
   const profileId = override?.profile_id || config?.default_profile_id || '';
   const profile = config?.profiles.find((candidate) => candidate.id === profileId);
   if (profile) {
-    return renderGrafanaDashboardTemplate(profile.url_template, device, mapContext);
+    return sanitizeHttpUrl(
+      renderGrafanaDashboardTemplate(profile.url_template, device, mapContext),
+    );
   }
 
-  return globalGrafanaUrl;
+  return sanitizeHttpUrl(globalGrafanaUrl);
 }
 
 /** Renders grafana dashboard template for the shared frontend utility layer. */

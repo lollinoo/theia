@@ -2,6 +2,7 @@
  * Exercises use bridge health hook lifecycle behavior so refactors preserve the documented contract.
  */
 import { act, renderHook } from '@testing-library/react';
+import React, { type ReactNode, StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BRIDGE_HEALTH_TIMEOUT_MESSAGE,
@@ -194,5 +195,86 @@ describe('useBridgeHealth', () => {
       'http://localhost:9000/health',
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
+  });
+
+  it('completes health checks properly under React StrictMode remounts', async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      React.createElement(StrictMode, null, children);
+
+    const { result } = renderHook(() => useBridgeHealth('1337'), { wrapper });
+
+    act(() => {
+      result.current.checkBridgeHealth();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.bridgeRunning).toBe(true);
+    expect(result.current.bridgeChecked).toBe(true);
+    expect(result.current.bridgeError).toBeNull();
+  });
+
+  it('sanitizes malformed or adversarial bridge ports back to the default port', async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true });
+    const { result } = renderHook(() => useBridgeHealth('1337@attacker.tld#'));
+
+    act(() => {
+      result.current.checkBridgeHealth();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(global.fetch).toHaveBeenNthCalledWith(
+      1,
+      'http://localhost:1337/health',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+
+    act(() => {
+      result.current.checkBridgeHealth('9000/evil');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(global.fetch).toHaveBeenNthCalledWith(
+      2,
+      'http://localhost:1337/health',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it('aborts a previous in-flight check when superseded and on unmount', async () => {
+    const signals: AbortSignal[] = [];
+    (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(
+      (_input: string, init?: RequestInit) => {
+        if (init?.signal) {
+          signals.push(init.signal);
+        }
+        return new Promise(() => {});
+      },
+    );
+
+    const { result, unmount } = renderHook(() => useBridgeHealth('1337'));
+
+    act(() => {
+      result.current.checkBridgeHealth();
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+
+    act(() => {
+      result.current.checkBridgeHealth();
+    });
+    expect(signals).toHaveLength(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+
+    unmount();
+    expect(signals[1].aborted).toBe(true);
   });
 });

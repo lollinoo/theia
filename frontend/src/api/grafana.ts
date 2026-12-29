@@ -29,29 +29,35 @@ export interface PrometheusHealthResult {
 }
 
 // checkPrometheusHealth returns a normalized availability result instead of throwing UI errors.
-export async function checkPrometheusHealth(): Promise<PrometheusHealthResult> {
+export async function checkPrometheusHealth(signal?: AbortSignal): Promise<PrometheusHealthResult> {
   try {
-    const payload = await requestJSON('/api/v1/prometheus/health');
+    const payload = await requestJSON('/api/v1/prometheus/health', { signal });
     return parsePrometheusHealthPayload(payload);
   } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
     const message = error instanceof Error ? error.message : 'unknown error';
     return { available: false, url: '', error: message };
   }
 }
 
 // fetchGrafanaDashboardConfig loads dashboard profiles and device overrides.
-export async function fetchGrafanaDashboardConfig(): Promise<GrafanaDashboardConfig> {
+export async function fetchGrafanaDashboardConfig(
+  signal?: AbortSignal,
+): Promise<GrafanaDashboardConfig> {
   return parseGrafanaDashboardConfigResponse(
-    await requestJSON('/api/v1/grafana/dashboard-profiles'),
+    await requestJSON('/api/v1/grafana/dashboard-profiles', { signal }),
   );
 }
 
 // createGrafanaDashboardProfile creates one dashboard profile and returns the refreshed config.
 export async function createGrafanaDashboardProfile(
   payload: GrafanaDashboardProfilePayload,
+  signal?: AbortSignal,
 ): Promise<GrafanaDashboardConfig> {
   return parseGrafanaDashboardConfigResponse(
-    await requestJSONWithBody('/api/v1/grafana/dashboard-profiles', 'POST', payload),
+    await requestJSONWithBody('/api/v1/grafana/dashboard-profiles', 'POST', payload, { signal }),
   );
 }
 
@@ -59,21 +65,28 @@ export async function createGrafanaDashboardProfile(
 export async function updateGrafanaDashboardProfile(
   id: string,
   payload: GrafanaDashboardProfilePayload,
+  signal?: AbortSignal,
 ): Promise<GrafanaDashboardConfig> {
   return parseGrafanaDashboardConfigResponse(
     await requestJSONWithBody(
       `/api/v1/grafana/dashboard-profiles/${encodeURIComponent(id)}`,
       'PUT',
       payload,
+      { signal },
     ),
   );
 }
 
 // deleteGrafanaDashboardProfile removes one dashboard profile.
-export async function deleteGrafanaDashboardProfile(id: string): Promise<void> {
+export async function deleteGrafanaDashboardProfile(
+  id: string,
+  signal?: AbortSignal,
+): Promise<void> {
   await requestJSONWithBody(
     `/api/v1/grafana/dashboard-profiles/${encodeURIComponent(id)}`,
     'DELETE',
+    undefined,
+    { signal },
   );
 }
 
@@ -81,12 +94,14 @@ export async function deleteGrafanaDashboardProfile(id: string): Promise<void> {
 export async function saveDeviceGrafanaDashboardOverride(
   deviceId: string,
   payload: GrafanaDeviceOverridePayload,
+  signal?: AbortSignal,
 ): Promise<GrafanaDashboardConfig> {
   return parseGrafanaDashboardConfigResponse(
     await requestJSONWithBody(
       `/api/v1/grafana/device-overrides/${encodeURIComponent(deviceId)}`,
       'PUT',
       payload,
+      { signal },
     ),
   );
 }

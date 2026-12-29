@@ -9,7 +9,7 @@ import {
   exportCanvasDiagnostics,
   resetCanvasDiagnostics,
 } from '../components/canvas/canvasDiagnostics';
-import { usePositions } from './usePositions';
+import { flushAllPendingPositions, usePositions } from './usePositions';
 
 describe('usePositions diagnostics', () => {
   beforeEach(() => {
@@ -449,11 +449,9 @@ describe('usePositions diagnostics', () => {
     );
   });
 
-  it('flushes a displaced queued save to its original endpoint after a map switch', async () => {
+  it('does not resurrect a superseded displaced save for a previous endpoint after a map switch', async () => {
     const immediateSave = createDeferred<Response>();
-    vi.mocked(fetch)
-      .mockReturnValueOnce(immediateSave.promise)
-      .mockResolvedValueOnce(jsonResponse({ data: [] }));
+    vi.mocked(fetch).mockReturnValueOnce(immediateSave.promise);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { result, rerender } = renderHook(({ mapId }) => usePositions(mapId), {
       initialProps: { mapId: 'map-a' as string | null },
@@ -480,14 +478,7 @@ describe('usePositions diagnostics', () => {
       await flushMicrotasks();
     });
 
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(fetch).toHaveBeenLastCalledWith(
-      '/api/v1/canvas/maps/map-a/positions',
-      expect.objectContaining({
-        method: 'PUT',
-        body: JSON.stringify({ positions: queuedPositions }),
-      }),
-    );
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('uses the default positions endpoint when mapId is null', async () => {
@@ -880,6 +871,199 @@ describe('usePositions diagnostics', () => {
     });
 
     expect(result.current.positions).toBe(positionsRefAfterFirstSave);
+  });
+
+  it('skips host re-renders on savePositions and fetchPositions when trackState is false', async () => {
+    vi.mocked(fetch).mockResolvedValue(
+      jsonResponse({
+        data: [{ device_id: 'dev-1', x: 10, y: 20, pinned: true }],
+      }),
+    );
+    let renderCount = 0;
+    const { result } = renderHook(() => {
+      renderCount += 1;
+      return usePositions('map-1', { trackState: false });
+    });
+
+    expect(renderCount).toBe(1);
+
+    await act(async () => {
+      await result.current.fetchPositions();
+      await result.current.savePositions([{ device_id: 'dev-1', x: 100, y: 200, pinned: true }]);
+      await result.current.savePositionsImmediately([
+        { device_id: 'dev-2', x: 300, y: 400, pinned: false },
+      ]);
+    });
+
+    expect(renderCount).toBe(1);
+  });
+
+  it('isolates save tokens per endpoint across Map A -> Map B (save) -> Map A transitions and cross-map failures', async () => {
+    const mapAImmediate = createDeferred<Response>();
+    const mapAFailure = createDeferred<Response>();
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (init?.method === 'PUT' && input === '/api/v1/canvas/maps/map-a/positions') {
+        return mapAImmediate.promise;
+      }
+      return Promise.resolve(jsonResponse({ data: [] }));
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const { result, rerender } = renderHook(({ mapId }) => usePositions(mapId), {
+      initialProps: { mapId: 'map-a' as string | null },
+    });
+
+    // Start immediate save on Map A.
+    let mapASavePromise!: Promise<boolean>;
+    await act(async () => {
+      mapASavePromise = result.current.savePositionsImmediately([
+        { device_id: 'dev-a', x: 10, y: 20, pinned: true },
+      ]);
+      await Promise.resolve();
+    });
+
+    // Switch to Map B and save on Map B, then switch back to Map A before Map A's save completes.
+    rerender({ mapId: 'map-b' });
+    await act(async () => {
+      await result.current.savePositions([{ device_id: 'dev-b', x: 30, y: 40, pinned: false }]);
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    rerender({ mapId: 'map-a' });
+
+    let remainsCurrent = false;
+    await act(async () => {
+      mapAImmediate.resolve(jsonResponse({ data: [] }));
+      remainsCurrent = await mapASavePromise;
+    });
+    expect(remainsCurrent).toBe(true);
+
+    // Now test failure on Map A after switching to Map B and saving on Map B:
+    // Map A's failure event must still be recorded (not suppressed by Map B's token).
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (init?.method === 'PUT' && input === '/api/v1/canvas/maps/map-a/positions') {
+        return mapAFailure.promise;
+      }
+      return Promise.resolve(jsonResponse({ data: [] }));
+    });
+
+    await act(async () => {
+      await result.current.savePositions([{ device_id: 'dev-a2', x: 50, y: 60, pinned: true }]);
+    });
+    rerender({ mapId: 'map-b' });
+    await act(async () => {
+      await result.current.savePositions([{ device_id: 'dev-b2', x: 70, y: 80, pinned: false }]);
+    });
+
+    await act(async () => {
+      mapAFailure.resolve(errorResponse(500, 'server error', { error: 'map-a write failed' }));
+      await mapAFailure.promise;
+      await flushMicrotasks();
+    });
+
+    expect(consoleError).toHaveBeenCalled();
+    expect(exportCanvasDiagnostics().events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: 'positions.save.failed',
+          metadata: expect.objectContaining({
+            endpoint: '/api/v1/canvas/maps/map-a/positions',
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it('flushes pending saves on pagehide and visibilitychange(hidden) using keepalive when body < 60 KiB', async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ data: [] }));
+    const { result } = renderHook(() => usePositions('map-1'));
+
+    await act(async () => {
+      await result.current.savePositions([{ device_id: 'dev-1', x: 10, y: 20, pinned: true }]);
+    });
+    expect(fetch).not.toHaveBeenCalled();
+
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+      await flushMicrotasks();
+    });
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/v1/canvas/maps/map-1/positions',
+      expect.objectContaining({
+        method: 'PUT',
+        keepalive: true,
+      }),
+    );
+
+    // Queue another save and hide document via visibilitychange.
+    let visibilityState = 'hidden';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+
+    await act(async () => {
+      await result.current.savePositions([{ device_id: 'dev-2', x: 30, y: 40, pinned: true }]);
+    });
+
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushMicrotasks();
+    });
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenLastCalledWith(
+      '/api/v1/canvas/maps/map-1/positions',
+      expect.objectContaining({
+        method: 'PUT',
+        keepalive: true,
+      }),
+    );
+
+    // Oversized payloads (>= 60 KiB) omit keepalive so browsers do not reject them.
+    const largePositions = Array.from({ length: 1500 }, (_, i) => ({
+      device_id: `device-with-a-very-long-identifier-${String(i).padStart(5, '0')}`,
+      x: i,
+      y: i * 2,
+      pinned: true,
+    }));
+    await act(async () => {
+      await result.current.savePositions(largePositions);
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+      await flushMicrotasks();
+    });
+
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const thirdCallInit = vi.mocked(fetch).mock.calls[2]?.[1];
+    expect(thirdCallInit?.keepalive).toBeUndefined();
+
+    visibilityState = 'visible';
+  });
+
+  it('exposes flushPendingPositions and flushAllPendingPositions for pre-logout persistence', async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ data: [] }));
+    const { result } = renderHook(() => usePositions('map-logout'));
+
+    await act(async () => {
+      await result.current.savePositions([{ device_id: 'dev-1', x: 1, y: 2, pinned: true }]);
+    });
+    expect(fetch).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await flushAllPendingPositions();
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await result.current.savePositions([{ device_id: 'dev-2', x: 3, y: 4, pinned: false }]);
+    });
+    await act(async () => {
+      await result.current.flushPendingPositions();
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
 

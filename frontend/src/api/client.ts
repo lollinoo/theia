@@ -12,6 +12,7 @@ export * from './credentials';
 export * from './device';
 export * from './deviceImport';
 export {
+  ApiHttpError,
   RestoreEncryptionKeyRequiredError,
   ServerError,
   ValidationError,

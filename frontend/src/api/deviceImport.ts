@@ -1,5 +1,6 @@
 /** Typed, label-blind client for one-time Prometheus file-SD node imports. */
-import { ValidationError } from './errors';
+import { invalidateCanvasBootstrapCache } from './canvas';
+import { ApiHttpError, ValidationError } from './errors';
 import {
   multipartJSONErrorPayload,
   requestJSON,
@@ -517,25 +518,39 @@ function deviceImportFormData(
 const topologyRunPath = (runID: string) =>
   `/api/v1/admin/device-imports/topology-runs/${encodeURIComponent(runID)}`;
 
+const deviceImportLimitErrorMessage = 'Import files are limited to 2 MiB and 5,000 targets';
+
+function mapDeviceImportMultipartError(error: unknown): unknown {
+  if (error instanceof ApiHttpError && error.status === 413) {
+    return new ValidationError(deviceImportLimitErrorMessage);
+  }
+  return error;
+}
+
 /** Retrieves one actor-scoped durable topology import run. */
 export async function fetchDeviceImportTopologyRun(
   runID: string,
+  signal?: AbortSignal,
 ): Promise<DeviceImportTopologyRunSnapshot> {
-  return parseDeviceImportTopologyRunSnapshot(await requestJSON(topologyRunPath(runID)));
+  return parseDeviceImportTopologyRunSnapshot(
+    await requestJSON(topologyRunPath(runID), { signal }),
+  );
 }
 
 /** Retrieves the unfinished topology import for a map, returning null when none exists. */
 export async function fetchActiveDeviceImportTopologyRun(
   mapID: string,
+  signal?: AbortSignal,
 ): Promise<DeviceImportTopologyRunSnapshot | null> {
   try {
     const payload = await requestJSON(
       `/api/v1/admin/device-imports/topology-runs/active?map_id=${encodeURIComponent(mapID)}`,
+      { signal },
     );
     if (payload === null) return null;
     return parseDeviceImportTopologyRunSnapshot(payload);
   } catch (error) {
-    if (error instanceof Error && error.message.includes(' failed: 404 ')) {
+    if (error instanceof ApiHttpError && error.status === 404) {
       return null;
     }
     throw error;
@@ -546,60 +561,85 @@ export async function fetchActiveDeviceImportTopologyRun(
 export async function retryDeviceImportTopologyRun(
   runID: string,
   deviceIDs: string[] = [],
+  signal?: AbortSignal,
 ): Promise<void> {
-  await requestJSONWithBody(`${topologyRunPath(runID)}/retry`, 'POST', {
-    device_ids: deviceIDs,
-  });
+  await requestJSONWithBody(
+    `${topologyRunPath(runID)}/retry`,
+    'POST',
+    { device_ids: deviceIDs },
+    { signal },
+  );
+  invalidateCanvasBootstrapCache();
 }
 
 /** Leaves discovery running in the background while the operator uses the partial map. */
-export async function continueDeviceImportTopologyRun(runID: string): Promise<void> {
-  await requestJSONWithBody(`${topologyRunPath(runID)}/continue`, 'POST', {});
+export async function continueDeviceImportTopologyRun(
+  runID: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await requestJSONWithBody(`${topologyRunPath(runID)}/continue`, 'POST', {}, { signal });
 }
 
 /** Prevents a late automatic layout from overwriting the first manual canvas edit. */
-export async function markDeviceImportTopologyManualEdit(runID: string): Promise<void> {
-  await requestJSONWithBody(`${topologyRunPath(runID)}/manual-edit`, 'POST', {});
+export async function markDeviceImportTopologyManualEdit(
+  runID: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await requestJSONWithBody(`${topologyRunPath(runID)}/manual-edit`, 'POST', {}, { signal });
 }
 
 /** Applies positions and route resets in the backend's optimistic atomic transaction. */
 export async function applyDeviceImportTopologyLayout(
   runID: string,
   request: DeviceImportTopologyLayoutApply,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await requestJSONWithBody(`${topologyRunPath(runID)}/layout`, 'POST', request);
+  await requestJSONWithBody(`${topologyRunPath(runID)}/layout`, 'POST', request, { signal });
+  invalidateCanvasBootstrapCache();
 }
 
 /** Uploads the selected browser File for a side-effect-free preview. */
 export async function previewDeviceImport(
   configuration: DeviceImportConfiguration,
+  signal?: AbortSignal,
 ): Promise<DeviceImportPreview> {
-  const payload = await requestMultipartJSON(
-    '/api/v1/admin/device-imports/preview',
-    deviceImportFormData(configuration),
-  );
-  return parseDeviceImportPreview(payload);
+  try {
+    const payload = await requestMultipartJSON(
+      '/api/v1/admin/device-imports/preview',
+      deviceImportFormData(configuration),
+      { signal },
+    );
+    return parseDeviceImportPreview(payload);
+  } catch (error) {
+    throw mapDeviceImportMultipartError(error);
+  }
 }
 
 /** Resends the original browser File and preview digest for commit. */
 export async function commitDeviceImport(
   configuration: DeviceImportConfiguration,
   expectedFileDigest: string,
+  signal?: AbortSignal,
 ): Promise<DeviceImportCommitResult> {
   try {
     const payload = await requestMultipartJSON(
       '/api/v1/admin/device-imports/commit',
       deviceImportFormData(configuration, expectedFileDigest),
+      { signal },
     );
-    return parseDeviceImportCommitResult(payload);
+    const result = parseDeviceImportCommitResult(payload);
+    invalidateCanvasBootstrapCache();
+    return result;
   } catch (requestError) {
+    const mappedError = mapDeviceImportMultipartError(requestError);
     const payload = multipartJSONErrorPayload(requestError);
     if (payload !== undefined) {
       try {
         const partialResult = parseDeviceImportCommitResult(payload);
         if (partialResult.incomplete || partialResult.results.length > 0) {
+          invalidateCanvasBootstrapCache();
           const message =
-            requestError instanceof Error ? requestError.message : 'Failed to commit node import';
+            mappedError instanceof Error ? mappedError.message : 'Failed to commit node import';
           throw new DeviceImportPartialCommitError(message, partialResult);
         }
       } catch (parseError) {
@@ -608,6 +648,6 @@ export async function commitDeviceImport(
         }
       }
     }
-    throw requestError;
+    throw mappedError;
   }
 }

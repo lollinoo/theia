@@ -44,28 +44,38 @@ export interface ResetPasswordPayload {
 }
 
 // fetchCurrentUser loads the current password session without adding legacy bearer headers.
-export async function fetchCurrentUser(): Promise<AuthSession> {
-  return parseAuthSession(await requestJSON('/api/v1/auth/me'));
+export async function fetchCurrentUser(signal?: AbortSignal): Promise<AuthSession> {
+  return parseAuthSession(await requestJSON('/api/v1/auth/me', { signal }));
 }
 
 // loginUser starts a password session using the public login endpoint.
-export async function loginUser(payload: LoginPayload): Promise<AuthSession> {
-  return parseAuthSession(await requestJSONWithBody('/api/v1/auth/login', 'POST', payload));
+export async function loginUser(payload: LoginPayload, signal?: AbortSignal): Promise<AuthSession> {
+  return parseAuthSession(
+    await requestJSONWithBody('/api/v1/auth/login', 'POST', payload, { signal }),
+  );
 }
 
 // logoutUser ends the current password session and returns the unauthenticated session envelope.
-export async function logoutUser(): Promise<AuthSession> {
-  return parseAuthSession(await requestJSONWithBody('/api/v1/auth/logout', 'POST'));
+export async function logoutUser(signal?: AbortSignal): Promise<AuthSession> {
+  return parseAuthSession(
+    await requestJSONWithBody('/api/v1/auth/logout', 'POST', undefined, { signal }),
+  );
 }
 
 // changePassword updates the current password and preserves the returned session contract.
-export async function changePassword(payload: ChangePasswordPayload): Promise<AuthSession> {
+export async function changePassword(
+  payload: ChangePasswordPayload,
+  signal?: AbortSignal,
+): Promise<AuthSession> {
   return parseAuthSession(
-    await requestJSONWithBody('/api/v1/auth/password/change', 'POST', payload),
+    await requestJSONWithBody('/api/v1/auth/password/change', 'POST', payload, { signal }),
   );
 }
 
 // resetPasswordWithToken completes a public password reset token flow.
-export async function resetPasswordWithToken(payload: ResetPasswordPayload): Promise<void> {
-  await requestJSONWithBody('/api/v1/auth/password/reset', 'POST', payload);
+export async function resetPasswordWithToken(
+  payload: ResetPasswordPayload,
+  signal?: AbortSignal,
+): Promise<void> {
+  await requestJSONWithBody('/api/v1/auth/password/reset', 'POST', payload, { signal });
 }

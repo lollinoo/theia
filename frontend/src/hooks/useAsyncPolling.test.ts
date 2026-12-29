@@ -2,7 +2,7 @@
  * Exercises asynchronous polling lifecycle behavior.
  */
 
-import { act, renderHook } from '@testing-library/react';
+import { act, render, renderHook } from '@testing-library/react';
 import React, { type ReactNode, StrictMode, useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAsyncPolling } from './useAsyncPolling';
@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe('useAsyncPolling', () => {
-  it('schedules a new poll immediately after stop and restart without waiting for an old request', async () => {
+  it('never overlaps poll requests when restarted mid-flight and schedules the restart after settlement', async () => {
     const oldRequest = deferred<string>();
     const poll = vi
       .fn()
@@ -46,19 +46,84 @@ describe('useAsyncPolling', () => {
       result.current.start();
     });
 
-    // It should immediately schedule the new version instead of being blocked behind oldRequest
+    // Must NOT fire a second overlapping poll while oldRequest is still pending
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(5000);
     });
-    expect(poll).toHaveBeenCalledTimes(2);
+    expect(poll).toHaveBeenCalledTimes(1);
 
-    // When the old request finally resolves, its result is discarded
+    // When the old request finally resolves, its result is discarded and the new loop schedules cleanly
     await act(async () => {
       oldRequest.resolve('old');
       await oldRequest.promise;
     });
     expect(onResult).not.toHaveBeenCalledWith('old');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(poll).toHaveBeenCalledTimes(2);
     expect(onResult).toHaveBeenCalledWith('new');
+  });
+
+  it('never overlaps when start() is called directly mid-flight', async () => {
+    const firstRequest = deferred<string>();
+    const poll = vi
+      .fn()
+      .mockImplementationOnce(() => firstRequest.promise)
+      .mockResolvedValue('second');
+    const onResult = vi.fn();
+    const { result } = renderHook(() => useAsyncPolling({ intervalMs: 1000, poll, onResult }));
+
+    act(() => result.current.start());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(poll).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.start());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(poll).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      firstRequest.resolve('stale');
+      await firstRequest.promise;
+    });
+    expect(onResult).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(poll).toHaveBeenCalledTimes(2);
+    expect(onResult).toHaveBeenCalledWith('second');
+  });
+
+  it('does not deadlock when a child useEffect calls start() before the hook mount effect runs', async () => {
+    const poll = vi.fn().mockResolvedValue('child-started');
+    const onResult = vi.fn();
+
+    function ChildStarter({ start }: { start: () => void }) {
+      useEffect(() => {
+        start();
+      }, [start]);
+      return null;
+    }
+
+    function ParentHost() {
+      const polling = useAsyncPolling({ intervalMs: 1000, poll, onResult });
+      return React.createElement(ChildStarter, { start: polling.start });
+    }
+
+    render(React.createElement(ParentHost));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(onResult).toHaveBeenCalledWith('child-started');
   });
 
   it('pauses polling when document is hidden and resumes when visible', async () => {

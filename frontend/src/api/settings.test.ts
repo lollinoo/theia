@@ -4,11 +4,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDocumentCookie } from '../test/documentCookie';
 import { mockResponse } from '../test/mockResponse';
+import { ApiHttpError, ServerError } from './errors';
 import {
+  fetchHealthRuntime,
   fetchSettings,
   fetchSettingsWithMetadata,
+  fetchUserSettings,
+  generateBridgeSecret,
   resetSettingsRequestCacheForTests,
+  revokeBridgeSecret,
+  rotateBridgeSecret,
   updateSetting,
+  updateUserSettings,
 } from './settings';
 
 function sampleSettingsPayload() {
@@ -90,7 +97,7 @@ describe('settings client', () => {
       .mockResolvedValueOnce(mockResponse(sampleSettingsPayload()));
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(fetchSettingsWithMetadata()).rejects.toThrow(/Failed to fetch settings/);
+    await expect(fetchSettingsWithMetadata()).rejects.toBeInstanceOf(ServerError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     const recovered = await fetchSettingsWithMetadata();
@@ -138,5 +145,101 @@ describe('settings client', () => {
 
     const fresh = await fetchSettingsWithMetadata();
     expect(fresh.data.site_name).toBe('Theia Production');
+  });
+
+  it('rejects fetchHealthRuntime on server or network errors instead of fabricating development', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockResponse({ environment: 'production' }))
+      .mockResolvedValueOnce(
+        mockResponse(
+          { error: 'health probe failed ref: h-500' },
+          { ok: false, status: 500, statusText: 'Internal Server Error' },
+        ),
+      )
+      .mockResolvedValueOnce(
+        mockResponse(
+          { error: 'unauthorized' },
+          { ok: false, status: 401, statusText: 'Unauthorized' },
+        ),
+      )
+      .mockRejectedValueOnce(new TypeError('network down'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchHealthRuntime()).resolves.toEqual({ environment: 'production' });
+    await expect(fetchHealthRuntime()).rejects.toEqual(
+      new ServerError('Something went wrong (ref: h-500)', 'h-500'),
+    );
+    await expect(fetchHealthRuntime()).rejects.toBeInstanceOf(ApiHttpError);
+    await expect(fetchHealthRuntime()).rejects.toThrow('network down');
+  });
+
+  it('validates user settings and bridge secret responses without crashing on malformed payloads', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        mockResponse({
+          user: { id: 'u-1', username: 'alice' },
+          preferences: {
+            bridge_port: '1337@evil.com#',
+            global_bridge_port: 2444,
+            bridge_port_override: 999999,
+          },
+          bridge: { configured: true, credential: { id: 'cred-1', status: 'active' } },
+        }),
+      )
+      .mockResolvedValueOnce(mockResponse(null))
+      .mockResolvedValueOnce(mockResponse({ secret: 'sec-1', shown_once: true }))
+      .mockResolvedValueOnce(mockResponse({ secret: 'sec-2', shown_once: true }))
+      .mockResolvedValueOnce(mockResponse({ id: 'cred-1', status: 'revoked' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchUserSettings(controller.signal)).resolves.toEqual({
+      user: { id: 'u-1', username: 'alice', email: '', display_name: '' },
+      preferences: {
+        timezone: '',
+        locale: '',
+        bridge_port: 2444,
+        global_bridge_port: 2444,
+        bridge_port_override: null,
+      },
+      bridge: {
+        configured: true,
+        credential: { id: 'cred-1', secret_prefix: '', status: 'active', created_at: '' },
+      },
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/v1/settings/me',
+      expect.objectContaining({ signal: controller.signal }),
+    );
+
+    await expect(updateUserSettings({ timezone: 'UTC' })).resolves.toEqual({
+      user: { id: '', username: '', email: '', display_name: '' },
+      preferences: {
+        timezone: '',
+        locale: '',
+        bridge_port: 1337,
+        global_bridge_port: 1337,
+        bridge_port_override: null,
+      },
+      bridge: { configured: false },
+    });
+    await expect(generateBridgeSecret()).resolves.toMatchObject({
+      secret: 'sec-1',
+      shown_once: true,
+      credential: { id: '', status: '' },
+    });
+    await expect(rotateBridgeSecret('rotate')).resolves.toMatchObject({
+      secret: 'sec-2',
+      shown_once: true,
+    });
+    await expect(revokeBridgeSecret('revoke')).resolves.toEqual({
+      id: 'cred-1',
+      secret_prefix: '',
+      status: 'revoked',
+      created_at: '',
+    });
   });
 });

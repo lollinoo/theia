@@ -8,10 +8,18 @@ import {
   fetchBackupFileContent,
   fetchBackupJobs,
   fetchBulkOperationStatus,
+  fetchLatestBackupJob,
   resetSSHHostKey,
   startBulkBackupRun,
   triggerBulkDownload,
 } from './backup';
+import {
+  parseBackupFile,
+  parseBackupJob,
+  parseBulkBackupRun,
+  parseBulkBackupRunItem,
+} from './backupParsers';
+import { ApiHttpError, ServerError, ValidationError } from './errors';
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -147,28 +155,67 @@ describe('backup client', () => {
     });
   });
 
-  it('falls back to saveBlob when showSaveFilePicker fails with SecurityError', async () => {
-    const mockSecurityError = new DOMException('User activation expired', 'SecurityError');
-    (globalThis as unknown as { showSaveFilePicker: unknown }).showSaveFilePicker = vi
-      .fn()
-      .mockRejectedValue(mockSecurityError);
+  it('falls back to saveBlob and defers object URL revocation when showSaveFilePicker fails with SecurityError', async () => {
+    vi.useFakeTimers();
+    try {
+      const mockSecurityError = new DOMException('User activation expired', 'SecurityError');
+      (globalThis as unknown as { showSaveFilePicker: unknown }).showSaveFilePicker = vi
+        .fn()
+        .mockRejectedValue(mockSecurityError);
 
-    const blob = new Blob(['zip-content'], { type: 'application/zip' });
-    const response = new Response(blob, {
-      status: 200,
-      headers: { 'Content-Disposition': 'attachment; filename="backups.zip"' },
-    });
+      const blob = new Blob(['zip-content'], { type: 'application/zip' });
+      const response = new Response(blob, {
+        status: 200,
+        headers: { 'Content-Disposition': 'attachment; filename="backups.zip"' },
+      });
 
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
-    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url');
-    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+      const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url');
+      const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 
-    const result = await triggerBulkDownload(['dev-1']);
-    expect(result).toBe('saved');
-    expect(createObjectURL).toHaveBeenCalled();
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
+      const result = await triggerBulkDownload(['dev-1']);
+      expect(result).toBe('saved');
+      expect(createObjectURL).toHaveBeenCalled();
+      expect(revokeObjectURL).not.toHaveBeenCalled();
 
-    delete (globalThis as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+      vi.advanceTimersByTime(1000);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
+    } finally {
+      delete (globalThis as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to saveBlob when showSaveFilePicker fails with NotAllowedError', async () => {
+    vi.useFakeTimers();
+    try {
+      const mockNotAllowedError = new DOMException('Permission denied', 'NotAllowedError');
+      (globalThis as unknown as { showSaveFilePicker: unknown }).showSaveFilePicker = vi
+        .fn()
+        .mockRejectedValue(mockNotAllowedError);
+
+      const blob = new Blob(['zip-content'], { type: 'application/zip' });
+      const response = new Response(blob, {
+        status: 200,
+        headers: {
+          'Content-Disposition': "attachment; filename*=UTF-8''dir%2Fsub%5Cbackups.zip",
+        },
+      });
+
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+      const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fallback-url');
+      const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+      const result = await triggerBulkDownload(['dev-1']);
+      expect(result).toBe('saved');
+      expect(createObjectURL).toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1000);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:fallback-url');
+    } finally {
+      delete (globalThis as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+      vi.useRealTimers();
+    }
   });
 
   it('returns cancelled when showSaveFilePicker throws AbortError', async () => {
@@ -189,5 +236,98 @@ describe('backup client', () => {
     expect(result).toBe('cancelled');
 
     delete (globalThis as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+  });
+
+  it('returns null from fetchLatestBackupJob only on 404 and rethrows auth, server, and network failures', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        mockResponse(
+          { error: 'no backups found' },
+          { ok: false, status: 404, statusText: 'Not Found' },
+        ),
+      )
+      .mockResolvedValueOnce(
+        mockResponse({ error: 'forbidden' }, { ok: false, status: 403, statusText: 'Forbidden' }),
+      )
+      .mockResolvedValueOnce(
+        mockResponse(
+          { error: 'db crash ref: bkp-500' },
+          { ok: false, status: 500, statusText: 'Internal Server Error' },
+        ),
+      )
+      .mockRejectedValueOnce(new TypeError('network offline'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchLatestBackupJob('dev-1')).resolves.toBeNull();
+    await expect(fetchLatestBackupJob('dev-1')).rejects.toBeInstanceOf(ApiHttpError);
+    await expect(fetchLatestBackupJob('dev-1')).rejects.toEqual(
+      new ServerError('Something went wrong (ref: bkp-500)', 'bkp-500'),
+    );
+    await expect(fetchLatestBackupJob('dev-1')).rejects.toThrow('network offline');
+  });
+
+  it('maps triggerBulkDownload 400/409 to ValidationError and 5xx to ServerError while forwarding signal', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        mockResponse({ error: 'no devices selected' }, { ok: false, status: 400 }),
+      )
+      .mockResolvedValueOnce(
+        mockResponse({ error: 'download conflict' }, { ok: false, status: 409 }),
+      )
+      .mockResolvedValueOnce(
+        mockResponse({ error: 'zip crash ref: zip-9' }, { ok: false, status: 502 }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(triggerBulkDownload([], { signal: controller.signal })).rejects.toEqual(
+      new ValidationError('no devices selected'),
+    );
+    await expect(triggerBulkDownload(['dev-1'])).rejects.toEqual(
+      new ValidationError('download conflict'),
+    );
+    await expect(triggerBulkDownload(['dev-1'])).rejects.toEqual(
+      new ServerError('Something went wrong (ref: zip-9)', 'zip-9'),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/v1/backups/bulk-download',
+      expect.objectContaining({ signal: controller.signal }),
+    );
+  });
+
+  it('guards backup parsers against missing envelopes and non-finite numbers', () => {
+    expect(parseBackupFile(null)).toEqual({
+      id: '',
+      job_id: '',
+      file_type: '',
+      file_name: '',
+      file_hash: '',
+      size_bytes: 0,
+      created_at: '',
+    });
+    expect(parseBackupJob(undefined)).toEqual({
+      id: '',
+      device_id: '',
+      status: 'pending',
+      error_message: '',
+      error_code: undefined,
+      created_at: '',
+      files: [],
+    });
+    expect(
+      parseBulkBackupRunItem({ file_count: Number.NaN, byte_count: Number.POSITIVE_INFINITY }),
+    ).toMatchObject({
+      status: 'checking',
+      file_count: 0,
+      byte_count: 0,
+    });
+    expect(parseBulkBackupRun({ total_count: Number.NaN, items: [null] })).toMatchObject({
+      status: 'running',
+      total_count: 0,
+      items: [expect.objectContaining({ status: 'checking', file_count: 0 })],
+    });
   });
 });
