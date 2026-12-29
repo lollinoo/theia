@@ -94,7 +94,7 @@ describe('incrementalLayout', () => {
     expect(result.impactedDeviceIds.size).toBe(0);
   });
 
-  it('persists computed positions only for devices that need placement', () => {
+  it('persists computed positions only for devices that need placement', async () => {
     const layoutEngine = vi.fn(
       (_nodes: AutoLayoutNode[], _edges: AutoLayoutEdge[], _width: number, _height: number) =>
         new Map([
@@ -103,7 +103,7 @@ describe('incrementalLayout', () => {
         ]),
     );
 
-    const result = computeIncrementalLayoutPositions({
+    const result = await computeIncrementalLayoutPositions({
       layoutNodes: [
         { id: 'anchor-1', x: 100, y: 120, pinned: true },
         { id: 'new-1', pinned: false },
@@ -119,10 +119,10 @@ describe('incrementalLayout', () => {
     expect(result).toEqual(new Map([['new-1', { x: 240, y: 260 }]]));
   });
 
-  it('skips the force engine for an empty incremental plan', () => {
+  it('skips the force engine for an empty incremental plan', async () => {
     const layoutEngine = vi.fn(() => new Map<string, { x: number; y: number }>());
 
-    const result = computeIncrementalLayoutPositions({
+    const result = await computeIncrementalLayoutPositions({
       layoutNodes: [],
       layoutEdges: [],
       placementDeviceIds: new Set(['new-1']),
@@ -133,5 +133,43 @@ describe('incrementalLayout', () => {
 
     expect(layoutEngine).not.toHaveBeenCalled();
     expect(result.size).toBe(0);
+  });
+
+  it('skips the force engine when every node already has pinned coordinates', async () => {
+    const layoutEngine = vi.fn(() => new Map<string, { x: number; y: number }>());
+
+    const result = await computeIncrementalLayoutPositions({
+      layoutNodes: [
+        { id: 'anchor-1', x: 100, y: 120, pinned: true },
+        { id: 'pinned-1', x: 300, y: 400, pinned: true },
+      ],
+      layoutEdges: [{ source: 'anchor-1', target: 'pinned-1' }],
+      placementDeviceIds: new Set(['pinned-1']),
+      width: 1200,
+      height: 800,
+      layoutEngine,
+    });
+
+    expect(layoutEngine).not.toHaveBeenCalled();
+    expect(result).toEqual(new Map([['pinned-1', { x: 300, y: 400 }]]));
+  });
+
+  it('dynamically loads computeForceLayout when no custom layoutEngine is injected', async () => {
+    const result = await computeIncrementalLayoutPositions({
+      layoutNodes: [
+        { id: 'anchor-1', x: 100, y: 120, pinned: true },
+        { id: 'new-1', pinned: false },
+      ],
+      layoutEdges: [{ source: 'anchor-1', target: 'new-1' }],
+      placementDeviceIds: new Set(['new-1']),
+      width: 1200,
+      height: 800,
+    });
+
+    expect(result.size).toBe(1);
+    const placed = result.get('new-1');
+    expect(placed).toBeDefined();
+    expect(Number.isFinite(placed!.x)).toBe(true);
+    expect(Number.isFinite(placed!.y)).toBe(true);
   });
 });

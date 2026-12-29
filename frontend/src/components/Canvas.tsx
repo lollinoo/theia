@@ -87,6 +87,7 @@ import { type LinkRouteCommit, resolveLinkBadgeScale } from './linkSemantics';
 import { SidePanel } from './SidePanel';
 import { Toolbar } from './Toolbar';
 import ZoomControls from './ZoomControls';
+import './canvas/reactflow.css';
 
 const CanvasDiagnosticsPanel = lazy(() =>
   import('./canvas/CanvasDiagnosticsPanel').then((module) => ({

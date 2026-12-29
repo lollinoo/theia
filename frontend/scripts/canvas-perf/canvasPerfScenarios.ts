@@ -2,13 +2,13 @@
  * Defines canvas perf scenarios behavior for the topology canvas.
  * Documents how canonical topology data is projected into the interactive view layer.
  */
-import type { Device, DeviceInterface, DeviceType, Link } from '../../types/api';
+import type { Device, DeviceInterface, DeviceType, Link } from '../../src/types/api';
 import type {
   AlertDTO,
   DeviceRuntimeDTO,
   LinkRuntimeDTO,
   SnapshotPayload,
-} from '../../types/metrics';
+} from '../../src/types/metrics';
 
 /** Defines canvas perf scenarios constants and helper contracts for the topology canvas. */
 export const CANVAS_PERF_SCENARIOS = {

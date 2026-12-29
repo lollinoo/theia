@@ -12,10 +12,10 @@ import { CANVAS_PERF_SCENARIOS, type CanvasPerfScenarioName } from './canvasPerf
 
 describe('canvasPerfBenchmark', () => {
   afterEach(() => {
-    vi.doUnmock('./runtimePatches');
+    vi.doUnmock('../../src/components/canvas/runtimePatches');
   });
 
-  it('tracks the incremental layout path separately from full force layout', () => {
+  it('tracks the incremental layout path separately from full force layout', async () => {
     expect(CANVAS_PERF_BENCHMARK_METRICS).toContain('computeForceLayout');
     expect(CANVAS_PERF_BENCHMARK_METRICS).toContain('incrementalLayout');
     expect(CANVAS_PERF_BENCHMARK_METRICS).toContain('runtimePatch');
@@ -26,7 +26,7 @@ describe('canvasPerfBenchmark', () => {
     expect(CANVAS_PERF_BENCHMARK_METRICS).toContain('newNodePlacement');
     expect(CANVAS_PERF_BENCHMARK_METRICS).toContain('editableLinkGeometry');
 
-    const result = runCanvasPerfBenchmark({
+    const result = await runCanvasPerfBenchmark({
       iterations: 1,
       warmupIterations: 0,
       scenarioNames: ['small'],
@@ -53,8 +53,8 @@ describe('canvasPerfBenchmark', () => {
     expect(metric.p95Ms).toBeLessThan(8);
   });
 
-  it('produces aggregate metrics for every official scenario and benchmarked function', () => {
-    const result = runCanvasPerfBenchmark({
+  it('produces aggregate metrics for every official scenario and benchmarked function', async () => {
+    const result = await runCanvasPerfBenchmark({
       iterations: 1,
       warmupIterations: 0,
       iterationsByScenario: {
@@ -90,8 +90,8 @@ describe('canvasPerfBenchmark', () => {
     }
   }, 60_000);
 
-  it('reports effective sample counts when scenario defaults or overrides are used', () => {
-    const defaultResult = runCanvasPerfBenchmark({
+  it('reports effective sample counts when scenario defaults or overrides are used', async () => {
+    const defaultResult = await runCanvasPerfBenchmark({
       warmupIterations: 0,
       scenarioNames: ['small'],
     });
@@ -100,7 +100,7 @@ describe('canvasPerfBenchmark', () => {
     expect(defaultResult.iterationsByScenario).toEqual({ small: 50 });
     expect(defaultResult.scenarios.small.metrics.computeForceLayout.count).toBe(50);
 
-    const mixedResult = runCanvasPerfBenchmark({
+    const mixedResult = await runCanvasPerfBenchmark({
       iterations: 2,
       warmupIterations: 0,
       iterationsByScenario: {
@@ -115,8 +115,8 @@ describe('canvasPerfBenchmark', () => {
     expect(mixedResult.scenarios.medium.metrics.computeForceLayout.count).toBe(2);
   }, 60_000);
 
-  it('returns a JSON-serializable contract without timing thresholds', () => {
-    const result = runCanvasPerfBenchmark({
+  it('returns a JSON-serializable contract without timing thresholds', async () => {
+    const result = await runCanvasPerfBenchmark({
       iterations: 1,
       warmupIterations: 0,
       scenarioNames: ['small'],
@@ -131,8 +131,9 @@ describe('canvasPerfBenchmark', () => {
     const nodePatchCalls: unknown[] = [];
     const edgePatchCalls: unknown[] = [];
 
-    vi.doMock('./runtimePatches', async (importOriginal) => {
-      const actual = await importOriginal<typeof import('./runtimePatches')>();
+    vi.doMock('../../src/components/canvas/runtimePatches', async (importOriginal) => {
+      const actual =
+        await importOriginal<typeof import('../../src/components/canvas/runtimePatches')>();
       return {
         ...actual,
         patchRuntimeNodes: (input: Parameters<typeof actual.patchRuntimeNodes>[0]) => {
@@ -148,7 +149,7 @@ describe('canvasPerfBenchmark', () => {
 
     const { runCanvasPerfBenchmark: runBenchmarkWithMock } = await import('./canvasPerfBenchmark');
 
-    runBenchmarkWithMock({
+    await runBenchmarkWithMock({
       iterations: 1,
       warmupIterations: 0,
       scenarioNames: ['small'],

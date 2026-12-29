@@ -1,7 +1,6 @@
 @import "tailwindcss";
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/jetbrains-mono";
-@import "@xyflow/react/dist/style.css" layer(base);
 
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
@@ -11,26 +10,21 @@
   --nt-surface: #171b1e;
   --nt-surface-container: #1d2327;
   --nt-surface-container-high: #252c31;
-  --nt-surface-high: var(--nt-surface-container);
   --nt-elevated: #2b3439;
 
   --nt-text-primary: #f1f5f4;
   --nt-text-secondary: #b8c4c1;
   --nt-text-muted: #94a5a1;
   --nt-on-bg: var(--nt-text-primary);
-  --nt-on-bg-secondary: var(--nt-text-secondary);
   --nt-on-bg-muted: var(--nt-text-muted);
 
   --nt-outline: #343d40;
   --nt-outline-strong: #59666a;
-  --nt-outline-subtle: var(--nt-outline);
 
   --nt-primary: #4cc9b0;
   --nt-on-primary: #071411;
   --nt-area-secondary: #7aa7ff;
   --nt-area-tertiary: #c79bf2;
-  --nt-secondary: var(--nt-area-secondary);
-  --nt-tertiary: var(--nt-area-tertiary);
 
   --nt-status-ok: #6edb8f;
   --nt-status-warning: #ffd000;
@@ -86,7 +80,6 @@
   --nt-glow-bloom-opacity: 0.07;
   --nt-glow-status-ok: 0 0 0 1px rgba(110, 219, 143, 0.16), 0 0 10px rgba(110, 219, 143, 0.14);
   --nt-glow-status-warning: 0 0 0 1px rgba(255, 208, 0, 0.18), 0 0 12px rgba(255, 208, 0, 0.16);
-  --nt-glow-status-critical: 0 0 0 1px rgba(255, 130, 150, 0.2), 0 0 14px rgba(255, 130, 150, 0.2);
   --nt-glow-status-down: 0 0 0 1px rgba(255, 89, 100, 0.3), 0 0 18px rgba(255, 89, 100, 0.3);
   --nt-glow-status-unknown: 0 0 0 1px rgba(161, 170, 168, 0.14), 0 0 8px rgba(161, 170, 168, 0.12);
   color-scheme: dark;
@@ -97,26 +90,21 @@
   --nt-surface: #ffffff;
   --nt-surface-container: #f4f6f8;
   --nt-surface-container-high: #fafbfc;
-  --nt-surface-high: var(--nt-surface-container);
   --nt-elevated: #ffffff;
 
   --nt-text-primary: #182230;
   --nt-text-secondary: #43566b;
   --nt-text-muted: #5b6f84;
   --nt-on-bg: var(--nt-text-primary);
-  --nt-on-bg-secondary: var(--nt-text-secondary);
   --nt-on-bg-muted: var(--nt-text-muted);
 
   --nt-outline: #d1d9e2;
   --nt-outline-strong: #98a8b8;
-  --nt-outline-subtle: var(--nt-outline);
 
   --nt-primary: #08745a;
   --nt-on-primary: #ffffff;
   --nt-area-secondary: #1d5fbf;
   --nt-area-tertiary: #7e2fa8;
-  --nt-secondary: var(--nt-area-secondary);
-  --nt-tertiary: var(--nt-area-tertiary);
 
   --nt-status-ok: #0b6b50;
   --nt-status-warning: #5f4800;
@@ -174,7 +162,6 @@
   --nt-glow-bloom-opacity: 0.04;
   --nt-glow-status-ok: 0 0 0 1px rgba(23, 126, 93, 0.14), 0 0 8px rgba(23, 126, 93, 0.12);
   --nt-glow-status-warning: 0 0 0 1px rgba(169, 125, 0, 0.18), 0 0 10px rgba(169, 125, 0, 0.14);
-  --nt-glow-status-critical: 0 0 0 1px rgba(184, 66, 82, 0.18), 0 0 10px rgba(184, 66, 82, 0.14);
   --nt-glow-status-down: 0 0 0 1px rgba(215, 25, 45, 0.26), 0 0 14px rgba(215, 25, 45, 0.24);
   --nt-glow-status-unknown: 0 0 0 1px rgba(103, 116, 135, 0.16), 0 0 6px rgba(103, 116, 135, 0.1);
   color-scheme: light;
@@ -188,9 +175,7 @@
   --color-surface-high: var(--nt-surface-container);
   --color-elevated: var(--nt-elevated);
 
-  --color-text-primary: var(--nt-text-primary);
   --color-text-secondary: var(--nt-text-secondary);
-  --color-text-muted: var(--nt-text-muted);
   --color-on-bg: var(--nt-text-primary);
   --color-on-bg-secondary: var(--nt-text-secondary);
   --color-on-bg-muted: var(--nt-text-muted);
@@ -202,8 +187,6 @@
   --color-primary: var(--nt-primary);
   --color-on-primary: var(--nt-on-primary);
   --color-area-secondary: var(--nt-area-secondary);
-  --color-area-tertiary: var(--nt-area-tertiary);
-  --color-status-ok: var(--nt-status-ok);
   --color-status-warning: var(--nt-status-warning);
   --color-status-critical: var(--nt-status-critical);
   --color-status-up: var(--nt-status-up);
@@ -261,6 +244,10 @@
 
 .topology-interacting .react-flow__edgelabel-renderer {
   display: none;
+}
+
+.topology-interacting .topology-glass {
+  backdrop-filter: none;
 }
 
 .topology-import-placement-surface > .react-flow {
@@ -331,10 +318,6 @@
   .theia-button-secondary {
     @apply inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-outline-subtle bg-surface-container-high px-4 text-sm font-semibold text-on-bg transition-colors hover:bg-surface-container disabled:pointer-events-none disabled:opacity-60;
   }
-
-  .theia-button-danger {
-    @apply inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-critical/50 bg-critical/10 px-4 text-sm font-semibold text-critical transition-colors hover:bg-critical/15 disabled:pointer-events-none disabled:opacity-60;
-  }
 }
 
 @layer utilities {
@@ -348,23 +331,8 @@
     backdrop-filter: var(--nt-glass-backdrop);
   }
 
-  .topology-focus {
-    outline: none;
-    box-shadow:
-      0 0 0 1px var(--nt-outline),
-      0 0 0 4px var(--nt-focus-ring);
-  }
-
-  .topology-panel-shadow {
-    box-shadow: var(--nt-shadow-panel);
-  }
-
   .topology-floating-shadow {
     box-shadow: var(--nt-shadow-floating);
-  }
-
-  .topology-node-shadow {
-    box-shadow: var(--nt-node-shadow);
   }
 
   .topology-render-contained {
@@ -563,6 +531,9 @@
     font-style: normal;
     font-size: 18px;
     line-height: 1;
+    width: 1em;
+    height: 1em;
+    overflow: hidden;
     letter-spacing: normal;
     text-transform: none;
     display: inline-block;

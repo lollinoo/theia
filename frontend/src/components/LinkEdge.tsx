@@ -146,7 +146,7 @@ function LinkEdgeInner({
   const draftRouteRef = useRef<LinkRoute | null>(null);
   const latestPointerPointRef = useRef<LinkWaypoint | null>(null);
   const animationFrameRef = useRef<number | null>(null);
-  const keyboardCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const keyboardCommitTimerRef = useRef<number | null>(null);
   const edgeHitTargetRef = useRef<SVGPathElement | null>(null);
   const suppressNextClickRef = useRef(false);
   const draftBadgePresentationRef = useRef<LinkBadgePresentation | null>(null);
