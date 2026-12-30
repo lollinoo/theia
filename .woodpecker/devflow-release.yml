@@ -1,0 +1,27 @@
+when:
+  - event: push
+    branch: master # keep in sync with MAIN_BRANCH in .devflow/config
+  - event: manual
+    branch: master
+
+clone:
+  - name: git
+    image: woodpeckerci/plugin-git
+    settings:
+      partial: false
+      depth: 0
+      tags: true
+
+steps:
+  - name: devflow-release
+    image: alpine:3.24
+    environment:
+      # Token allowed to force-push-with-lease to master (bypassing mainProd) and create GitHub Releases.
+      GH_TOKEN:
+        from_secret: GITHUB_TOKEN
+    commands:
+      - apk add --no-cache bash git github-cli
+      # The amended commit is pushed with a [skip ci] trailer, so this pipeline does not loop.
+      # Creating the published v{version} GitHub Release triggers release builds in
+      # .woodpecker/woodpecker.yml and .github/workflows/ci.yml (macOS darwin bridge binaries).
+      - DEVFLOW_OUTPUT=.devflow-release.env bash scripts/devflow/release-main.sh

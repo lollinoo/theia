@@ -1,0 +1,24 @@
+when:
+  - event: pull_request
+    branch: master # keep in sync with MAIN_BRANCH in .devflow/config
+
+clone:
+  - name: git
+    image: woodpeckerci/plugin-git
+    settings:
+      partial: false
+      depth: 0
+
+steps:
+  - name: devflow-check
+    image: alpine:3.24
+    environment:
+      # Optional on pull_request: only used to lint PR_TITLE when the secret allows PR events.
+      # Full backend-fast, frontend-fast, browser-e2e, and deployment-integration gates run in
+      # .woodpecker/woodpecker.yml on every PR to master.
+      GH_TOKEN:
+        from_secret: GITHUB_TOKEN
+    commands:
+      - apk add --no-cache bash git github-cli
+      - export PR_TITLE="$(gh pr view "$CI_COMMIT_PULL_REQUEST" --json title -q .title 2>/dev/null || true)"
+      - bash scripts/devflow/check-pr.sh
