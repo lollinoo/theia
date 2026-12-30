@@ -7,7 +7,7 @@ import type { ResolvedTheme } from '../../contexts/ThemeContext';
 import { adaptAreaColor } from '../../contexts/ThemeContext';
 import type { Area, Device } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
-import { StatusDot } from '../StatusDot';
+import { AreaTag, StatusBadge } from '../ui';
 import type { RuntimeDeviceRow } from './runtimeDeviceRows';
 
 export interface DeviceRowProps {
@@ -87,61 +87,56 @@ export const DeviceRow = memo(function DeviceRow({
   }, [onDeletePermanently, row.device]);
 
   return (
-    <tr className="[&:nth-child(even)]:bg-surface-high/30 hover:bg-elevated/50 transition-colors duration-150">
+    <tr className="border-b border-outline/70 last:border-b-0 [&:nth-child(even)]:bg-surface-container/45 hover:bg-surface-container-high/65 transition-colors duration-150">
       {/* Name */}
       <td className="px-3 py-2.5">
         <div className="font-medium text-on-bg">{row.displayName}</div>
         {row.sysName && row.sysName !== row.displayName && (
-          <div className="text-on-bg-secondary text-[11px] mt-0.5">{row.sysName}</div>
+          <div className="mt-0.5 font-mono text-[11px] text-on-bg-secondary">{row.sysName}</div>
         )}
       </td>
-      {/* IP Address -- monospace per design spec */}
-      <td className="px-3 py-2.5 font-mono text-[11px] font-semibold text-on-bg-secondary whitespace-nowrap">
+      {/* IP Address -- monospace tabular */}
+      <td className="px-3 py-2.5 font-mono text-[11px] font-semibold theia-tabular text-on-bg whitespace-nowrap">
         {row.ip}
       </td>
-      {/* Status -- StatusDot component per D-02 */}
+      {/* Status -- color-blind-safe geometric glyph + operational label */}
       <td className="px-3 py-2.5">
-        <div className="flex items-center gap-1.5">
-          <StatusDot status={row.statusState.dotStatus} />
-          <span className="text-on-bg-secondary text-[11px]">{row.statusState.label}</span>
-        </div>
+        <StatusBadge status={row.statusState.dotStatus} label={row.statusState.label} />
       </td>
-      {/* Area -- color dot(s) + name per D-02/D-11 */}
+      {/* Area -- territory marker + name */}
       <td className="px-3 py-2.5">
         {deviceAreas.length > 0 ? (
-          <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex flex-wrap items-center gap-1.5">
             {deviceAreas.map((area) => (
-              <span key={area.id} className="inline-flex items-center gap-1">
-                <span
-                  className="w-2 h-2 rounded-full flex-shrink-0"
-                  style={{ backgroundColor: adaptAreaColor(area.color, resolvedTheme) }}
-                />
-                <span className="text-on-bg-secondary text-[11px]">{area.name}</span>
-              </span>
+              <AreaTag
+                key={area.id}
+                name={area.name}
+                color={adaptAreaColor(area.color, resolvedTheme)}
+              />
             ))}
           </div>
         ) : (
-          <span className="text-on-bg-muted text-[11px]">{'\u2014'}</span>
+          <span className="text-[11px] text-on-bg-muted">{'\u2014'}</span>
         )}
       </td>
       {/* Vendor */}
-      <td className="px-3 py-2.5 text-on-bg-secondary text-[11px] capitalize">
+      <td className="px-3 py-2.5 text-[11px] capitalize text-on-bg-secondary">
         {row.vendor || '\u2014'}
       </td>
       {/* Model */}
-      <td className="px-3 py-2.5 text-on-bg-secondary text-[11px] font-mono">
+      <td className="px-3 py-2.5 font-mono text-[11px] text-on-bg-secondary">
         {row.modelLabel
           ? row.modelLabel.length > 30
             ? `${row.modelLabel.slice(0, 29)}\u2026`
             : row.modelLabel
           : '\u2014'}
       </td>
-      {/* OS Version -- parsed from sys_descr, font-mono per D-02 */}
-      <td className="px-3 py-2.5 font-mono text-[11px] text-on-bg-secondary whitespace-nowrap">
+      {/* OS Version */}
+      <td className="px-3 py-2.5 font-mono text-[11px] theia-tabular text-on-bg-secondary whitespace-nowrap">
         {row.osVersion || '\u2014'}
       </td>
-      {/* Uptime -- live from WebSocket snapshot, font-mono per D-02 */}
-      <td className="px-3 py-2.5 font-mono text-[11px] text-on-bg-secondary whitespace-nowrap">
+      {/* Uptime */}
+      <td className="px-3 py-2.5 font-mono text-[11px] theia-tabular text-on-bg-secondary whitespace-nowrap">
         {row.uptimeLabel || '\u2014'}
       </td>
       {/* Actions -- icon buttons per D-08; virtual nodes have no SSH/backup */}

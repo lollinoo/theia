@@ -489,7 +489,7 @@ export function SSHCredentialForm({
             <button
               type="submit"
               disabled={createLoading}
-              className="flex-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50 transition-colors"
+              className="flex-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50 transition-colors"
             >
               {createLoading ? 'Creating...' : 'Create Profile'}
             </button>
@@ -535,7 +535,7 @@ export function SSHCredentialForm({
       <button
         type="button"
         onClick={() => setShowCreate(true)}
-        className="flex items-center gap-1.5 text-xs text-primary hover:text-primary/80 transition-colors"
+        className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-primary hover:text-primary-hover transition-colors"
       >
         <svg
           aria-hidden="true"
@@ -569,7 +569,7 @@ export function SSHCredentialForm({
             void handleSave();
           }}
           disabled={saving || !hasChanged}
-          className="flex-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          className="flex-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           {saving ? 'Saving...' : 'Save'}
         </button>

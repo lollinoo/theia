@@ -391,7 +391,7 @@ export function VendorSettingsPanel({ vendorName = 'mikrotik' }: VendorSettingsP
             void handleSave();
           }}
           disabled={saving}
-          className="flex-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50 transition-colors"
+          className="flex-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50 transition-colors"
         >
           {saving ? 'Saving...' : saved ? 'Saved!' : 'Save Changes'}
         </button>

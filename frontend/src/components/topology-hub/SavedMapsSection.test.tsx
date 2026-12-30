@@ -93,7 +93,7 @@ describe('SavedMapsSection', () => {
     expect(onDuplicateMap).toHaveBeenCalledWith(savedMap);
     expect(onDeleteMap).toHaveBeenCalledWith(savedMap);
     expect(screen.queryByRole('button', { name: 'Delete Default' })).not.toBeInTheDocument();
-    expect(screen.getByRole('listitem', { name: 'Map Branch' })).toHaveClass('border-l-primary');
+    expect(screen.getByRole('listitem', { name: 'Map Branch' })).toHaveClass('bg-primary-soft');
   });
 
   it('keeps cached maps visible while a background refresh is loading', () => {

@@ -9,6 +9,7 @@ import {
   resolveDeviceMonitoringState,
   resolveDeviceOperationalReadouts,
   resolveDeviceOperationalStatusState,
+  resolveDeviceVisualState,
 } from '../deviceVisualState';
 import { resolveOsVersion } from './parseOsVersion';
 
@@ -22,7 +23,7 @@ registerSessionResetHandler(() => {
 /** Caches and resolves OS version for runtime device rows using bounded FIFO eviction. */
 export function getCachedOsVersion(osVersion: string | undefined, sysDescr: string): string {
   const normalized = osVersion?.trim();
-  if (normalized) {
+  if (normalized && normalized !== '<nil>') {
     return normalized;
   }
   const cached = osVersionCache.get(sysDescr);
@@ -73,7 +74,7 @@ export interface RuntimeDeviceRow {
   searchText: string;
   statusSortLabel: string;
   areaSortName: string;
-  statusState: ReturnType<typeof resolveDeviceOperationalStatusState>;
+  statusState: ReturnType<typeof resolveDeviceVisualState>;
   uptimeSecs: number | null;
   uptimeLabel: string | null;
   osVersion: string;
@@ -148,7 +149,9 @@ export function applyRuntimeOverlayToDeviceRows(
     const monitoringState =
       metrics?.operational_status === 'unmonitored' ? 'unmonitored' : staticRow.baseMonitoringState;
     const readouts = resolveDeviceOperationalReadouts(runtimeDevice, metrics, monitoringState);
-    const statusState = resolveDeviceOperationalStatusState(runtimeDevice, monitoringState);
+    const statusState = metrics
+      ? resolveDeviceVisualState(runtimeDevice, metrics, monitoringState)
+      : resolveDeviceOperationalStatusState(runtimeDevice, monitoringState);
     const prev = previousRowsById?.get(staticRow.id);
 
     if (

@@ -1,12 +1,14 @@
 /**
  * Defines topology hub behavior for the topology hub.
- * Keeps saved-map and area workflows separate from the live canvas surface.
+ * Uses the Pine Spec Sheet grammar: hairline-ruled summary strip, Saved Maps list,
+ * and map-local Area territory management with zero overlap from docked shell chrome.
  */
 import { useMemo } from 'react';
 import type { Area, CanvasMap, Device, Link } from '../../types/api';
 import type { SnapshotPayload } from '../../types/metrics';
 import { AreaManager } from '../AreaManager';
 import { MaterialIcon } from '../MaterialIcon';
+import { Button, EmptyState, PageHeader, Sheet } from '../ui';
 import { AreaSummaryCard } from './AreaSummaryCard';
 import { SavedMapsSection } from './SavedMapsSection';
 import { buildTopologyHubModel } from './topologyHubModel';
@@ -40,20 +42,20 @@ function StatBlock({
   label,
   value,
   tone,
+  className = '',
 }: {
   label: string;
   value: string | number;
   tone?: 'critical' | 'normal';
+  className?: string;
 }) {
   return (
-    <div className="rounded-lg border border-outline bg-surface p-4 shadow-panel">
+    <div className={`px-4 py-3.5 ${className}`.trim()}>
       <p className="text-xs font-medium text-on-bg-secondary">{label}</p>
       <p
-        className={
-          tone === 'critical'
-            ? 'mt-2 font-mono text-2xl text-critical'
-            : 'mt-2 font-mono text-2xl text-on-bg'
-        }
+        className={`mt-1.5 font-mono text-2xl font-semibold theia-tabular ${
+          tone === 'critical' ? 'text-status-down' : 'text-on-bg'
+        }`}
       >
         {value}
       </p>
@@ -122,19 +124,13 @@ export function TopologyHub({
   );
 
   return (
-    <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-8 px-6 pb-12 pt-32 sm:px-8 sm:pt-20">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-sans text-3xl font-semibold tracking-tight text-on-bg">
-            Topology Hub
-          </h1>
-          <p className="mt-1 text-sm text-on-bg-secondary">
-            Saved maps, map-local areas, and topology health
-          </p>
-        </div>
-      </header>
+    <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
+      <PageHeader
+        title="Topology Hub"
+        description="Saved maps, map-local areas, and topology health"
+      />
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(18rem,24rem)_1fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(19rem,24rem)_1fr]">
         <SavedMapsSection
           maps={model.maps}
           selectedMapId={selectedMap?.id ?? selectedMapId}
@@ -150,40 +146,52 @@ export function TopologyHub({
         />
 
         <section className="flex min-w-0 flex-col gap-6" aria-labelledby="selected-map-heading">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-on-bg-secondary">Selected map</p>
-              <h2 id="selected-map-heading" className="truncate text-xl font-semibold text-on-bg">
-                {selectedMapDisplayName}
-              </h2>
+          <Sheet>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline px-4 py-3.5">
+              <div className="min-w-0">
+                <h2
+                  id="selected-map-heading"
+                  className="truncate text-lg font-semibold tracking-tight text-on-bg"
+                >
+                  {selectedMapDisplayName}
+                </h2>
+                <p className="mt-0.5 text-xs text-on-bg-secondary">Selected map summary</p>
+              </div>
+              <Button
+                variant="primary"
+                size="sm"
+                aria-label="Open selected map"
+                disabled={!selectedMap}
+                leftIcon={<MaterialIcon name="open_in_full" size={16} />}
+                onClick={() => {
+                  if (selectedMap) {
+                    onOpenMap(selectedMap);
+                  }
+                }}
+              >
+                Open selected map
+              </Button>
             </div>
-            <button
-              type="button"
-              aria-label="Open selected map"
-              disabled={!selectedMap}
-              onClick={() => {
-                if (selectedMap) {
-                  onOpenMap(selectedMap);
-                }
-              }}
-              className="inline-flex items-center gap-2 rounded-lg border border-outline bg-surface px-3 py-2 text-sm font-medium text-on-bg transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-50"
-            >
-              <MaterialIcon name="open_in_full" size={18} />
-              Open selected map
-            </button>
-          </div>
 
-          <section className="grid grid-cols-2 gap-3 lg:grid-cols-5" aria-label="Topology summary">
-            <StatBlock label="Health" value={`${model.aggregate.healthPercentage}%`} />
-            <StatBlock label="Devices" value={model.aggregate.totalDevices} />
-            <StatBlock label="Links" value={model.aggregate.activeLinks} />
-            <StatBlock
-              label="Attention"
-              value={model.aggregate.degradedDevices}
-              tone={model.aggregate.degradedDevices > 0 ? 'critical' : 'normal'}
-            />
-            <StatBlock label="Unassigned" value={model.unassignedDevices.length} />
-          </section>
+            <section
+              className="grid grid-cols-2 divide-x divide-y divide-outline sm:grid-cols-5 sm:divide-y-0"
+              aria-label="Topology summary"
+            >
+              <StatBlock label="Health" value={`${model.aggregate.healthPercentage}%`} />
+              <StatBlock label="Devices" value={model.aggregate.totalDevices} />
+              <StatBlock label="Links" value={model.aggregate.activeLinks} />
+              <StatBlock
+                label="Attention"
+                value={model.aggregate.degradedDevices}
+                tone={model.aggregate.degradedDevices > 0 ? 'critical' : 'normal'}
+              />
+              <StatBlock
+                label="Unassigned"
+                value={model.unassignedDevices.length}
+                className="col-span-2 sm:col-span-1"
+              />
+            </section>
+          </Sheet>
 
           <section className="flex flex-col gap-3" aria-labelledby="areas-heading">
             {mapContext ? (
@@ -200,11 +208,11 @@ export function TopologyHub({
               />
             ) : model.areas.length > 0 ? (
               <>
-                <div className="flex items-center justify-between gap-3">
-                  <h3 id="areas-heading" className="text-base font-semibold text-on-bg">
+                <div className="flex items-center justify-between gap-3 border-b border-outline pb-2">
+                  <h3 id="areas-heading" className="text-sm font-semibold text-on-bg">
                     Map-local areas
                   </h3>
-                  <span className="font-mono text-xs text-on-bg-secondary">
+                  <span className="font-mono text-xs theia-tabular text-on-bg-secondary">
                     {model.areas.length}
                   </span>
                 </div>
@@ -220,22 +228,23 @@ export function TopologyHub({
                 </div>
               </>
             ) : (
-              <div className="rounded-lg border border-dashed border-outline bg-surface p-4">
-                <h3 id="areas-heading" className="text-base font-semibold text-on-bg">
-                  Map-local areas
-                </h3>
-                <p className="mt-2 text-sm font-medium text-on-bg">No areas</p>
-                {canOpenSettings && (
-                  <button
-                    type="button"
-                    onClick={onOpenSettings}
-                    className="mt-3 inline-flex items-center gap-2 rounded-lg border border-outline px-3 py-2 text-xs font-medium text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-                  >
-                    <MaterialIcon name="settings" size={16} />
-                    Settings
-                  </button>
-                )}
-              </div>
+              <EmptyState
+                icon="hub"
+                title="Map-local areas"
+                description="No areas"
+                action={
+                  canOpenSettings ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<MaterialIcon name="settings" size={16} />}
+                      onClick={onOpenSettings}
+                    >
+                      Settings
+                    </Button>
+                  ) : undefined
+                }
+              />
             )}
           </section>
         </section>

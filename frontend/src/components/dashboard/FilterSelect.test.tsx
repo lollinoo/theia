@@ -112,9 +112,9 @@ describe('FilterSelect', () => {
     // "All Areas" option should NOT have a color dot
     // "Core" and "Edge" options should have color dots
     const coreOption = screen.getByText('Core').closest('button');
-    const colorDot = coreOption?.querySelector('.rounded-full');
-    expect(colorDot).toBeTruthy();
-    expect(colorDot?.getAttribute('style')).toContain('background-color: rgb(255, 87, 34)');
+    const colorSwatch = coreOption?.querySelector('span[style*="background-color"]');
+    expect(colorSwatch).toBeTruthy();
+    expect(colorSwatch?.getAttribute('style')).toContain('background-color: rgb(255, 87, 34)');
   });
 
   it('renders expand_more icon as chevron', () => {

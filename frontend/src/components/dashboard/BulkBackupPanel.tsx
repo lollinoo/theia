@@ -1001,7 +1001,7 @@ export function BulkBackupPanel({ devices: allDevices, snapshot }: BulkBackupPan
             void handleStart();
           }}
           disabled={selectedCount === 0}
-          className="w-full rounded-md bg-primary px-3 py-2.5 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50 transition-colors"
+          className="w-full rounded-md bg-primary px-3 py-2.5 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50 transition-colors"
         >
           {selectedCount === devices.length ? 'Backup All Devices' : 'Backup Selected Devices'}
         </button>
