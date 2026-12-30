@@ -92,7 +92,8 @@ describe('SettingsPanel (COMP-05)', () => {
     ]) {
       const title = screen.getByRole('heading', { name: heading });
       const section = title.closest('section');
-      expect(section?.className).toContain('shadow-panel');
+      expect(section?.className).toContain('border-outline');
+      expect(section?.className).toContain('bg-surface');
     }
   });
 
@@ -213,11 +214,12 @@ describe('SettingsPanel (COMP-05)', () => {
     expect(html).not.toContain('border-t border-outline');
   });
 
-  it('inputs have focus:ring-primary/30 for standardized focus ring', async () => {
+  it('inputs use standardized focus ring tokens', async () => {
     const { container } = await renderSettingsPanel();
     const inputs = Array.from(container.querySelectorAll('input, select'));
-    // At least one input should have the standardized focus ring
-    const withFocusRing = inputs.filter((el) => el.className.includes('ring-primary'));
+    const withFocusRing = inputs.filter(
+      (el) => el.className.includes('ring-focus-ring') || el.className.includes('ring-primary'),
+    );
     expect(withFocusRing.length).toBeGreaterThan(0);
   });
 

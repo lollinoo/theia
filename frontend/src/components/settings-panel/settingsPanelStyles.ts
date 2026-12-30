@@ -1,12 +1,11 @@
 /**
- * Defines settings panel styles behavior for settings screens.
- * Keeps validation, saved-state display, and defaults close to the controls that use them.
+ * Shared form field styling helpers for settings sections, aligned with the Pine Spec Sheet controls.
  */
-export const fieldLabelClass = 'text-sm font-medium text-on-bg-secondary';
+export const fieldLabelClass = 'text-xs font-medium text-on-bg-secondary';
 const inputClass =
-  'theia-input focus:border-primary focus:ring-1 focus:ring-primary/30 focus:outline-none';
+  'theia-input focus:border-primary focus:ring-2 focus:ring-focus-ring focus:outline-none';
 const compactInputClass =
-  'w-full rounded-lg border border-outline-subtle bg-surface-container-high px-3 py-2 text-sm text-on-bg outline-none transition-colors focus:border-primary focus:ring-1 focus:ring-primary/30';
+  'h-9 w-full rounded-md border border-outline bg-surface-container px-3 text-sm text-on-bg placeholder:text-on-bg-muted outline-none transition-colors duration-150 hover:border-outline-strong focus:border-primary focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-55';
 const invalidInputClass = 'border-status-down focus:border-status-down focus:ring-status-down/25';
 
 /** Control class for the settings workflow. */

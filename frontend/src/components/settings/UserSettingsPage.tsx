@@ -20,6 +20,7 @@ import { copyTextToClipboard } from '../../utils/clipboard';
 import { formatTimestamp } from '../../utils/freshness';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { MaterialIcon } from '../MaterialIcon';
+import { Badge, InlineNotice, PageHeader, StatusBadge } from '../ui';
 
 function formatDate(value?: string): string {
   return formatTimestamp(value, 'Never');
@@ -449,24 +450,30 @@ export function UserSettingsPage() {
 
   if (loading) {
     return (
-      <main className="min-h-full px-4 pb-10 pt-24 text-on-bg sm:px-8">
-        <div className="mx-auto max-w-5xl text-sm text-on-bg-secondary">Loading settings</div>
+      <main className="min-h-full px-4 py-6 text-on-bg sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-6xl text-sm text-on-bg-secondary">Loading settings</div>
       </main>
     );
   }
 
   if (settings === null) {
     return (
-      <main className="min-h-full px-4 pb-10 pt-24 text-on-bg sm:px-8">
-        <div className="mx-auto flex max-w-2xl flex-col gap-4 rounded-lg border border-critical/40 bg-critical/10 p-5">
-          <div role="alert" className="text-sm text-critical">
+      <main className="min-h-full px-4 py-6 text-on-bg sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-2xl">
+          <InlineNotice
+            tone="error"
+            action={
+              <button
+                type="button"
+                onClick={loadInitialSettings}
+                className="theia-button-secondary"
+              >
+                Retry
+              </button>
+            }
+          >
             {loadError ?? 'Failed to load settings'}
-          </div>
-          <div>
-            <button type="button" onClick={loadInitialSettings} className="theia-button-secondary">
-              Retry
-            </button>
-          </div>
+          </InlineNotice>
         </div>
       </main>
     );
@@ -476,60 +483,57 @@ export function UserSettingsPage() {
   const configured = settings.bridge.configured === true;
   const bridgeStatus = credentialStatus(credential);
   const activeCredential = bridgeStatus === 'Active';
+  const bridgeGlyphStatus =
+    bridgeStatus === 'Active'
+      ? 'active'
+      : bridgeStatus === 'Revoked'
+        ? 'revoked'
+        : bridgeStatus === 'Expired'
+          ? 'expired'
+          : 'unknown';
   const downloadTargets =
     connectorDownloads.length > 0 ? connectorDownloads : defaultConnectorDownloads;
   const bridgeMenuBaseClass =
-    'flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring';
+    'flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring';
   const bridgeMenuItemClass = `${bridgeMenuBaseClass} text-on-bg hover:bg-surface-container`;
-  const bridgeMenuDangerItemClass = `${bridgeMenuBaseClass} text-critical hover:bg-critical/10`;
+  const bridgeMenuDangerItemClass = `${bridgeMenuBaseClass} text-critical hover:bg-status-down/10`;
   const bridgeMenuDisabledItemClass = `${bridgeMenuBaseClass} cursor-not-allowed text-on-bg-muted opacity-60`;
 
   return (
-    <main className="min-h-full overflow-y-auto px-4 pb-10 pt-24 text-on-bg sm:px-8">
+    <div className="min-h-full overflow-y-auto px-4 py-6 text-on-bg sm:px-6 lg:px-8">
       <div className="mx-auto flex max-w-6xl flex-col gap-6">
-        <header className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold">User Settings</h1>
-            <p className="mt-1 text-sm text-on-bg-secondary">
-              Manage your account, password, and personal Bridge Connector.
-            </p>
-          </div>
-          <div className="rounded-full border border-outline-subtle bg-surface-container-high px-3 py-1 text-sm text-on-bg-secondary">
-            {profile.timezone} / {profile.locale}
-          </div>
-        </header>
+        <PageHeader
+          title="User Settings"
+          description="Manage your account, password, and personal Bridge Connector."
+          actions={
+            <Badge mono>
+              {profile.timezone} / {profile.locale}
+            </Badge>
+          }
+        />
 
         {(message || error) && (
-          <div
-            role={error ? 'alert' : 'status'}
-            className={`rounded-lg border px-4 py-3 text-sm ${
-              error
-                ? 'border-critical/40 bg-critical/10 text-critical'
-                : 'border-primary/40 bg-primary/10 text-on-bg'
-            }`}
-          >
-            {error ?? message}
-          </div>
+          <InlineNotice tone={error ? 'error' : 'ok'}>{error ?? message}</InlineNotice>
         )}
 
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1.08fr)_minmax(22rem,0.92fr)]">
           <div className="grid content-start gap-6">
             <section
               aria-labelledby="account-profile-heading"
-              className="rounded-lg border border-outline-subtle bg-surface-container/80 p-5 shadow-panel"
+              className="rounded-xl border border-outline bg-surface p-5"
             >
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 border-b border-outline pb-4">
                 <span
                   aria-hidden="true"
-                  className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/15 text-primary"
+                  className="flex h-9 w-9 items-center justify-center rounded-md border border-primary-border bg-primary-soft text-primary"
                 >
-                  <MaterialIcon name="person" className="text-[20px]" />
+                  <MaterialIcon name="person" size={18} />
                 </span>
                 <div>
-                  <h2 id="account-profile-heading" className="text-lg font-semibold">
+                  <h2 id="account-profile-heading" className="text-base font-semibold">
                     Account Profile
                   </h2>
-                  <p className="text-sm text-on-bg-secondary">Identity and display preferences</p>
+                  <p className="text-xs text-on-bg-secondary">Identity and display preferences</p>
                 </div>
               </div>
               <form className="mt-5 grid gap-4 sm:grid-cols-2" onSubmit={saveProfile}>
@@ -621,7 +625,7 @@ export function UserSettingsPage() {
                     ))}
                   </select>
                 </label>
-                <div className="sm:col-span-2">
+                <div className="flex sm:col-span-2">
                   <button type="submit" disabled={saving} className="theia-button-primary">
                     Save Profile
                   </button>
@@ -631,33 +635,33 @@ export function UserSettingsPage() {
 
             <section
               aria-labelledby="security-heading"
-              className="rounded-lg border border-outline-subtle bg-surface-container/80 p-5 shadow-panel"
+              className="rounded-xl border border-outline bg-surface p-5"
             >
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 border-b border-outline pb-4">
                 <span
                   aria-hidden="true"
-                  className="flex h-10 w-10 items-center justify-center rounded-lg bg-warning/15 text-warning"
+                  className="flex h-9 w-9 items-center justify-center rounded-md border border-outline bg-surface-container text-on-bg-secondary"
                 >
-                  <MaterialIcon name="lock" className="text-[20px]" />
+                  <MaterialIcon name="lock" size={18} />
                 </span>
                 <div>
-                  <h2 id="security-heading" className="text-lg font-semibold">
+                  <h2 id="security-heading" className="text-base font-semibold">
                     Security
                   </h2>
-                  <p className="text-sm text-on-bg-secondary">Password and account activity</p>
+                  <p className="text-xs text-on-bg-secondary">Password and account activity</p>
                 </div>
               </div>
               <div className="mt-5 grid gap-4 sm:grid-cols-2">
-                <div className="grid gap-3 text-sm text-on-bg-secondary sm:border-r sm:border-outline-subtle sm:pr-4">
+                <div className="grid gap-3 text-xs text-on-bg-secondary sm:border-r sm:border-outline sm:pr-4">
                   <div>
-                    <span className="block text-xs uppercase text-on-bg-muted">Last login</span>
-                    <span className="text-on-bg">{formatDate(settings.user.last_login_at)}</span>
+                    <span className="block text-[11px] text-on-bg-muted">Last login</span>
+                    <span className="mt-0.5 block font-mono theia-tabular text-on-bg">
+                      {formatDate(settings.user.last_login_at)}
+                    </span>
                   </div>
                   <div>
-                    <span className="block text-xs uppercase text-on-bg-muted">
-                      Password changed
-                    </span>
-                    <span className="text-on-bg">
+                    <span className="block text-[11px] text-on-bg-muted">Password changed</span>
+                    <span className="mt-0.5 block font-mono theia-tabular text-on-bg">
                       {formatDate(settings.user.password_changed_at)}
                     </span>
                   </div>
@@ -713,39 +717,31 @@ export function UserSettingsPage() {
 
           <section
             aria-labelledby="bridge-connector-heading"
-            className="rounded-lg border border-outline-subtle bg-surface-container/80 p-5 shadow-panel"
+            className="rounded-xl border border-outline bg-surface p-5"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-outline pb-4">
               <div className="flex min-w-0 items-center gap-3">
                 <span
                   aria-hidden="true"
-                  className="flex h-10 w-10 flex-none items-center justify-center rounded-lg bg-primary/15 text-primary"
+                  className="flex h-9 w-9 flex-none items-center justify-center rounded-md border border-primary-border bg-primary-soft text-primary"
                 >
-                  <MaterialIcon name="hub" className="text-[20px]" />
+                  <MaterialIcon name="hub" size={18} />
                 </span>
                 <div className="min-w-0">
-                  <h2 id="bridge-connector-heading" className="text-lg font-semibold">
+                  <h2 id="bridge-connector-heading" className="text-base font-semibold">
                     Bridge Connector
                   </h2>
-                  <p className="text-sm text-on-bg-secondary">
+                  <p className="text-xs text-on-bg-secondary">
                     Your local connector and Bridge Secret
                   </p>
                 </div>
               </div>
-              <span
-                className={`rounded-full border px-3 py-1 text-sm ${
-                  activeCredential
-                    ? 'border-status-up/35 bg-status-up/10 text-status-up'
-                    : 'border-outline-subtle bg-surface-container-high text-on-bg-secondary'
-                }`}
-              >
-                {bridgeStatus}
-              </span>
+              <StatusBadge status={bridgeGlyphStatus} label={bridgeStatus} />
             </div>
 
-            <form className="mt-5 border-t border-outline-subtle pt-4" onSubmit={saveBridgePort}>
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-outline-subtle bg-surface-container-high px-3 py-2 text-sm">
-                <label className="inline-flex items-center gap-2 text-on-bg">
+            <form className="mt-4 pt-1" onSubmit={saveBridgePort}>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-outline bg-surface-container px-3 py-2 text-xs">
+                <label className="inline-flex items-center gap-2 font-medium text-on-bg">
                   <input
                     type="checkbox"
                     checked={useGlobalBridgePort}
@@ -761,12 +757,12 @@ export function UserSettingsPage() {
                   />
                   <span>Use global bridge port</span>
                 </label>
-                <span className="font-mono text-xs text-on-bg-muted">
+                <span className="font-mono text-xs theia-tabular text-on-bg-muted">
                   global {profile.global_bridge_port}
                 </span>
               </div>
-              <label className="grid gap-1 text-sm">
-                <span className="text-on-bg-secondary">Bridge port</span>
+              <label className="grid gap-1 text-xs">
+                <span className="font-medium text-on-bg-secondary">Bridge port</span>
                 <input
                   type="number"
                   min={1}
@@ -774,37 +770,45 @@ export function UserSettingsPage() {
                   value={bridgePortDraft}
                   disabled={useGlobalBridgePort || saving}
                   onChange={(event) => setBridgePortDraft(event.target.value)}
-                  className="theia-input font-mono"
+                  className="theia-input font-mono theia-tabular"
                 />
               </label>
-              <button type="submit" disabled={saving} className="theia-button-secondary mt-3">
-                Save Bridge Port
-              </button>
+              <div className="mt-3 flex">
+                <button type="submit" disabled={saving} className="theia-button-secondary">
+                  Save Bridge Port
+                </button>
+              </div>
             </form>
 
-            <div className="mt-5 grid gap-4 border-t border-outline-subtle pt-4 text-sm sm:grid-cols-2">
+            <div className="mt-5 grid gap-3 border-t border-outline pt-4 text-xs sm:grid-cols-2">
               <div>
-                <span className="block text-xs uppercase text-on-bg-muted">Prefix</span>
-                <span className="break-all text-on-bg">
+                <span className="block text-[11px] text-on-bg-muted">Prefix</span>
+                <span className="mt-0.5 block break-all font-mono theia-tabular text-on-bg">
                   {credential?.secret_prefix ?? 'Not generated'}
                 </span>
               </div>
               <div>
-                <span className="block text-xs uppercase text-on-bg-muted">Created</span>
-                <span className="text-on-bg">{formatDate(credential?.created_at)}</span>
+                <span className="block text-[11px] text-on-bg-muted">Created</span>
+                <span className="mt-0.5 block font-mono theia-tabular text-on-bg">
+                  {formatDate(credential?.created_at)}
+                </span>
               </div>
               <div>
-                <span className="block text-xs uppercase text-on-bg-muted">Last rotated</span>
-                <span className="text-on-bg">{formatDate(credential?.rotated_at)}</span>
+                <span className="block text-[11px] text-on-bg-muted">Last rotated</span>
+                <span className="mt-0.5 block font-mono theia-tabular text-on-bg">
+                  {formatDate(credential?.rotated_at)}
+                </span>
               </div>
               <div>
-                <span className="block text-xs uppercase text-on-bg-muted">Last used</span>
-                <span className="text-on-bg">{formatDate(credential?.last_used_at)}</span>
+                <span className="block text-[11px] text-on-bg-muted">Last used</span>
+                <span className="mt-0.5 block font-mono theia-tabular text-on-bg">
+                  {formatDate(credential?.last_used_at)}
+                </span>
               </div>
             </div>
 
             {oneTimeSecret && (
-              <div className="mt-4 rounded-lg border border-warning/50 bg-warning/10 p-3">
+              <div className="mt-4 rounded-lg border border-status-warning-border bg-status-warning-bg p-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="text-sm font-semibold">
                     Copy this now. You will not be able to see it again.
@@ -826,7 +830,7 @@ export function UserSettingsPage() {
                     type="button"
                     className={`theia-button-secondary transition-[background-color,border-color,color,transform,opacity] duration-150 motion-reduce:transition-none ${
                       secretCopyStatus === 'copied'
-                        ? 'scale-105 border-status-up/40 bg-status-up/10 text-status-up'
+                        ? 'scale-105 border-status-ok-border bg-status-ok-bg text-status-up'
                         : 'scale-100'
                     }`}
                     aria-label={
@@ -994,6 +998,6 @@ export function UserSettingsPage() {
           }
         }}
       />
-    </main>
+    </div>
   );
 }

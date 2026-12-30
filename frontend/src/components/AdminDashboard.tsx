@@ -38,6 +38,7 @@ import type { ImportedNodePlacementRequest } from './canvas/importedNodePlacemen
 import { DeviceImportPanel } from './DeviceImportPanel';
 import { MaterialIcon } from './MaterialIcon';
 import { SettingsPanel } from './SettingsPanel';
+import { Button, InlineNotice, PageHeader, Sheet } from './ui';
 
 type AdminTab = 'overview' | 'users' | 'roles' | 'audit' | 'settings' | 'node-import';
 type AdminSection = 'dashboard' | 'users' | 'roles' | 'permissions' | 'audit' | 'settings';
@@ -86,9 +87,11 @@ function isAbortError(error: unknown): boolean {
 
 function StatTile({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded-lg border border-outline-subtle bg-surface-container px-4 py-3">
+    <div className="px-4 py-3.5">
       <div className="text-xs font-medium text-on-bg-secondary">{label}</div>
-      <div className="mt-1 text-2xl font-semibold tabular-nums text-on-bg">{value}</div>
+      <div className="mt-1.5 font-mono text-2xl font-semibold theia-tabular text-on-bg">
+        {value}
+      </div>
     </div>
   );
 }
@@ -904,27 +907,32 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
     : null;
 
   return (
-    <div className="min-h-full px-4 pt-24 pb-10 sm:px-6">
-      <div className="mx-auto flex max-w-7xl flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-semibold text-on-bg">Admin</h1>
-            <p className="text-sm text-on-bg-secondary">Users, roles, and access events.</p>
-          </div>
-          <button
-            type="button"
-            disabled={isRefreshing}
-            onClick={() =>
-              void loadSections(sectionsForTab(activeTab), { force: true, isRefresh: true })
-            }
-            className="inline-flex items-center gap-2 rounded-md border border-outline-subtle bg-surface-container px-3 py-2 text-sm text-on-bg transition-colors hover:bg-surface-container-high disabled:opacity-60"
-          >
-            <MaterialIcon name="refresh" size={18} />
-            {isRefreshing ? 'Refreshing...' : 'Refresh'}
-          </button>
-        </div>
+    <div className="min-h-full px-4 py-6 sm:px-6 lg:px-8">
+      <div className="mx-auto flex max-w-7xl flex-col gap-5">
+        <PageHeader
+          title="Admin"
+          description="Users, roles, and access events."
+          actions={
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isRefreshing}
+              loading={isRefreshing}
+              leftIcon={<MaterialIcon name="refresh" size={16} />}
+              onClick={() =>
+                void loadSections(sectionsForTab(activeTab), { force: true, isRefresh: true })
+              }
+            >
+              {isRefreshing ? 'Refreshing...' : 'Refresh'}
+            </Button>
+          }
+        />
 
-        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Admin sections">
+        <div
+          className="flex items-center gap-1 overflow-x-auto border-b border-outline"
+          role="tablist"
+          aria-label="Admin sections"
+        >
           {visibleTabs.map((tab, index) => (
             <button
               key={tab.id}
@@ -939,10 +947,10 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
               tabIndex={activeTab === tab.id ? 0 : -1}
               onClick={() => setActiveTab(tab.id)}
               onKeyDown={(event) => handleTabKeyDown(event, index)}
-              className={`rounded-md border px-3 py-2 text-sm transition-colors ${
+              className={`relative -mb-px border-b-2 px-3.5 py-2.5 text-sm whitespace-nowrap transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-inset ${
                 activeTab === tab.id
-                  ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg'
-                  : 'border-outline-subtle bg-surface text-on-bg-secondary hover:bg-surface-container'
+                  ? 'border-primary font-semibold text-on-bg'
+                  : 'border-transparent font-medium text-on-bg-secondary hover:border-outline-strong hover:text-on-bg'
               }`}
             >
               {tab.label}
@@ -950,49 +958,38 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
           ))}
         </div>
 
-        {error && (
-          <div
-            role="alert"
-            className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning"
-          >
-            {error}
-          </div>
-        )}
+        {error && <InlineNotice tone="warning">{error}</InlineNotice>}
 
         {activeTabErrors.map((sectionError) => (
-          <div
-            key={sectionError}
-            role="alert"
-            className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning"
-          >
+          <InlineNotice key={sectionError} tone="warning">
             {sectionError}
-          </div>
+          </InlineNotice>
         ))}
 
         {resetToken && (
-          <div className="rounded-lg border border-outline-subtle bg-surface-container px-4 py-3">
+          <Sheet padded>
             <div className="flex items-center justify-between gap-3">
               <div className="text-sm font-semibold text-on-bg">
                 One-time reset token for {resetToken.username}
               </div>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="xs"
                 onClick={() => setResetToken(null)}
-                className="inline-flex items-center gap-1 rounded-md border border-outline-subtle bg-surface px-2 py-1 text-xs text-on-bg transition-colors hover:bg-surface-container-high"
                 aria-label="Dismiss reset token"
+                leftIcon={<MaterialIcon name="close" size={14} />}
               >
-                <MaterialIcon name="close" size={14} />
                 Dismiss
-              </button>
+              </Button>
             </div>
-            <div className="mt-2 rounded-md bg-bg px-3 py-2 font-mono text-sm text-on-bg">
+            <div className="mt-2.5 rounded-md border border-outline bg-surface-container px-3 py-2 font-mono text-sm theia-tabular text-on-bg">
               {resetToken.token}
             </div>
             <p className="mt-2 text-xs text-on-bg-secondary">
               Use this token from the sign-in reset form to set a new password. It is not a login
               password.
             </p>
-          </div>
+          </Sheet>
         )}
 
         <div
@@ -1003,24 +1000,26 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
           {activeTab === 'node-import' && canImportNodes ? (
             <DeviceImportPanel canReadCredentials={canReadCredentials} onOpenMap={onOpenMap} />
           ) : isActiveTabInitialLoading ? (
-            <div className="rounded-lg border border-outline-subtle bg-surface p-6 text-sm text-on-bg-secondary">
+            <div className="rounded-xl border border-outline bg-surface p-6 text-sm text-on-bg-secondary">
               Loading admin data
             </div>
           ) : (
             <>
               {activeTab === 'overview' && (
-                <section className="flex flex-col gap-4">
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-                    <StatTile label="Total users" value={dashboard.stats.total_users} />
-                    <StatTile label="Active" value={dashboard.stats.active_users} />
-                    <StatTile label="Disabled" value={dashboard.stats.disabled_users} />
-                    <StatTile label="Locked" value={dashboard.stats.locked_users} />
-                    <StatTile label="Recent logins" value={dashboard.stats.recent_logins} />
-                    <StatTile
-                      label="Failed attempts"
-                      value={dashboard.stats.recent_failed_login_attempts}
-                    />
-                  </div>
+                <section className="flex flex-col gap-5">
+                  <Sheet>
+                    <div className="grid grid-cols-2 divide-x divide-y divide-outline sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0">
+                      <StatTile label="Total users" value={dashboard.stats.total_users} />
+                      <StatTile label="Active" value={dashboard.stats.active_users} />
+                      <StatTile label="Disabled" value={dashboard.stats.disabled_users} />
+                      <StatTile label="Locked" value={dashboard.stats.locked_users} />
+                      <StatTile label="Recent logins" value={dashboard.stats.recent_logins} />
+                      <StatTile
+                        label="Failed attempts"
+                        value={dashboard.stats.recent_failed_login_attempts}
+                      />
+                    </div>
+                  </Sheet>
                   <AuditTable
                     logs={dashboard.recent_audit_logs}
                     usersById={usersById}
@@ -1121,7 +1120,7 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
                     />
                     <select
                       aria-label="Filter users by status"
-                      className="rounded-md border border-outline-subtle bg-surface px-3 py-2 text-sm outline-none focus:border-primary"
+                      className="rounded-md border border-outline-subtle bg-surface py-2 pl-3 pr-8 text-sm outline-none focus:border-primary"
                       value={statusFilter}
                       onChange={(event) => setStatusFilter(event.target.value)}
                     >
@@ -1350,7 +1349,7 @@ function UserTable({
 
   return (
     <div className="overflow-x-auto rounded-lg border border-outline-subtle bg-surface">
-      <table className="min-w-full text-sm">
+      <table className="w-full min-w-full text-sm">
         <thead className="bg-surface-container text-left text-xs uppercase text-on-bg-secondary">
           <tr>
             <th className="px-3 py-2 font-semibold">User</th>
@@ -1468,7 +1467,7 @@ function UserTable({
                     <div className="mt-2 flex gap-2">
                       <select
                         aria-label={`Role to assign to ${user.username}`}
-                        className="max-w-40 rounded-md border border-outline-subtle bg-bg px-2 py-1.5 outline-none focus:border-primary"
+                        className="min-w-[8.5rem] max-w-44 rounded-md border border-outline-subtle bg-bg py-1.5 pl-2.5 pr-8 outline-none focus:border-primary"
                         value={selectedRoleByUser[user.id] ?? ''}
                         disabled={disabled}
                         onChange={(event) => onSelectedRoleChange(user.id, event.target.value)}
@@ -1560,7 +1559,7 @@ function RolesTable({
   return (
     <div className="flex flex-col gap-3">
       {saveMessage && (
-        <div className="rounded-md border border-status-up/30 bg-status-up/10 px-3 py-2 text-sm text-status-up">
+        <div className="rounded-md border border-status-ok-border bg-status-ok-bg px-3 py-2 text-sm text-status-up">
           {saveMessage}
         </div>
       )}
@@ -1569,7 +1568,7 @@ function RolesTable({
           {roles.length === 0 ? (
             <div className="p-6 text-sm text-on-bg-secondary">No roles returned by the server.</div>
           ) : (
-            <table className="min-w-[48rem] text-sm">
+            <table className="w-full min-w-[48rem] text-sm">
               <thead className="bg-surface-container text-left text-xs uppercase text-on-bg-secondary">
                 <tr>
                   <th className="px-3 py-2 font-semibold">Role</th>
@@ -1715,37 +1714,37 @@ const AuditTable = memo(function AuditTable({
   );
 
   return (
-    <div className="overflow-x-auto rounded-lg border border-outline-subtle bg-surface">
+    <div className="overflow-x-auto rounded-xl border border-outline bg-surface">
       {logs.length === 0 ? (
         <div className="p-6 text-sm text-on-bg-secondary">No audit logs returned.</div>
       ) : (
-        <table className={`w-full ${tableMinWidth} text-sm`}>
-          <thead className="bg-surface-container text-left text-xs uppercase text-on-bg-secondary">
+        <table className={`w-full ${tableMinWidth} text-xs`}>
+          <thead className="border-b border-outline bg-surface-container text-left text-[11px] font-semibold text-on-bg-secondary">
             <tr>
-              <th className="px-3 py-2 font-semibold">Time</th>
-              <th className="px-3 py-2 font-semibold">Actor</th>
-              <th className="px-3 py-2 font-semibold">Action</th>
-              {!compact && <th className="px-3 py-2 font-semibold">Resource</th>}
+              <th className="px-3.5 py-2.5 font-semibold">Time</th>
+              <th className="px-3.5 py-2.5 font-semibold">Actor</th>
+              <th className="px-3.5 py-2.5 font-semibold">Action</th>
+              {!compact && <th className="px-3.5 py-2.5 font-semibold">Resource</th>}
             </tr>
           </thead>
-          <tbody>
+          <tbody className="divide-y divide-outline/70">
             {logs.map((log) => {
               const resourceLabel = auditResourceLabel(log, usersById);
               return (
-                <tr key={log.id} className="border-t border-outline-subtle">
+                <tr key={log.id} className="transition-colors hover:bg-surface-container/60">
                   <td
-                    className="px-3 py-3 font-mono text-xs text-on-bg-secondary"
+                    className="px-3.5 py-2.5 font-mono text-xs theia-tabular text-on-bg-secondary whitespace-nowrap"
                     title={log.created_at}
                   >
                     {formatAuditTime(log.created_at, formatter, normalizedTimezone)}
                   </td>
-                  <td className="px-3 py-3 text-on-bg" title={log.actor_user_id ?? 'system'}>
+                  <td className="px-3.5 py-2.5 text-on-bg" title={log.actor_user_id ?? 'system'}>
                     {auditUserLabel(log.actor_user_id, usersById)}
                   </td>
-                  <td className="px-3 py-3 font-medium text-on-bg">{log.action}</td>
+                  <td className="px-3.5 py-2.5 font-mono font-medium text-on-bg">{log.action}</td>
                   {!compact && (
                     <td
-                      className="px-3 py-3 text-on-bg-secondary"
+                      className="px-3.5 py-2.5 text-on-bg-secondary"
                       title={[log.resource, log.resource_id].filter(Boolean).join(':')}
                     >
                       {resourceLabel}
