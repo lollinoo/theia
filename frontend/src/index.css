@@ -4,197 +4,368 @@
 
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
+/* ==========================================================================
+   Theia Design System — Pine Spec Sheet Semantic Tokens
+   Committed Deep-Pine navigation shell + Mineral Slate (dark) / Birch Paper
+   (light) operational surfaces, 1px architectural hairlines, WCAG AA contrast,
+   and color-blind-safe semantic status tokens.
+   ========================================================================== */
+
 :root,
 [data-theme="dark"] {
-  --nt-bg: #101315;
-  --nt-surface: #171b1e;
-  --nt-surface-container: #1d2327;
-  --nt-surface-container-high: #252c31;
-  --nt-elevated: #2b3439;
+  /* Committed Deep-Pine Navigation Shell (consistent identity across themes) */
+  --theia-rail-bg: #142620;
+  --theia-rail-surface: #1b322a;
+  --theia-rail-active: #234136;
+  --theia-rail-border: #264237;
+  --theia-rail-ink: #edf5f1;
+  --theia-rail-ink-muted: #9cc2b4;
+  --theia-rail-accent: #43cc9e;
 
-  --nt-text-primary: #f1f5f4;
-  --nt-text-secondary: #b8c4c1;
-  --nt-text-muted: #94a5a1;
-  --nt-on-bg: var(--nt-text-primary);
-  --nt-on-bg-muted: var(--nt-text-muted);
+  /* Workspace Surfaces (Mineral Slate) */
+  --theia-bg: #0f1413;
+  --theia-surface: #151b19;
+  --theia-surface-container: #1b2320;
+  --theia-surface-container-high: #222c28;
+  --theia-elevated: #26312d;
+  --theia-canvas-backdrop: #0c1110;
 
-  --nt-outline: #343d40;
-  --nt-outline-strong: #59666a;
+  /* Ink Hierarchy (Pine-tinted neutrals, WCAG AA >= 4.5:1) */
+  --theia-text-primary: #eef3f1;
+  --theia-text-secondary: #b3c2bc;
+  --theia-text-muted: #859891;
 
-  --nt-primary: #4cc9b0;
-  --nt-on-primary: #071411;
-  --nt-area-secondary: #7aa7ff;
-  --nt-area-tertiary: #c79bf2;
+  /* Architectural Hairlines */
+  --theia-outline: #2a3632;
+  --theia-outline-strong: #485b54;
 
-  --nt-status-ok: #6edb8f;
-  --nt-status-warning: #ffd000;
-  --nt-status-critical: #ff8296;
-  --nt-status-unknown: #a1aaa8;
-  --nt-status-up: var(--nt-status-ok);
-  --nt-status-down: #ff5964;
-  --nt-status-probing: var(--nt-status-warning);
-  --nt-warning: var(--nt-status-warning);
-  --nt-critical: var(--nt-status-critical);
-  --nt-node-critical-border: rgba(255, 130, 150, 0.78);
-  --nt-node-critical-badge-border: rgba(255, 130, 150, 0.34);
-  --nt-node-critical-badge-bg: rgba(255, 130, 150, 0.12);
-  --nt-node-critical-panel-border: rgba(255, 130, 150, 0.24);
-  --nt-node-critical-panel-bg: rgba(255, 130, 150, 0.08);
-  --nt-node-down-border: #ff5964;
-  --nt-node-down-badge-border: rgba(255, 89, 100, 0.82);
-  --nt-node-down-badge-bg: rgba(255, 89, 100, 0.42);
-  --nt-node-down-card-bg: #541720;
-  --nt-node-down-panel-border: rgba(255, 89, 100, 0.65);
-  --nt-node-down-panel-bg: rgba(255, 89, 100, 0.28);
-  --nt-node-down-ring: rgba(255, 89, 100, 0.32);
-  --nt-node-down-glow: rgba(255, 89, 100, 0.36);
-  --nt-node-probing-border: #ffd000;
-  --nt-node-probing-badge-bg: rgba(255, 208, 0, 0.42);
-  --nt-node-probing-card-bg: rgba(255, 208, 0, 0.36);
-  --nt-node-probing-ring: rgba(255, 208, 0, 0.28);
-  --nt-node-probing-glow: rgba(255, 208, 0, 0.22);
+  /* Brand & Selection Accents */
+  --theia-primary: #3cc496;
+  --theia-primary-hover: #4ed4a7;
+  --theia-primary-soft: rgba(60, 196, 150, 0.14);
+  --theia-primary-border: rgba(60, 196, 150, 0.44);
+  --theia-on-primary: #071a13;
+  --theia-area-secondary: #6ea8fe;
+  --theia-area-tertiary: #c49cf2;
 
-  --nt-edge-default: #82908f;
-  --nt-edge-muted: #4b5758;
-  --nt-edge-active: #67d9c0;
-  --nt-edge-warning: var(--nt-status-warning);
-  --nt-edge-critical: #ff4055;
-  --nt-node-selected: #67d9c0;
-  --nt-focus-ring: rgba(76, 201, 176, 0.34);
+  /* Operational Statuses (CUD-calibrated; always paired with geometric shapes) */
+  --theia-status-ok: #43d19e;
+  --theia-status-ok-bg: rgba(67, 209, 158, 0.13);
+  --theia-status-ok-border: rgba(67, 209, 158, 0.42);
+  --theia-status-warning: #f2b729;
+  --theia-status-warning-bg: rgba(242, 183, 41, 0.13);
+  --theia-status-warning-border: rgba(242, 183, 41, 0.46);
+  --theia-status-probing: #f0d848;
+  --theia-status-probing-bg: rgba(240, 216, 72, 0.14);
+  --theia-status-probing-border: rgba(240, 216, 72, 0.46);
+  --theia-info: #66aeff;
+  --theia-info-bg: rgba(102, 174, 255, 0.14);
+  --theia-info-border: rgba(102, 174, 255, 0.44);
+  --theia-status-critical: #ff7e8b;
+  --theia-status-critical-bg: rgba(255, 126, 139, 0.14);
+  --theia-status-critical-border: rgba(255, 126, 139, 0.46);
+  --theia-status-down: #f85b66;
+  --theia-status-down-bg: rgba(248, 91, 102, 0.16);
+  --theia-status-down-border: rgba(248, 91, 102, 0.5);
+  --theia-status-unknown: #92a39d;
 
-  --nt-glass-bg: rgba(23, 27, 30, 0.94);
-  --nt-glass-border: rgba(241, 245, 244, 0.12);
-  --nt-glass-backdrop: blur(10px);
-  --nt-minimap-mask: rgba(16, 19, 21, 0.74);
-  --nt-selection-fill: rgba(76, 201, 176, 0.12);
-  --nt-selection-stroke: rgba(103, 217, 192, 0.52);
-  --nt-canvas-backdrop: #0e1213;
+  /* Motion & Elevation */
+  --theia-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --theia-duration-fast: 140ms;
+  --theia-duration-base: 200ms;
 
-  --nt-shadow-panel: 0 12px 28px rgba(0, 0, 0, 0.3);
-  --nt-shadow-floating: 0 8px 20px rgba(0, 0, 0, 0.26);
-  --nt-shadow-pill: 0 4px 12px rgba(0, 0, 0, 0.22);
-  --nt-shadow-canvas: 0 14px 36px rgba(0, 0, 0, 0.26);
-  --nt-node-shadow: 0 6px 16px rgba(0, 0, 0, 0.24);
+  /* Legacy --nt-* compatibility aliases pointing to canonical --theia-* tokens */
+  --nt-bg: var(--theia-bg);
+  --nt-surface: var(--theia-surface);
+  --nt-surface-container: var(--theia-surface-container);
+  --nt-surface-container-high: var(--theia-surface-container-high);
+  --nt-elevated: var(--theia-elevated);
 
-  --nt-glow-shadow-opacity: 0.26;
-  --nt-glow-bloom-opacity: 0.07;
-  --nt-glow-status-ok: 0 0 0 1px rgba(110, 219, 143, 0.16), 0 0 10px rgba(110, 219, 143, 0.14);
-  --nt-glow-status-warning: 0 0 0 1px rgba(255, 208, 0, 0.18), 0 0 12px rgba(255, 208, 0, 0.16);
-  --nt-glow-status-down: 0 0 0 1px rgba(255, 89, 100, 0.3), 0 0 18px rgba(255, 89, 100, 0.3);
-  --nt-glow-status-unknown: 0 0 0 1px rgba(161, 170, 168, 0.14), 0 0 8px rgba(161, 170, 168, 0.12);
+  --nt-text-primary: var(--theia-text-primary);
+  --nt-text-secondary: var(--theia-text-secondary);
+  --nt-text-muted: var(--theia-text-muted);
+  --nt-on-bg: var(--theia-text-primary);
+  --nt-on-bg-muted: var(--theia-text-muted);
+
+  --nt-outline: var(--theia-outline);
+  --nt-outline-strong: var(--theia-outline-strong);
+
+  --nt-primary: var(--theia-primary);
+  --nt-on-primary: var(--theia-on-primary);
+  --nt-area-secondary: var(--theia-area-secondary);
+  --nt-area-tertiary: var(--theia-area-tertiary);
+
+  --nt-status-ok: var(--theia-status-ok);
+  --nt-status-warning: var(--theia-status-warning);
+  --nt-status-critical: var(--theia-status-critical);
+  --nt-status-unknown: var(--theia-status-unknown);
+  --nt-status-up: var(--theia-status-ok);
+  --nt-status-down: var(--theia-status-down);
+  --nt-status-probing: var(--theia-status-probing);
+  --nt-warning: var(--theia-status-warning);
+  --nt-critical: var(--theia-status-critical);
+
+  /* Canvas Node State Surfaces (Architectural rings & tinted grounds, zero neon bloom) */
+  --nt-node-critical-border: rgba(255, 126, 139, 0.82);
+  --nt-node-critical-badge-border: rgba(255, 126, 139, 0.44);
+  --nt-node-critical-badge-bg: rgba(255, 126, 139, 0.14);
+  --nt-node-critical-panel-border: rgba(255, 126, 139, 0.3);
+  --nt-node-critical-panel-bg: rgba(255, 126, 139, 0.08);
+
+  --nt-node-down-border: #f85b66;
+  --nt-node-down-badge-border: rgba(248, 91, 102, 0.78);
+  --nt-node-down-badge-bg: rgba(248, 91, 102, 0.28);
+  --nt-node-down-card-bg: #321519;
+  --nt-node-down-panel-border: rgba(248, 91, 102, 0.54);
+  --nt-node-down-panel-bg: rgba(248, 91, 102, 0.18);
+  --nt-node-down-ring: rgba(248, 91, 102, 0.32);
+  --nt-node-down-glow: rgba(248, 91, 102, 0.22);
+
+  --nt-node-probing-border: #f0d848;
+  --nt-node-probing-badge-bg: rgba(240, 216, 72, 0.22);
+  --nt-node-probing-card-bg: rgba(240, 216, 72, 0.12);
+  --nt-node-probing-ring: rgba(240, 216, 72, 0.28);
+  --nt-node-probing-glow: rgba(240, 216, 72, 0.16);
+
+  /* Topology Edges & Selection */
+  --nt-edge-default: #73867f;
+  --nt-edge-muted: #394842;
+  --nt-edge-active: #43d19e;
+  --nt-edge-warning: var(--theia-status-warning);
+  --nt-edge-critical: #f85b66;
+  --nt-node-selected: #43d19e;
+  --nt-focus-ring: rgba(67, 209, 158, 0.42);
+
+  /* Matte Opaque Floating Chrome (replaces decorative glass blur) */
+  --nt-glass-bg: #18201d;
+  --nt-glass-border: #2e3c37;
+  --nt-glass-backdrop: none;
+  --nt-minimap-mask: rgba(12, 17, 16, 0.78);
+  --nt-selection-fill: rgba(60, 196, 150, 0.14);
+  --nt-selection-stroke: rgba(67, 209, 158, 0.58);
+  --nt-canvas-backdrop: var(--theia-canvas-backdrop);
+
+  /* Single-Responsibility Elevation (offset shadows reserved for floating layers) */
+  --nt-shadow-panel: 0 12px 32px -4px rgba(4, 10, 8, 0.48);
+  --nt-shadow-floating: 0 8px 24px -4px rgba(4, 10, 8, 0.42);
+  --nt-shadow-pill: 0 2px 6px rgba(4, 10, 8, 0.28);
+  --nt-shadow-canvas: 0 10px 28px -6px rgba(4, 10, 8, 0.36);
+  --nt-node-shadow: 0 2px 6px rgba(4, 10, 8, 0.28);
+
+  /* Crisp 1px/2px Ring Indicators (zero blurred neon halos) */
+  --nt-glow-shadow-opacity: 0.2;
+  --nt-glow-bloom-opacity: 0;
+  --nt-glow-status-ok: 0 0 0 2px rgba(67, 209, 158, 0.22);
+  --nt-glow-status-warning: 0 0 0 2px rgba(242, 183, 41, 0.28);
+  --nt-glow-status-down: 0 0 0 2px rgba(248, 91, 102, 0.36);
+  --nt-glow-status-unknown: 0 0 0 2px rgba(146, 163, 157, 0.2);
+
   color-scheme: dark;
 }
 
 [data-theme="light"] {
-  --nt-bg: #f1f4f7;
-  --nt-surface: #ffffff;
-  --nt-surface-container: #f4f6f8;
-  --nt-surface-container-high: #fafbfc;
-  --nt-elevated: #ffffff;
+  /* Committed Deep-Pine Navigation Shell anchors daylight sheets */
+  --theia-rail-bg: #152922;
+  --theia-rail-surface: #1d362d;
+  --theia-rail-active: #26473b;
+  --theia-rail-border: #2a493e;
+  --theia-rail-ink: #eef6f2;
+  --theia-rail-ink-muted: #9ec4b6;
+  --theia-rail-accent: #4bd1a0;
 
-  --nt-text-primary: #182230;
-  --nt-text-secondary: #43566b;
-  --nt-text-muted: #5b6f84;
-  --nt-on-bg: var(--nt-text-primary);
-  --nt-on-bg-muted: var(--nt-text-muted);
+  /* Workspace Surfaces (Birch Paper) */
+  --theia-bg: #eff2ee;
+  --theia-surface: #ffffff;
+  --theia-surface-container: #f4f6f3;
+  --theia-surface-container-high: #e8ede9;
+  --theia-elevated: #ffffff;
+  --theia-canvas-backdrop: #e7ece7;
 
-  --nt-outline: #d1d9e2;
-  --nt-outline-strong: #98a8b8;
+  /* Ink Hierarchy (Deep Pine-Charcoal, WCAG AA >= 4.5:1) */
+  --theia-text-primary: #121c18;
+  --theia-text-secondary: #3d4f48;
+  --theia-text-muted: #53665f;
 
-  --nt-primary: #08745a;
-  --nt-on-primary: #ffffff;
-  --nt-area-secondary: #1d5fbf;
-  --nt-area-tertiary: #7e2fa8;
+  /* Architectural Hairlines */
+  --theia-outline: #ccd5cf;
+  --theia-outline-strong: #879991;
 
-  --nt-status-ok: #0b6b50;
-  --nt-status-warning: #5f4800;
-  --nt-status-critical: #a93449;
-  --nt-status-unknown: #536176;
-  --nt-status-up: var(--nt-status-ok);
-  --nt-status-down: #8f0d18;
-  --nt-status-probing: var(--nt-status-warning);
-  --nt-warning: var(--nt-status-warning);
-  --nt-critical: var(--nt-status-critical);
-  --nt-node-critical-border: rgba(184, 66, 82, 0.74);
-  --nt-node-critical-badge-border: rgba(184, 66, 82, 0.32);
-  --nt-node-critical-badge-bg: rgba(184, 66, 82, 0.1);
-  --nt-node-critical-panel-border: rgba(184, 66, 82, 0.22);
-  --nt-node-critical-panel-bg: rgba(184, 66, 82, 0.07);
-  --nt-node-down-border: #d7192d;
-  --nt-node-down-badge-border: rgba(215, 25, 45, 0.72);
-  --nt-node-down-badge-bg: rgba(215, 25, 45, 0.24);
-  --nt-node-down-card-bg: #ff9aa4;
-  --nt-node-down-panel-border: rgba(215, 25, 45, 0.5);
-  --nt-node-down-panel-bg: rgba(215, 25, 45, 0.18);
-  --nt-node-down-ring: rgba(215, 25, 45, 0.2);
-  --nt-node-down-glow: rgba(215, 25, 45, 0.18);
-  --nt-node-probing-border: #a97d00;
-  --nt-node-probing-badge-bg: rgba(169, 125, 0, 0.24);
-  --nt-node-probing-card-bg: #ffd54f;
-  --nt-node-probing-ring: rgba(169, 125, 0, 0.18);
-  --nt-node-probing-glow: rgba(169, 125, 0, 0.16);
+  /* Brand & Selection Accents */
+  --theia-primary: #0c6e50;
+  --theia-primary-hover: #095b42;
+  --theia-primary-soft: #e6f4ee;
+  --theia-primary-border: #8ec9b4;
+  --theia-on-primary: #ffffff;
+  --theia-area-secondary: #1858b8;
+  --theia-area-tertiary: #7334a0;
 
-  --nt-edge-default: #657a8e;
-  --nt-edge-muted: #b5c0cb;
-  --nt-edge-active: #1f5ec9;
-  --nt-edge-warning: #a97d00;
-  --nt-edge-critical: #d7192d;
-  --nt-node-selected: #1f5ec9;
-  --nt-focus-ring: rgba(31, 94, 201, 0.32);
+  /* Operational Statuses (WCAG AA >= 4.5:1 on white/birch) */
+  --theia-status-ok: #0c6e50;
+  --theia-status-ok-bg: #e6f4ee;
+  --theia-status-ok-border: #8ec9b4;
+  --theia-status-warning: #8a5600;
+  --theia-status-warning-bg: #fbf2de;
+  --theia-status-warning-border: #d9b26a;
+  --theia-status-probing: #735f00;
+  --theia-status-probing-bg: #f9f3cf;
+  --theia-status-probing-border: #d4bc4c;
+  --theia-info: #1858b8;
+  --theia-info-bg: #e8f0fb;
+  --theia-info-border: #96b7e6;
+  --theia-status-critical: #ad2439;
+  --theia-status-critical-bg: #fae9ec;
+  --theia-status-critical-border: #dfa0aa;
+  --theia-status-down: #b81d2b;
+  --theia-status-down-bg: #fbe8ea;
+  --theia-status-down-border: #e199a1;
+  --theia-status-unknown: #51625c;
 
-  --nt-glass-bg: rgba(255, 255, 255, 0.94);
-  --nt-glass-border: rgba(24, 34, 48, 0.1);
+  /* Legacy --nt-* compatibility aliases */
+  --nt-bg: var(--theia-bg);
+  --nt-surface: var(--theia-surface);
+  --nt-surface-container: var(--theia-surface-container);
+  --nt-surface-container-high: var(--theia-surface-container-high);
+  --nt-elevated: var(--theia-elevated);
+
+  --nt-text-primary: var(--theia-text-primary);
+  --nt-text-secondary: var(--theia-text-secondary);
+  --nt-text-muted: var(--theia-text-muted);
+  --nt-on-bg: var(--theia-text-primary);
+  --nt-on-bg-muted: var(--theia-text-muted);
+
+  --nt-outline: var(--theia-outline);
+  --nt-outline-strong: var(--theia-outline-strong);
+
+  --nt-primary: var(--theia-primary);
+  --nt-on-primary: var(--theia-on-primary);
+  --nt-area-secondary: var(--theia-area-secondary);
+  --nt-area-tertiary: var(--theia-area-tertiary);
+
+  --nt-status-ok: var(--theia-status-ok);
+  --nt-status-warning: var(--theia-status-warning);
+  --nt-status-critical: var(--theia-status-critical);
+  --nt-status-unknown: var(--theia-status-unknown);
+  --nt-status-up: var(--theia-status-ok);
+  --nt-status-down: var(--theia-status-down);
+  --nt-status-probing: var(--theia-status-probing);
+  --nt-warning: var(--theia-status-warning);
+  --nt-critical: var(--theia-status-critical);
+
+  /* Canvas Node State Surfaces (Light Drafting Sheet) */
+  --nt-node-critical-border: rgba(173, 36, 57, 0.78);
+  --nt-node-critical-badge-border: rgba(173, 36, 57, 0.36);
+  --nt-node-critical-badge-bg: rgba(173, 36, 57, 0.1);
+  --nt-node-critical-panel-border: rgba(173, 36, 57, 0.24);
+  --nt-node-critical-panel-bg: rgba(173, 36, 57, 0.06);
+
+  --nt-node-down-border: #c81e2d;
+  --nt-node-down-badge-border: rgba(200, 30, 45, 0.62);
+  --nt-node-down-badge-bg: rgba(200, 30, 45, 0.16);
+  --nt-node-down-card-bg: #fcebec;
+  --nt-node-down-panel-border: rgba(200, 30, 45, 0.4);
+  --nt-node-down-panel-bg: rgba(200, 30, 45, 0.1);
+  --nt-node-down-ring: rgba(200, 30, 45, 0.22);
+  --nt-node-down-glow: rgba(200, 30, 45, 0.16);
+
+  --nt-node-probing-border: #9e7e00;
+  --nt-node-probing-badge-bg: rgba(158, 126, 0, 0.16);
+  --nt-node-probing-card-bg: #fbf7dc;
+  --nt-node-probing-ring: rgba(158, 126, 0, 0.24);
+  --nt-node-probing-glow: rgba(158, 126, 0, 0.16);
+
+  /* Topology Edges & Selection */
+  --nt-edge-default: #5f716a;
+  --nt-edge-muted: #b0bdb6;
+  --nt-edge-active: #0c6e50;
+  --nt-edge-warning: #a16500;
+  --nt-edge-critical: #c81e2d;
+  --nt-node-selected: #0c6e50;
+  --nt-focus-ring: rgba(12, 110, 80, 0.34);
+
+  /* Matte Opaque Floating Chrome */
+  --nt-glass-bg: #ffffff;
+  --nt-glass-border: #c5cfc9;
   --nt-glass-backdrop: none;
-  --nt-minimap-mask: rgba(225, 230, 235, 0.88);
-  --nt-selection-fill: rgba(31, 94, 201, 0.12);
-  --nt-selection-stroke: rgba(31, 94, 201, 0.44);
-  --nt-canvas-backdrop: #edf1f5;
+  --nt-minimap-mask: rgba(226, 232, 227, 0.86);
+  --nt-selection-fill: rgba(12, 110, 80, 0.1);
+  --nt-selection-stroke: rgba(12, 110, 80, 0.48);
+  --nt-canvas-backdrop: var(--theia-canvas-backdrop);
 
-  --nt-shadow-panel: 0 10px 24px rgba(16, 24, 40, 0.1);
-  --nt-shadow-floating: 0 6px 16px rgba(16, 24, 40, 0.09);
-  --nt-shadow-pill: 0 2px 8px rgba(16, 24, 40, 0.07);
-  --nt-shadow-canvas: 0 10px 28px rgba(16, 24, 40, 0.08);
-  --nt-node-shadow:
-    0 1px 2px rgba(16, 24, 40, 0.06),
-    0 4px 12px rgba(16, 24, 40, 0.08);
+  /* Single-Responsibility Elevation */
+  --nt-shadow-panel: 0 12px 28px -6px rgba(18, 28, 24, 0.14);
+  --nt-shadow-floating: 0 8px 20px -4px rgba(18, 28, 24, 0.12);
+  --nt-shadow-pill: 0 1px 3px rgba(18, 28, 24, 0.08);
+  --nt-shadow-canvas: 0 8px 24px -6px rgba(18, 28, 24, 0.1);
+  --nt-node-shadow: 0 1px 3px rgba(18, 28, 24, 0.08);
 
-  --nt-glow-shadow-opacity: 0.16;
-  --nt-glow-bloom-opacity: 0.04;
-  --nt-glow-status-ok: 0 0 0 1px rgba(23, 126, 93, 0.14), 0 0 8px rgba(23, 126, 93, 0.12);
-  --nt-glow-status-warning: 0 0 0 1px rgba(169, 125, 0, 0.18), 0 0 10px rgba(169, 125, 0, 0.14);
-  --nt-glow-status-down: 0 0 0 1px rgba(215, 25, 45, 0.26), 0 0 14px rgba(215, 25, 45, 0.24);
-  --nt-glow-status-unknown: 0 0 0 1px rgba(103, 116, 135, 0.16), 0 0 6px rgba(103, 116, 135, 0.1);
+  /* Crisp 1px/2px Ring Indicators */
+  --nt-glow-shadow-opacity: 0.12;
+  --nt-glow-bloom-opacity: 0;
+  --nt-glow-status-ok: 0 0 0 2px rgba(12, 110, 80, 0.18);
+  --nt-glow-status-warning: 0 0 0 2px rgba(138, 86, 0, 0.22);
+  --nt-glow-status-down: 0 0 0 2px rgba(184, 29, 43, 0.26);
+  --nt-glow-status-unknown: 0 0 0 2px rgba(81, 98, 92, 0.18);
+
   color-scheme: light;
 }
 
 @theme inline {
-  --color-bg: var(--nt-bg);
-  --color-surface: var(--nt-surface);
-  --color-surface-container: var(--nt-surface-container);
-  --color-surface-container-high: var(--nt-surface-container-high);
-  --color-surface-high: var(--nt-surface-container);
-  --color-elevated: var(--nt-elevated);
+  /* Committed Pine Rail Tokens */
+  --color-rail-bg: var(--theia-rail-bg);
+  --color-rail-surface: var(--theia-rail-surface);
+  --color-rail-active: var(--theia-rail-active);
+  --color-rail-border: var(--theia-rail-border);
+  --color-rail-ink: var(--theia-rail-ink);
+  --color-rail-ink-muted: var(--theia-rail-ink-muted);
+  --color-rail-accent: var(--theia-rail-accent);
 
-  --color-text-secondary: var(--nt-text-secondary);
-  --color-on-bg: var(--nt-text-primary);
-  --color-on-bg-secondary: var(--nt-text-secondary);
-  --color-on-bg-muted: var(--nt-text-muted);
+  /* Workspace Surface Tokens */
+  --color-bg: var(--theia-bg);
+  --color-surface: var(--theia-surface);
+  --color-surface-container: var(--theia-surface-container);
+  --color-surface-container-high: var(--theia-surface-container-high);
+  --color-surface-high: var(--theia-surface-container);
+  --color-elevated: var(--theia-elevated);
 
-  --color-outline: var(--nt-outline);
-  --color-outline-strong: var(--nt-outline-strong);
-  --color-outline-subtle: var(--nt-outline);
+  /* Text Hierarchy Tokens */
+  --color-text-secondary: var(--theia-text-secondary);
+  --color-on-bg: var(--theia-text-primary);
+  --color-on-bg-secondary: var(--theia-text-secondary);
+  --color-on-bg-muted: var(--theia-text-muted);
 
-  --color-primary: var(--nt-primary);
-  --color-on-primary: var(--nt-on-primary);
-  --color-area-secondary: var(--nt-area-secondary);
-  --color-status-warning: var(--nt-status-warning);
-  --color-status-critical: var(--nt-status-critical);
-  --color-status-up: var(--nt-status-up);
-  --color-status-down: var(--nt-status-down);
-  --color-status-probing: var(--nt-status-probing);
-  --color-status-unknown: var(--nt-status-unknown);
-  --color-warning: var(--nt-warning);
-  --color-critical: var(--nt-critical);
+  /* Border & Focus Tokens */
+  --color-outline: var(--theia-outline);
+  --color-outline-strong: var(--theia-outline-strong);
+  --color-outline-subtle: var(--theia-outline);
+
+  /* Brand & Semantic Status Tokens */
+  --color-primary: var(--theia-primary);
+  --color-primary-hover: var(--theia-primary-hover);
+  --color-primary-soft: var(--theia-primary-soft);
+  --color-primary-border: var(--theia-primary-border);
+  --color-on-primary: var(--theia-on-primary);
+  --color-area-secondary: var(--theia-area-secondary);
+  --color-status-warning: var(--theia-status-warning);
+  --color-status-warning-bg: var(--theia-status-warning-bg);
+  --color-status-warning-border: var(--theia-status-warning-border);
+  --color-status-critical: var(--theia-status-critical);
+  --color-status-critical-bg: var(--theia-status-critical-bg);
+  --color-status-critical-border: var(--theia-status-critical-border);
+  --color-status-up: var(--theia-status-ok);
+  --color-status-ok-bg: var(--theia-status-ok-bg);
+  --color-status-ok-border: var(--theia-status-ok-border);
+  --color-status-down: var(--theia-status-down);
+  --color-status-down-bg: var(--theia-status-down-bg);
+  --color-status-down-border: var(--theia-status-down-border);
+  --color-status-probing: var(--theia-status-probing);
+  --color-status-probing-bg: var(--theia-status-probing-bg);
+  --color-status-probing-border: var(--theia-status-probing-border);
+  --color-info: var(--theia-info);
+  --color-info-bg: var(--theia-info-bg);
+  --color-info-border: var(--theia-info-border);
+  --color-status-unknown: var(--theia-status-unknown);
+  --color-warning: var(--theia-status-warning);
+  --color-critical: var(--theia-status-critical);
   --color-edge-default: var(--nt-edge-default);
   --color-edge-muted: var(--nt-edge-muted);
   --color-edge-active: var(--nt-edge-active);
@@ -205,33 +376,35 @@
   --color-glass-bg: var(--nt-glass-bg);
   --color-glass-border: var(--nt-glass-border);
 
+  /* Fixed Operate Typography Stack */
   --font-display: "Inter Variable", "Inter", system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
   --font-sans: "Inter Variable", "Inter", system-ui, sans-serif;
 
+  /* Elevation & Radius Tokens */
   --shadow-panel: var(--nt-shadow-panel);
   --shadow-floating: var(--nt-shadow-floating);
   --shadow-pill: var(--nt-shadow-pill);
   --shadow-canvas: var(--nt-shadow-canvas);
 
   --radius-pill: 9999px;
-  --radius-panel: 16px;
+  --radius-panel: 12px;
 }
 
 .react-flow {
   --xy-background-pattern-dots-color-default: var(--nt-edge-muted);
   --xy-edge-stroke-default: var(--nt-edge-default);
   --xy-edge-stroke-width-default: 8;
-  --xy-node-background-color-default: var(--nt-surface);
-  --xy-node-border-default: 1px solid var(--nt-outline);
-  --xy-node-color-default: var(--nt-text-primary);
-  --xy-minimap-background-color-default: var(--nt-surface-container);
-  --xy-controls-button-background-color-default: var(--nt-surface);
-  --xy-controls-button-background-color-hover-default: var(--nt-surface-container);
-  --xy-controls-button-color-default: var(--nt-text-primary);
-  --xy-controls-button-border-color-default: var(--nt-outline);
-  --xy-handle-background-color-default: var(--nt-text-muted);
-  --xy-handle-border-color-default: var(--nt-bg);
+  --xy-node-background-color-default: var(--theia-surface);
+  --xy-node-border-default: 1px solid var(--theia-outline);
+  --xy-node-color-default: var(--theia-text-primary);
+  --xy-minimap-background-color-default: var(--theia-surface-container);
+  --xy-controls-button-background-color-default: var(--theia-surface);
+  --xy-controls-button-background-color-hover-default: var(--theia-surface-container);
+  --xy-controls-button-color-default: var(--theia-text-primary);
+  --xy-controls-button-border-color-default: var(--theia-outline);
+  --xy-handle-background-color-default: var(--theia-text-muted);
+  --xy-handle-border-color-default: var(--theia-bg);
   --xy-selection-background-color-default: var(--nt-selection-fill);
   --xy-selection-border-default: 1px solid var(--nt-selection-stroke);
 }
@@ -251,7 +424,7 @@
 }
 
 .topology-import-placement-surface > .react-flow {
-  transition: opacity 200ms ease;
+  transition: opacity var(--theia-duration-base) var(--theia-ease-out);
 }
 
 .topology-import-placement-pending > :not(.topology-import-placement-overlay) {
@@ -277,58 +450,112 @@
   }
 
   html {
-    background-color: var(--nt-bg);
+    background-color: var(--theia-bg);
+    scrollbar-width: thin;
+    scrollbar-color: var(--theia-outline-strong) transparent;
   }
 
   body {
     margin: 0;
-    background-color: var(--nt-bg);
-    color: var(--nt-text-primary);
+    background-color: var(--theia-bg);
+    color: var(--theia-text-primary);
     font-family: var(--font-sans);
     font-optical-sizing: auto;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
     font-feature-settings: "cv02" 1, "cv03" 1, "cv04" 1, "cv11" 1;
+    caret-color: var(--theia-primary);
+  }
+
+  ::selection {
+    background-color: var(--nt-selection-fill);
+    color: var(--theia-text-primary);
+  }
+
+  a {
+    text-underline-offset: 2px;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--theia-primary);
+  }
+
+  select {
+    padding-right: 2rem;
   }
 
   * {
     box-sizing: border-box;
+    scrollbar-width: thin;
+    scrollbar-color: var(--theia-outline-strong) transparent;
   }
 }
 
 @layer components {
   .topology-virtual-node-icon-shell,
   .topology-virtual-node-type-label {
-    color: var(--theia-virtual-node-tone-dark, var(--nt-primary));
+    color: var(--theia-virtual-node-tone-dark, var(--theia-primary));
   }
 
   [data-theme="light"] .topology-virtual-node-icon-shell,
   [data-theme="light"] .topology-virtual-node-type-label {
-    color: var(--theia-virtual-node-tone-light, var(--nt-primary));
+    color: var(--theia-virtual-node-tone-light, var(--theia-primary));
   }
 
   .theia-input {
-    @apply h-10 w-full rounded-lg border border-outline-subtle bg-surface-container-high px-3 text-sm text-on-bg outline-none transition-colors focus:border-outline-strong focus:ring-2 focus:ring-focus-ring;
+    @apply h-9 w-full rounded-md border border-outline bg-surface-container px-3 text-sm text-on-bg placeholder:text-on-bg-muted outline-none transition-colors duration-150 hover:border-outline-strong focus:border-primary focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-55;
   }
 
   .theia-button-primary {
-    @apply inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-primary/50 bg-primary px-4 text-sm font-semibold text-on-primary transition-colors hover:brightness-105 disabled:pointer-events-none disabled:opacity-60;
+    @apply inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-primary bg-primary px-3.5 text-sm leading-none font-medium whitespace-nowrap text-on-primary transition-colors duration-150 hover:border-primary-hover hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-55;
   }
 
   .theia-button-secondary {
-    @apply inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-outline-subtle bg-surface-container-high px-4 text-sm font-semibold text-on-bg transition-colors hover:bg-surface-container disabled:pointer-events-none disabled:opacity-60;
+    @apply inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-outline bg-surface px-3.5 text-sm leading-none font-medium whitespace-nowrap text-on-bg transition-colors duration-150 hover:border-outline-strong hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-55;
+  }
+
+  .theia-button-danger {
+    @apply inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-status-down bg-status-down px-3.5 text-sm leading-none font-medium whitespace-nowrap text-white transition-colors duration-150 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-55;
+  }
+
+  .theia-sheet {
+    @apply rounded-xl border border-outline bg-surface;
+  }
+
+  .theia-sheet-header {
+    @apply flex items-center justify-between gap-3 border-b border-outline px-4 py-3;
+  }
+
+  .theia-spec-row {
+    @apply flex items-baseline justify-between gap-4 border-b border-outline/70 py-2 text-xs last:border-b-0;
+  }
+
+  .theia-canvas-bottom-safe {
+    bottom: 1rem;
+  }
+
+  .theia-watermark-bottom-safe {
+    bottom: 11.5rem;
   }
 }
 
 @layer utilities {
+  .theia-tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .theia-opacity-zero {
+    opacity: 0;
+  }
+
   .topology-backdrop {
-    background: var(--nt-canvas-backdrop);
+    background: var(--theia-canvas-backdrop);
   }
 
   .topology-glass {
     background: var(--nt-glass-bg);
     border: 1px solid var(--nt-glass-border);
-    backdrop-filter: var(--nt-glass-backdrop);
   }
 
   .topology-floating-shadow {
@@ -513,7 +740,6 @@
   .topology-interacting .topology-render-contained {
     transition: none !important;
   }
-
 }
 
 @font-face {
@@ -532,7 +758,10 @@
     font-size: 18px;
     line-height: 1;
     width: 1em;
+    min-width: 1em;
     height: 1em;
+    min-height: 1em;
+    flex-shrink: 0;
     overflow: hidden;
     letter-spacing: normal;
     text-transform: none;

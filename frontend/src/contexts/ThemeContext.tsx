@@ -90,23 +90,23 @@ export function useTheme(): ThemeContextValue {
   return requireThemeContext(ctx);
 }
 
-// Light-mode equivalents for the neon area color palette.
-// Darkened for legibility against light surfaces.
+// Light-mode equivalents for operational Area territory colors.
+// Calibrated for >= 4.5:1 contrast on birch-paper and white surfaces.
 const LIGHT_COLOR_MAP: Record<string, string> = {
-  '#00E676': '#00804A',
-  '#00e676': '#00804A',
-  '#2979FF': '#1565C0',
-  '#2979ff': '#1565C0',
-  '#E040FB': '#9C27B0',
-  '#e040fb': '#9C27B0',
-  '#FFEA00': '#B8860B',
-  '#ffea00': '#B8860B',
-  '#FF6D00': '#D84315',
-  '#ff6d00': '#D84315',
-  '#00BCD4': '#00838F',
-  '#00bcd4': '#00838F',
-  '#FF1744': '#C62828',
-  '#ff1744': '#C62828',
+  '#00E676': '#0C6E50',
+  '#00e676': '#0C6E50',
+  '#2979FF': '#1858B8',
+  '#2979ff': '#1858B8',
+  '#E040FB': '#7D2C99',
+  '#e040fb': '#7D2C99',
+  '#FFEA00': '#8A5600',
+  '#ffea00': '#8A5600',
+  '#FF6D00': '#B5440B',
+  '#ff6d00': '#B5440B',
+  '#00BCD4': '#0E6B7A',
+  '#00bcd4': '#0E6B7A',
+  '#FF1744': '#B81D2B',
+  '#ff1744': '#B81D2B',
 };
 
 /** Adapts area color for the shared React context. */
