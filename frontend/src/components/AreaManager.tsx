@@ -19,6 +19,7 @@ import { adaptAreaColor, useTheme } from '../contexts/ThemeContext';
 import type { Area, Device } from '../types/api';
 import { validateRequired } from '../utils/validation';
 import { MaterialIcon } from './MaterialIcon';
+import { StatusGlyph } from './ui';
 
 const defaultAreaColor = '#00E676';
 
@@ -165,7 +166,7 @@ function AreaForm({ initial, onSave, onCancel, saveLabel }: AreaFormProps) {
         <button
           type="submit"
           disabled={loading}
-          className="flex-1 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex-1 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
         >
           {loading ? 'Saving...' : saveLabel}
         </button>
@@ -505,7 +506,7 @@ export const AreaManager = memo(function AreaManager({
           {actionError && (
             <p
               role="alert"
-              className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+              className="rounded-lg border border-status-down-border bg-status-down-bg px-3 py-2 text-xs text-status-down"
             >
               {actionError}
             </p>
@@ -594,7 +595,7 @@ export const AreaManager = memo(function AreaManager({
             setActionError(null);
             setMode('create');
           }}
-          className="flex items-center gap-1 rounded-lg border border-outline-subtle bg-elevated px-2 py-1 text-xs text-on-bg hover:bg-surface-high"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-outline bg-surface px-3 text-xs font-medium text-on-bg transition-colors hover:border-outline-strong hover:bg-surface-container-high"
         >
           <svg
             aria-hidden="true"
@@ -623,7 +624,7 @@ export const AreaManager = memo(function AreaManager({
       {!loading && loadError && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-2 rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+          className="flex items-center justify-between gap-2 rounded-lg border border-status-down-border bg-status-down-bg px-3 py-2 text-xs text-status-down"
         >
           <span>{loadError}</span>
           <button
@@ -654,34 +655,34 @@ export const AreaManager = memo(function AreaManager({
           return (
             <div
               key={area.id}
-              className="rounded-lg border border-outline-subtle bg-elevated p-3 space-y-3"
+              className="space-y-3 rounded-xl border border-outline bg-surface p-3.5"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span
-                      className="inline-block h-3 w-3 rounded-full shrink-0"
+                      aria-hidden="true"
+                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-[2px]"
                       style={{ backgroundColor: adaptAreaColor(area.color, resolvedTheme) }}
                     />
-                    <p className="text-sm font-medium text-on-bg truncate">{area.name}</p>
+                    <p className="truncate text-sm font-semibold text-on-bg">{area.name}</p>
                   </div>
                   {area.description && (
-                    <p className="text-xs text-on-bg-secondary truncate mt-0.5 ml-5">
+                    <p className="ml-[18px] mt-0.5 truncate text-xs text-on-bg-secondary">
                       {area.description}
                     </p>
                   )}
-                  <dl className="mt-3 ml-5 grid grid-cols-3 gap-2 text-xs">
+                  <dl className="ml-[18px] mt-3 grid grid-cols-3 gap-2 text-xs">
                     {metrics && (
                       <div>
                         <dt className="text-on-bg-secondary">Health</dt>
                         <dd
-                          className={
-                            needsAttention
-                              ? 'font-medium text-critical'
-                              : 'font-medium text-status-up'
-                          }
+                          className={`mt-0.5 inline-flex items-center gap-1.5 font-medium ${
+                            needsAttention ? 'text-critical' : 'text-status-up'
+                          }`}
                         >
-                          {metrics.healthLabel}
+                          <StatusGlyph status={needsAttention ? 'down' : 'ok'} size={9} />
+                          <span>{metrics.healthLabel}</span>
                         </dd>
                       </div>
                     )}

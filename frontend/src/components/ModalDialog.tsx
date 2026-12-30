@@ -16,9 +16,9 @@ export interface ModalDialogProps {
 }
 
 const DEFAULT_OVERLAY_CLASS =
-  'fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4';
+  'fixed inset-0 z-50 flex items-center justify-center bg-[#07110d]/65 px-4';
 const DEFAULT_PANEL_CLASS =
-  'w-full max-w-md rounded-lg border border-outline bg-surface p-5 shadow-panel outline-none';
+  'w-full max-w-md rounded-xl border border-outline-strong bg-surface p-5 shadow-panel outline-none';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',

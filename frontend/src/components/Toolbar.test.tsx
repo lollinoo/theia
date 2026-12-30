@@ -81,7 +81,7 @@ describe('Toolbar (COMP-04)', () => {
 
     expect(toggle).toHaveAttribute('title', 'Snap to grid: On');
     expect(toggle).toHaveAttribute('aria-pressed', 'true');
-    expect(toggle.className).toContain('bg-primary/12');
+    expect(toggle.className).toContain('bg-primary-soft');
     expect(within(toggle).getByTestId('material-icon-grid_4x4')).toBeInTheDocument();
   });
 
@@ -93,7 +93,7 @@ describe('Toolbar (COMP-04)', () => {
 
     expect(toggle).toHaveAttribute('title', 'Snap to grid: Off');
     expect(toggle).toHaveAttribute('aria-pressed', 'false');
-    expect(toggle.className).not.toContain('bg-primary/12');
+    expect(toggle.className).not.toContain('bg-primary-soft');
   });
 
   it('calls the snap preference callback', () => {
@@ -159,11 +159,8 @@ describe('Toolbar (COMP-04)', () => {
   it('keeps desktop tools mounted by default while mobile tools are collapsed', () => {
     const { container } = render(<Toolbar {...defaultProps} />);
 
-    expect(container.firstElementChild?.className).toContain('top-32');
-    expect(container.firstElementChild?.className).toContain('sm:top-20');
-    expect(container.firstElementChild?.className).toContain('xl:top-4');
-    expect(container.firstElementChild?.className).not.toContain('lg:top-4');
-    expect(container.firstElementChild?.className).not.toContain('top-16');
+    expect(container.firstElementChild?.className).toContain('right-4');
+    expect(container.firstElementChild?.className).toContain('top-4');
     const mobileToggle = screen.getByRole('button', { name: 'Show canvas tools' });
 
     expect(mobileToggle.className).toContain('sm:hidden');

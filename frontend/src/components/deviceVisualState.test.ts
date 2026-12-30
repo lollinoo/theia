@@ -75,7 +75,7 @@ describe('deviceVisualState', () => {
       dotStatus: 'degraded',
       label: 'Warning',
     });
-    expect(minimapColorForDevice({ device, metrics })).toBe('var(--color-status-probing)');
+    expect(minimapColorForDevice({ device, metrics })).toBe('var(--color-status-warning)');
   });
 
   it('maps critical health on up devices to a dedicated critical minimap status', () => {

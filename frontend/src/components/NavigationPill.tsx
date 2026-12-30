@@ -1,6 +1,9 @@
 /**
- * Renders navigation pill UI behavior for the Theia frontend.
- * Keeps this component's state and interaction boundary explicit for maintainers.
+ * Renders the Pine Spec Sheet global workspace navigation shell:
+ * - Committed Deep-Pine Left Rail (56px fixed on lg+ desktop, top brand strip on mobile/tablet)
+ *   carrying the preserved Theia hexagonal mark and primary view navigation.
+ * - Docked 48px Top Context Bar housing the MapSelector, map-local Area territory controls,
+ *   live color-blind-safe fleet status strip, and account menu.
  */
 import {
   memo,
@@ -16,6 +19,15 @@ import { adaptAreaColor, useTheme } from '../contexts/ThemeContext';
 import type { Area, CanvasMap } from '../types/api';
 import { MapSelector } from './MapSelector';
 import { MaterialIcon } from './MaterialIcon';
+import { StatusGlyph } from './ui/Badge';
+
+export interface FleetHealthSummary {
+  up: number;
+  probing: number;
+  warning: number;
+  down: number;
+  total: number;
+}
 
 interface NavigationPillProps {
   activeView: ActiveView;
@@ -24,6 +36,10 @@ interface NavigationPillProps {
   selectedMapName: string;
   maps: CanvasMap[];
   areas: Area[];
+  fleetHealth?: FleetHealthSummary;
+  alertCount?: number;
+  onQuickSearch?: () => void;
+  onQuickAlerts?: () => void;
   canViewAdmin?: boolean;
   canViewSettings?: boolean;
   userLabel?: string;
@@ -41,6 +57,10 @@ export const NavigationPill = memo(function NavigationPill({
   selectedMapName,
   maps,
   areas,
+  fleetHealth,
+  alertCount = 0,
+  onQuickSearch,
+  onQuickAlerts,
   canViewAdmin = false,
   canViewSettings = false,
   userLabel = 'User',
@@ -74,6 +94,7 @@ export const NavigationPill = memo(function NavigationPill({
     setTheme(resolvedTheme === 'dark' ? 'light' : 'dark');
   };
 
+  const isCanvas = activeView === 'canvas';
   const isHub = activeView === 'hub';
   const isTopologyContextView = activeView === 'canvas' || activeView === 'dashboard';
   const isAllAreas = isTopologyContextView && selectedAreaId === null;
@@ -353,349 +374,468 @@ export const NavigationPill = memo(function NavigationPill({
     onLogout();
   };
 
+  const railNavItemClass = (active: boolean) =>
+    `h-9 w-9 items-center justify-center rounded-md border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rail-accent focus-visible:ring-offset-2 focus-visible:ring-offset-rail-bg lg:h-10 lg:w-10 ${
+      active
+        ? 'border-rail-accent bg-rail-active text-rail-ink'
+        : 'border-transparent text-rail-ink-muted hover:border-rail-border hover:bg-rail-surface hover:text-rail-ink'
+    }`;
+
   return (
-    <div className="topology-glass topology-floating-shadow fixed left-1/2 top-4 z-30 flex w-[calc(100vw-1rem)] max-w-[calc(100vw-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-2xl px-2 py-2 transition-colors dark:backdrop-blur-[16px] sm:w-auto sm:max-w-[calc(100vw-1.5rem)] sm:flex-nowrap sm:justify-start sm:rounded-full sm:px-3">
-      {/* BRANDING */}
-      <span className="px-1 text-sm font-bold text-on-bg sm:px-2">THEIA</span>
-
-      <div className="mx-1 hidden h-5 w-px bg-outline/40 sm:block" />
-
-      {/* HUB ICON */}
-      <button
-        type="button"
-        onClick={() => onViewChange('hub')}
-        className={`flex items-center rounded-full border px-2 py-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:px-3 ${
-          isHub
-            ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg shadow-pill'
-            : 'border-transparent text-on-bg-secondary hover:bg-surface-container hover:text-on-bg'
-        }`}
-        aria-label="Topology Hub"
-        title="Topology Hub"
+    <header
+      data-testid="workspace-shell-nav"
+      className="relative z-30 shrink-0 border-b border-outline bg-surface text-on-bg"
+    >
+      {/* Committed Deep-Pine Rail (fixed 56px left rail on lg+, top brand strip on mobile/tablet) */}
+      <nav
+        aria-label="Primary workspace navigation"
+        className="flex h-11 items-center justify-between gap-2 border-b border-rail-border bg-rail-bg px-3 text-rail-ink lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:h-auto lg:w-14 lg:flex-col lg:justify-start lg:gap-2 lg:border-b-0 lg:border-r lg:px-0 lg:py-3"
       >
-        <MaterialIcon name="hub" size={20} />
-      </button>
-
-      {/* MAP + AREA BUTTONS */}
-      <div
-        data-testid="mobile-map-area-controls"
-        className="order-last flex w-full min-w-0 items-center justify-center gap-1 sm:order-none sm:w-auto sm:justify-start"
-      >
-        <MapSelector
-          maps={maps}
-          selectedMapId={selectedMapId}
-          selectedMapName={selectedMapName}
-          onSelectMap={onMapSelect}
-          onManageMaps={onManageMaps}
-          placement="inline"
-        />
-        <select
-          aria-label="Area selector"
-          value={selectedAreaId ?? '__all__'}
-          onChange={(event) =>
-            onAreaSelect(event.target.value === '__all__' ? null : event.target.value)
-          }
-          className="h-10 min-w-0 flex-1 rounded-full border border-outline-subtle bg-surface-container-high px-3 text-sm text-on-bg shadow-pill outline-none transition-colors focus:ring-2 focus:ring-focus-ring sm:hidden"
-        >
-          <option value="__all__">All areas</option>
-          {areas.map((area) => (
-            <option key={area.id} value={area.id}>
-              {area.name}
-            </option>
-          ))}
-        </select>
-        <div
-          ref={areaOverflowRef}
-          data-testid="desktop-area-selector"
-          className="relative hidden max-w-[min(44rem,56vw)] min-w-0 items-center gap-1 sm:flex"
-        >
-          {areaScrollState.hasOverflow && (
-            <button
-              type="button"
-              aria-label="Scroll areas left"
-              disabled={!areaScrollState.canScrollLeft}
-              onClick={() => scrollAreaSelector(-1)}
-              className="inline-flex h-8 w-8 flex-none items-center justify-center rounded-full border border-outline-subtle bg-surface-container-high text-on-bg-secondary shadow-pill transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-35"
-            >
-              <span
-                aria-hidden="true"
-                className="h-2 w-2 rotate-45 border-b-2 border-l-2 border-current"
-              />
-            </button>
-          )}
-          <div
-            ref={areaScrollerRef}
-            data-testid="desktop-area-selector-scroll"
-            className="topology-scrollbar-none flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scroll-smooth"
+        <div className="flex items-center gap-2 lg:flex-col lg:gap-2">
+          <button
+            type="button"
+            onClick={() => onViewChange('canvas')}
+            aria-label="Topology Canvas"
+            aria-current={isCanvas ? 'page' : undefined}
+            title="Topology Canvas"
+            className={`inline-flex items-center gap-2 rounded-md border px-1.5 py-1 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rail-accent focus-visible:ring-offset-2 focus-visible:ring-offset-rail-bg lg:h-10 lg:w-10 lg:justify-center lg:border-transparent lg:bg-transparent lg:p-0 lg:hover:border-rail-border lg:hover:bg-rail-surface ${
+              isCanvas
+                ? 'border-rail-accent bg-rail-active text-rail-ink'
+                : 'border-transparent text-rail-ink hover:border-rail-border hover:bg-rail-surface'
+            }`}
           >
-            <button
-              type="button"
-              onClick={() => onAreaSelect(null)}
-              className={`rounded-full border px-3 py-2 text-sm whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg ${
-                isAllAreas
-                  ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg shadow-pill'
-                  : 'border-transparent text-on-bg-secondary hover:bg-surface-container hover:text-on-bg'
-              }`}
-            >
-              All areas
-            </button>
+            <img
+              src="/branding/theia-icon.png"
+              alt=""
+              width={24}
+              height={24}
+              className="h-6 w-6 shrink-0"
+            />
+            <span className="text-xs font-bold text-rail-ink lg:sr-only">THEIA</span>
+          </button>
 
-            {inlineAreas.map((area) => {
-              const isActive = isTopologyContextView && selectedAreaId === area.id;
-              return (
-                <button
-                  key={area.id}
-                  type="button"
-                  onClick={() => onAreaSelect(area.id)}
-                  className={`flex items-center gap-1.5 rounded-full border px-3 py-2 text-sm whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg ${
-                    isActive
-                      ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg shadow-pill'
-                      : 'border-transparent text-on-bg-secondary hover:bg-surface-container hover:text-on-bg'
-                  }`}
-                >
-                  <span
-                    className="h-2 w-2 flex-shrink-0 rounded-full"
-                    style={{
-                      backgroundColor: adaptAreaColor(area.color, resolvedTheme),
-                      boxShadow: isActive
-                        ? `0 0 8px ${adaptAreaColor(area.color, resolvedTheme)}`
-                        : undefined,
-                    }}
-                  />
-                  {area.name}
-                </button>
-              );
-            })}
-            {overflowAreas.length > 0 && (
+          <div className="hidden h-px w-7 bg-rail-border lg:block" />
+        </div>
+
+        <div className="flex items-center gap-1 lg:flex-col lg:gap-1.5">
+          <button
+            type="button"
+            onClick={() => onViewChange('canvas')}
+            aria-label="Live Topology Map"
+            title="Live Topology Map"
+            className={`hidden lg:inline-flex ${railNavItemClass(isCanvas)}`}
+          >
+            <MaterialIcon name="account_tree" size={20} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onViewChange('hub')}
+            aria-label="Topology Hub"
+            aria-current={isHub ? 'page' : undefined}
+            title="Topology Hub"
+            className={`inline-flex ${railNavItemClass(isHub)}`}
+          >
+            <MaterialIcon name="hub" size={20} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onViewChange('dashboard')}
+            aria-label="Devices Dashboard"
+            aria-current={isDashboard ? 'page' : undefined}
+            title="Devices"
+            className={`inline-flex ${railNavItemClass(isDashboard)}`}
+          >
+            <MaterialIcon name="devices" size={20} />
+          </button>
+        </div>
+      </nav>
+
+      {/* Docked 48px Top Context Bar */}
+      <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:flex-nowrap sm:px-4 lg:h-12 lg:py-0">
+        {/* Desktop brand wordmark + Map & Area Context Controls */}
+        <div
+          data-testid="mobile-map-area-controls"
+          className="flex w-full min-w-0 flex-1 items-center gap-2 sm:w-auto"
+        >
+          <MapSelector
+            maps={maps}
+            selectedMapId={selectedMapId}
+            selectedMapName={selectedMapName}
+            onSelectMap={onMapSelect}
+            onManageMaps={onManageMaps}
+            placement="inline"
+          />
+
+          <select
+            aria-label="Area selector"
+            value={selectedAreaId ?? '__all__'}
+            onChange={(event) =>
+              onAreaSelect(event.target.value === '__all__' ? null : event.target.value)
+            }
+            className="h-8 min-w-0 flex-1 rounded-md border border-outline bg-surface-container px-2.5 text-xs font-medium text-on-bg outline-none transition-colors hover:border-outline-strong focus:border-primary focus:ring-2 focus:ring-focus-ring sm:hidden"
+          >
+            <option value="__all__">All areas</option>
+            {areas.map((area) => (
+              <option key={area.id} value={area.id}>
+                {area.name}
+              </option>
+            ))}
+          </select>
+
+          <div
+            ref={areaOverflowRef}
+            data-testid="desktop-area-selector"
+            className="relative hidden flex-1 max-w-[min(42rem,52vw)] min-w-0 items-center gap-1 sm:flex"
+          >
+            {areaScrollState.hasOverflow && (
               <button
-                ref={areaOverflowTriggerRef}
                 type="button"
-                aria-label={`More ${overflowAreas.length} ${
-                  overflowAreas.length === 1 ? 'area' : 'areas'
-                }`}
-                aria-haspopup="listbox"
-                aria-expanded={isAreaOverflowVisible}
-                onClick={() => setAreaOverflowOpen((current) => !current)}
-                onKeyDown={(event) => {
-                  if (
-                    !isAreaOverflowVisible &&
-                    (event.key === 'ArrowDown' || event.key === 'ArrowUp')
-                  ) {
-                    event.preventDefault();
-                    setAreaOverflowOpen(true);
-                  }
-                }}
-                className="flex items-center gap-1 rounded-full border border-outline-subtle bg-surface-container-high px-3 py-2 text-sm font-medium whitespace-nowrap text-on-bg-secondary shadow-pill transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+                aria-label="Scroll areas left"
+                disabled={!areaScrollState.canScrollLeft}
+                onClick={() => scrollAreaSelector(-1)}
+                className="inline-flex h-7 w-7 flex-none items-center justify-center rounded-md border border-outline bg-surface-container text-on-bg-secondary transition-colors hover:border-outline-strong hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-35"
               >
-                More {overflowAreas.length}
-                <MaterialIcon
-                  name={isAreaOverflowVisible ? 'expand_less' : 'expand_more'}
-                  className="text-[18px]"
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rotate-45 border-b-2 border-l-2 border-current"
                 />
               </button>
             )}
+            <div
+              ref={areaScrollerRef}
+              data-testid="desktop-area-selector-scroll"
+              className="topology-scrollbar-none flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scroll-smooth"
+            >
+              <button
+                type="button"
+                onClick={() => onAreaSelect(null)}
+                className={`inline-flex h-8 shrink-0 items-center rounded-md border px-2.5 text-xs whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                  isAllAreas
+                    ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg'
+                    : 'border-transparent font-medium text-on-bg-secondary hover:bg-surface-container hover:text-on-bg'
+                }`}
+              >
+                All areas
+              </button>
+
+              {inlineAreas.map((area) => {
+                const isActive = isTopologyContextView && selectedAreaId === area.id;
+                const areaColor = adaptAreaColor(area.color, resolvedTheme);
+                return (
+                  <button
+                    key={area.id}
+                    type="button"
+                    onClick={() => onAreaSelect(area.id)}
+                    className={`flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                      isActive
+                        ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg'
+                        : 'border-transparent font-medium text-on-bg-secondary hover:bg-surface-container hover:text-on-bg'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-2 w-2 shrink-0 rounded-[2px]"
+                      style={{ backgroundColor: areaColor }}
+                    />
+                    {area.name}
+                  </button>
+                );
+              })}
+
+              {overflowAreas.length > 0 && (
+                <button
+                  ref={areaOverflowTriggerRef}
+                  type="button"
+                  aria-label={`More ${overflowAreas.length} ${
+                    overflowAreas.length === 1 ? 'area' : 'areas'
+                  }`}
+                  aria-haspopup="listbox"
+                  aria-expanded={isAreaOverflowVisible}
+                  onClick={() => setAreaOverflowOpen((current) => !current)}
+                  onKeyDown={(event) => {
+                    if (
+                      !isAreaOverflowVisible &&
+                      (event.key === 'ArrowDown' || event.key === 'ArrowUp')
+                    ) {
+                      event.preventDefault();
+                      setAreaOverflowOpen(true);
+                    }
+                  }}
+                  className="flex h-8 items-center gap-1 rounded-md border border-outline bg-surface-container px-2.5 text-xs font-medium whitespace-nowrap text-on-bg-secondary transition-colors hover:border-outline-strong hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                >
+                  More {overflowAreas.length}
+                  <MaterialIcon
+                    name={isAreaOverflowVisible ? 'expand_less' : 'expand_more'}
+                    size={16}
+                  />
+                </button>
+              )}
+            </div>
+
+            {areaScrollState.hasOverflow && (
+              <button
+                type="button"
+                aria-label="Scroll areas right"
+                disabled={!areaScrollState.canScrollRight}
+                onClick={() => scrollAreaSelector(1)}
+                className="inline-flex h-7 w-7 flex-none items-center justify-center rounded-md border border-outline bg-surface-container text-on-bg-secondary transition-colors hover:border-outline-strong hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:pointer-events-none disabled:opacity-35"
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rotate-45 border-t-2 border-r-2 border-current"
+                />
+              </button>
+            )}
+
+            {isAreaOverflowVisible && (
+              <div className="absolute right-0 top-full z-40 mt-1.5 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-lg border border-outline-strong bg-elevated p-1 shadow-floating">
+                <div role="listbox" aria-label="More map areas" tabIndex={-1}>
+                  {overflowAreas.map((area, index) => {
+                    const isActive = isTopologyContextView && selectedAreaId === area.id;
+                    const areaColor = adaptAreaColor(area.color, resolvedTheme);
+                    return (
+                      <button
+                        key={area.id}
+                        ref={(element) => {
+                          areaOverflowOptionRefs.current[index] = element;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        tabIndex={-1}
+                        onClick={() => {
+                          closeAreaOverflow(true);
+                          onAreaSelect(area.id);
+                        }}
+                        onKeyDown={(event) => {
+                          switch (event.key) {
+                            case 'ArrowDown':
+                              event.preventDefault();
+                              focusAreaOverflowOption(
+                                Math.min(index + 1, overflowAreas.length - 1),
+                              );
+                              break;
+                            case 'ArrowUp':
+                              event.preventDefault();
+                              focusAreaOverflowOption(Math.max(index - 1, 0));
+                              break;
+                            case 'Home':
+                              event.preventDefault();
+                              focusAreaOverflowOption(0);
+                              break;
+                            case 'End':
+                              event.preventDefault();
+                              focusAreaOverflowOption(overflowAreas.length - 1);
+                              break;
+                            case 'Enter':
+                            case ' ':
+                              event.preventDefault();
+                              closeAreaOverflow(true);
+                              onAreaSelect(area.id);
+                              break;
+                            case 'Escape':
+                              event.preventDefault();
+                              event.stopPropagation();
+                              closeAreaOverflow(true);
+                              break;
+                          }
+                        }}
+                        className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                          isActive ? 'font-semibold text-primary' : 'text-on-bg'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 flex-none rounded-[2px]"
+                          style={{ backgroundColor: areaColor }}
+                        />
+                        <span className="min-w-0 flex-1 truncate">{area.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
-          {areaScrollState.hasOverflow && (
+        </div>
+
+        {/* Right Zone: Live Fleet Health Strip + Quick Search/Alerts + User Account Menu */}
+        <div className="flex shrink-0 items-center gap-2">
+          {fleetHealth && fleetHealth.total > 0 && (
+            <output
+              aria-label="Live fleet health summary"
+              className="hidden items-center gap-2 rounded-md border border-outline bg-surface-container px-2.5 py-1 font-mono text-[11px] theia-tabular md:flex"
+            >
+              <span className="inline-flex items-center gap-1 text-status-up" title="Devices up">
+                <StatusGlyph status="up" size={9} />
+                {fleetHealth.up}
+              </span>
+              {fleetHealth.probing > 0 && (
+                <span
+                  className="inline-flex items-center gap-1 text-status-probing"
+                  title="Devices probing"
+                >
+                  <StatusGlyph status="probing" size={9} />
+                  {fleetHealth.probing}
+                </span>
+              )}
+              {fleetHealth.warning > 0 && (
+                <span
+                  className="inline-flex items-center gap-1 text-warning"
+                  title="Devices degraded"
+                >
+                  <StatusGlyph status="warning" size={9} />
+                  {fleetHealth.warning}
+                </span>
+              )}
+              {fleetHealth.down > 0 && (
+                <span
+                  className="inline-flex items-center gap-1 font-semibold text-status-down"
+                  title="Devices down or critical"
+                >
+                  <StatusGlyph status="down" size={9} />
+                  {fleetHealth.down}
+                </span>
+              )}
+            </output>
+          )}
+
+          {onQuickSearch && (
             <button
               type="button"
-              aria-label="Scroll areas right"
-              disabled={!areaScrollState.canScrollRight}
-              onClick={() => scrollAreaSelector(1)}
-              className="inline-flex h-8 w-8 flex-none items-center justify-center rounded-full border border-outline-subtle bg-surface-container-high text-on-bg-secondary shadow-pill transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-35"
+              onClick={onQuickSearch}
+              aria-label="Quick search"
+              title="Search devices (Ctrl+K)"
+              className="hidden h-8 items-center gap-1.5 rounded-md border border-outline bg-surface-container px-2.5 text-xs font-medium text-on-bg-secondary transition-colors hover:border-outline-strong hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring xl:inline-flex"
+            >
+              <MaterialIcon name="search" size={15} />
+              <span>Search</span>
+              <kbd className="rounded border border-outline bg-surface px-1 py-0.5 font-mono text-[11px] leading-none text-on-bg-muted">
+                Ctrl+K
+              </kbd>
+            </button>
+          )}
+
+          {onQuickAlerts && (
+            <button
+              type="button"
+              onClick={onQuickAlerts}
+              aria-label={
+                alertCount > 0 ? `Operational alerts (${alertCount})` : 'Operational alerts'
+              }
+              title="Operational alerts"
+              className="relative hidden h-8 items-center gap-1.5 rounded-md border border-outline bg-surface-container px-2 text-xs font-medium text-on-bg-secondary transition-colors hover:border-outline-strong hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:inline-flex"
+            >
+              <MaterialIcon name="notifications" size={16} />
+              {alertCount > 0 && (
+                <span className="font-mono text-[11px] font-semibold theia-tabular text-status-down">
+                  {alertCount > 99 ? '99+' : alertCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          <div ref={userMenuRef} className="relative">
+            <button
+              ref={userMenuTriggerRef}
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={userMenuOpen}
+              aria-label={`User menu for ${normalizedUserLabel}`}
+              title="User menu"
+              onClick={() => setUserMenuOpen((current) => !current)}
+              onKeyDown={(event) => {
+                if (!userMenuOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                  event.preventDefault();
+                  setUserMenuOpen(true);
+                }
+              }}
+              className={`flex h-8 max-w-[14rem] items-center gap-2 rounded-md border px-2.5 text-left text-xs transition-colors hover:border-outline-strong hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                isAdmin || isSettings
+                  ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg'
+                  : 'border-outline bg-surface-container font-medium text-on-bg-secondary'
+              }`}
             >
               <span
                 aria-hidden="true"
-                className="h-2 w-2 rotate-45 border-t-2 border-r-2 border-current"
-              />
+                className="flex h-5 w-5 flex-none items-center justify-center rounded bg-rail-bg text-[11px] font-semibold text-rail-ink"
+              >
+                {userInitial}
+              </span>
+              <span className="hidden max-w-[10rem] truncate text-left sm:block">
+                {normalizedUserLabel}
+              </span>
+              <MaterialIcon name={userMenuOpen ? 'expand_less' : 'expand_more'} size={16} />
             </button>
-          )}
-          {isAreaOverflowVisible && (
-            <div className="topology-glass topology-floating-shadow absolute right-0 top-full mt-2 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-[16px] p-1.5">
-              <div role="listbox" aria-label="More map areas" tabIndex={-1}>
-                {overflowAreas.map((area, index) => {
-                  const isActive = isTopologyContextView && selectedAreaId === area.id;
-                  return (
+
+            {userMenuOpen && (
+              <div className="absolute right-0 top-full z-40 mt-1.5 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-lg border border-outline-strong bg-elevated p-1 shadow-floating">
+                <div
+                  ref={userMenuListRef}
+                  role="menu"
+                  aria-label="User actions"
+                  tabIndex={-1}
+                  onKeyDown={handleUserMenuKeyDown}
+                >
+                  {canViewAdmin && (
                     <button
-                      key={area.id}
-                      ref={(element) => {
-                        areaOverflowOptionRefs.current[index] = element;
-                      }}
                       type="button"
-                      role="option"
-                      aria-selected={isActive}
+                      role="menuitem"
                       tabIndex={-1}
-                      onClick={() => {
-                        closeAreaOverflow(true);
-                        onAreaSelect(area.id);
-                      }}
-                      onKeyDown={(event) => {
-                        switch (event.key) {
-                          case 'ArrowDown':
-                            event.preventDefault();
-                            focusAreaOverflowOption(Math.min(index + 1, overflowAreas.length - 1));
-                            break;
-                          case 'ArrowUp':
-                            event.preventDefault();
-                            focusAreaOverflowOption(Math.max(index - 1, 0));
-                            break;
-                          case 'Home':
-                            event.preventDefault();
-                            focusAreaOverflowOption(0);
-                            break;
-                          case 'End':
-                            event.preventDefault();
-                            focusAreaOverflowOption(overflowAreas.length - 1);
-                            break;
-                          case 'Enter':
-                          case ' ':
-                            event.preventDefault();
-                            closeAreaOverflow(true);
-                            onAreaSelect(area.id);
-                            break;
-                          case 'Escape':
-                            event.preventDefault();
-                            event.stopPropagation();
-                            closeAreaOverflow(true);
-                            break;
-                        }
-                      }}
-                      className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
-                        isActive ? 'font-semibold text-primary' : 'text-on-bg'
-                      }`}
+                      onClick={handleAdminAreaMenuClick}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-on-bg transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                     >
-                      <span
-                        className="h-2 w-2 flex-none rounded-full"
-                        style={{
-                          backgroundColor: adaptAreaColor(area.color, resolvedTheme),
-                          boxShadow: isActive
-                            ? `0 0 8px ${adaptAreaColor(area.color, resolvedTheme)}`
-                            : undefined,
-                        }}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{area.name}</span>
+                      <MaterialIcon name="admin_panel_settings" size={16} />
+                      <span className="min-w-0 flex-1 truncate">Admin Area</span>
                     </button>
-                  );
-                })}
+                  )}
+                  {canViewSettings && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      tabIndex={-1}
+                      onClick={handleSettingsMenuClick}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-on-bg transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                    >
+                      <MaterialIcon name="settings" size={16} />
+                      <span className="min-w-0 flex-1 truncate">Settings</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    onClick={handleThemeMenuClick}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-on-bg transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  >
+                    <MaterialIcon
+                      name={resolvedTheme === 'dark' ? 'light_mode' : 'dark_mode'}
+                      size={16}
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      {resolvedTheme === 'dark' ? 'Light mode' : 'Dark mode'}
+                    </span>
+                  </button>
+                  <div className="my-1 h-px bg-outline" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    onClick={handleLogoutMenuClick}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-critical transition-colors hover:bg-status-down/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  >
+                    <MaterialIcon name="logout" size={16} />
+                    <span className="min-w-0 flex-1 truncate">Logout</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
-
-      <div className="mx-1 hidden h-5 w-px bg-outline/40 sm:block" />
-
-      {/* DEVICES ICON */}
-      <button
-        type="button"
-        onClick={() => onViewChange('dashboard')}
-        className={`flex items-center rounded-full border px-2 py-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:px-3 ${
-          isDashboard
-            ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg shadow-pill'
-            : 'border-transparent text-on-bg-secondary hover:bg-surface-container hover:text-on-bg'
-        }`}
-        aria-label="Devices Dashboard"
-        title="Devices"
-      >
-        <MaterialIcon name="devices" size={20} />
-      </button>
-
-      <div ref={userMenuRef} className="relative">
-        <button
-          ref={userMenuTriggerRef}
-          type="button"
-          aria-haspopup="menu"
-          aria-expanded={userMenuOpen}
-          aria-label={`User menu for ${normalizedUserLabel}`}
-          title="User menu"
-          onClick={() => setUserMenuOpen((current) => !current)}
-          onKeyDown={(event) => {
-            if (!userMenuOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-              event.preventDefault();
-              setUserMenuOpen(true);
-            }
-          }}
-          className={`flex h-10 max-w-[11rem] items-center gap-2 rounded-full border px-2 transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:px-3 ${
-            isAdmin || isSettings
-              ? 'border-outline-strong bg-surface-container-high font-semibold text-on-bg shadow-pill'
-              : 'border-transparent text-on-bg-secondary'
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-primary text-xs font-semibold text-on-primary"
-          >
-            {userInitial}
-          </span>
-          <span className="hidden min-w-0 truncate text-sm font-medium sm:block">
-            {normalizedUserLabel}
-          </span>
-          <MaterialIcon
-            name={userMenuOpen ? 'expand_less' : 'expand_more'}
-            className="text-[18px]"
-          />
-        </button>
-        {userMenuOpen && (
-          <div className="topology-glass topology-floating-shadow absolute right-0 top-full mt-2 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-[16px] p-1.5">
-            <div
-              ref={userMenuListRef}
-              role="menu"
-              aria-label="User actions"
-              tabIndex={-1}
-              onKeyDown={handleUserMenuKeyDown}
-            >
-              {canViewAdmin && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  onClick={handleAdminAreaMenuClick}
-                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-on-bg transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                >
-                  <MaterialIcon name="admin_panel_settings" className="text-[18px]" />
-                  <span className="min-w-0 flex-1 truncate">Admin Area</span>
-                </button>
-              )}
-              {canViewSettings && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  onClick={handleSettingsMenuClick}
-                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-on-bg transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                >
-                  <MaterialIcon name="settings" className="text-[18px]" />
-                  <span className="min-w-0 flex-1 truncate">Settings</span>
-                </button>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                onClick={handleThemeMenuClick}
-                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-on-bg transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-              >
-                <MaterialIcon
-                  name={resolvedTheme === 'dark' ? 'light_mode' : 'dark_mode'}
-                  className="text-[18px]"
-                />
-                <span className="min-w-0 flex-1 truncate">
-                  {resolvedTheme === 'dark' ? 'Light mode' : 'Dark mode'}
-                </span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                onClick={handleLogoutMenuClick}
-                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-critical transition-colors hover:bg-critical/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-              >
-                <MaterialIcon name="logout" className="text-[18px]" />
-                <span className="min-w-0 flex-1 truncate">Logout</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
+    </header>
   );
 });
 

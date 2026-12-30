@@ -770,7 +770,7 @@ export const InstanceBackupManager = memo(function InstanceBackupManager() {
               void handleCreate();
             }}
             disabled={hasRunning}
-            className="flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50 transition-colors"
+            className="flex items-center gap-1 whitespace-nowrap rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50 transition-colors"
           >
             {creating ? (
               <>
@@ -1122,7 +1122,7 @@ export const InstanceBackupManager = memo(function InstanceBackupManager() {
               void handleRestoreKeySubmit();
             }}
             disabled={!restoreEncryptionKeys.trim() || restoreLoading}
-            className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50 transition-colors"
+            className="whitespace-nowrap rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50 transition-colors"
           >
             {restoreLoading ? 'Validating...' : 'Validate Key & Continue'}
           </button>

@@ -187,19 +187,19 @@ describe('DeviceRow', () => {
     expect(onDeletePermanently).toHaveBeenCalledTimes(1);
   });
 
-  it('renders StatusDot component', () => {
+  it('renders color-blind-safe StatusBadge glyph', () => {
     renderRow({ status: 'up' });
 
-    const dot = screen.getByTestId('status-dot');
-    expect(dot).toBeInTheDocument();
-    expect(dot.getAttribute('data-status')).toBe('up');
+    const glyph = screen.getByTestId('status-glyph');
+    expect(glyph).toBeInTheDocument();
+    expect(glyph.getAttribute('data-status')).toBe('up');
   });
 
   it('renders no-ip virtual nodes as unmonitored instead of down', () => {
     renderRow({ device_type: 'virtual', ip: '', status: 'down' });
 
-    const dot = screen.getByTestId('status-dot');
-    expect(dot.getAttribute('data-status')).toBe('unmonitored');
+    const glyph = screen.getByTestId('status-glyph');
+    expect(glyph.getAttribute('data-status')).toBe('unmonitored');
     expect(screen.getByText('Unmonitored')).toBeInTheDocument();
     expect(screen.queryByText(/^down$/i)).not.toBeInTheDocument();
   });

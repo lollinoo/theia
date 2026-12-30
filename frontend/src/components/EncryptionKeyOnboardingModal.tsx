@@ -319,7 +319,7 @@ export const EncryptionKeyOnboardingModal = memo(function EncryptionKeyOnboardin
               void handleAcknowledge();
             }}
             disabled={!confirmedSaved || submitting}
-            className="rounded-lg bg-primary px-3.5 py-1.5 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50 transition-colors"
+            className="whitespace-nowrap rounded-lg bg-primary px-3.5 py-1.5 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50 transition-colors"
           >
             {submitting ? 'Saving...' : 'I Saved the Key'}
           </button>

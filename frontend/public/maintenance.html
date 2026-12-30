@@ -1,1 +1,117 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Theia maintenance</title><link rel="icon" href="/favicon-32x32.png"><style>body{font:18px system-ui;background:#10151d;color:#e9edf3;display:grid;place-items:center;min-height:90vh;margin:0}main{max-width:550px;padding:32px}h1{font-size:28px}p{line-height:1.5}#phase{color:#b3bed0}</style></head><body><main><h1>Theia is undergoing maintenance</h1><p>Application writes are paused while the instance is being verified. This page will refresh automatically.</p><p id="phase" role="status">Checking operation status…</p></main><script>async function refresh(){try{const response=await fetch('/maintenance/status',{cache:'no-store'});if(response.ok){const status=await response.json();document.getElementById('phase').textContent=`${status.action}: ${status.phase.replaceAll('_',' ')}`;if(!status.maintenance){const ready=await fetch('/readyz',{cache:'no-store'});if(ready.ok)location.replace('/');}}}catch{document.getElementById('phase').textContent='Waiting for the instance to return.';}}refresh();setInterval(refresh,5000);</script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="theme-color" content="#142620" />
+  <title>Theia maintenance</title>
+  <link rel="icon" href="/favicon-32x32.png" />
+  <style>
+    :root {
+      --bg: #0f1413;
+      --surface: #151b19;
+      --container: #1b2320;
+      --rail: #142620;
+      --rail-border: #264237;
+      --rail-ink: #edf5f1;
+      --rail-muted: #9cc2b4;
+      --ink: #eef3f1;
+      --ink-secondary: #b3c2bc;
+      --outline: #2a3632;
+      --primary: #3cc496;
+      color-scheme: dark;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #eff2ee;
+        --surface: #ffffff;
+        --container: #f4f6f3;
+        --ink: #121c18;
+        --ink-secondary: #3d4f48;
+        --outline: #ccd5cf;
+        --primary: #0c6e50;
+        color-scheme: light;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--ink);
+      font: 14px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    main {
+      width: 100%;
+      max-width: 480px;
+      border-radius: 12px;
+      border: 1px solid var(--outline);
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 20px;
+      background: var(--rail);
+      border-bottom: 1px solid var(--rail-border);
+      color: var(--rail-ink);
+    }
+    .brand img { width: 28px; height: 28px; flex: none; }
+    .brand-title { font-size: 13px; font-weight: 700; letter-spacing: 0.14em; color: var(--rail-ink); margin: 0; }
+    .brand-sub { font-size: 12px; color: var(--rail-muted); margin: 2px 0 0; }
+    .body { padding: 24px 20px; }
+    h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+    .body p { margin: 10px 0 0; color: var(--ink-secondary); }
+    #phase {
+      margin-top: 18px;
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--outline);
+      background: var(--container);
+      color: var(--ink);
+      font: 500 12px/1.4 "JetBrains Mono", ui-monospace, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">
+      <img src="/branding/theia-icon.png" alt="" width="28" height="28" />
+      <div>
+        <p class="brand-title">THEIA</p>
+        <p class="brand-sub">Instance Maintenance</p>
+      </div>
+    </div>
+    <div class="body">
+      <h1>Theia is undergoing maintenance</h1>
+      <p>Application writes are paused while the instance is being verified. This page will refresh automatically.</p>
+      <p id="phase" role="status">Checking operation status…</p>
+    </div>
+  </main>
+  <script>
+    async function refresh() {
+      try {
+        const response = await fetch('/maintenance/status', { cache: 'no-store' });
+        if (response.ok) {
+          const status = await response.json();
+          document.getElementById('phase').textContent = `${status.action}: ${status.phase.replaceAll('_', ' ')}`;
+          if (!status.maintenance) {
+            const ready = await fetch('/readyz', { cache: 'no-store' });
+            if (ready.ok) location.replace('/');
+          }
+        }
+      } catch {
+        document.getElementById('phase').textContent = 'Waiting for the instance to return.';
+      }
+    }
+    refresh();
+    setInterval(refresh, 5000);
+  </script>
+</body>
+</html>

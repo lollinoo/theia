@@ -59,7 +59,7 @@ describe('InterfaceStatsPanel autonegotiation summary', () => {
     expect(
       screen.getByText('Both interfaces report the same negotiated speed.'),
     ).toBeInTheDocument();
-    expect(summaryCard).toHaveClass('border-status-up/30');
+    expect(summaryCard).toHaveClass('border-status-ok-border');
   });
 
   it('renders mismatch, partial, and unknown negotiation variants', () => {
@@ -82,7 +82,7 @@ describe('InterfaceStatsPanel autonegotiation summary', () => {
     expect(
       screen.getByText('The two ends report different negotiated speeds.'),
     ).toBeInTheDocument();
-    expect(summaryCard).toHaveClass('border-status-probing/30');
+    expect(summaryCard).toHaveClass('border-status-probing-border');
 
     rerender(
       <InterfaceStatsPanel
@@ -101,7 +101,7 @@ describe('InterfaceStatsPanel autonegotiation summary', () => {
     summaryCard = screen
       .getByText('Only one side exposed a negotiated speed.')
       .closest('div.rounded-xl');
-    expect(summaryCard).toHaveClass('border-status-probing/30');
+    expect(summaryCard).toHaveClass('border-status-probing-border');
 
     rerender(
       <InterfaceStatsPanel
@@ -144,7 +144,7 @@ describe('InterfaceStatsPanel autonegotiation summary', () => {
     let summaryCard = screen
       .getByText('Waiting for interface speed data from one or both ends.')
       .closest('div.rounded-xl');
-    expect(summaryCard).toHaveClass('border-warning/35');
+    expect(summaryCard).toHaveClass('border-status-warning-border');
 
     rerender(
       <InterfaceStatsPanel
@@ -163,7 +163,7 @@ describe('InterfaceStatsPanel autonegotiation summary', () => {
     summaryCard = screen
       .getByText('Waiting for interface speed data from one or both ends.')
       .closest('div.rounded-xl');
-    expect(summaryCard).toHaveClass('border-status-down/35');
+    expect(summaryCard).toHaveClass('border-status-down-border');
   });
 
   it('renders healthy endpoint negotiation variants with up colors', () => {
@@ -184,6 +184,6 @@ describe('InterfaceStatsPanel autonegotiation summary', () => {
     const summaryCard = screen
       .getByText('Waiting for interface speed data from one or both ends.')
       .closest('div.rounded-xl');
-    expect(summaryCard).toHaveClass('border-status-up/30');
+    expect(summaryCard).toHaveClass('border-status-ok-border');
   });
 });

@@ -29,37 +29,37 @@ export const SettingsSection = memo(function SettingsSection({
   children,
 }: SettingsSectionProps) {
   const accentClass = {
-    primary: 'bg-primary/15 text-primary',
-    secondary: 'bg-area-secondary/15 text-area-secondary',
-    warning: 'bg-warning/15 text-warning',
-    'status-up': 'bg-status-up/15 text-status-up',
+    primary: 'border-primary-border bg-primary-soft text-primary',
+    secondary: 'border-status-probing-border bg-status-probing-bg text-area-secondary',
+    warning: 'border-status-warning-border bg-status-warning-bg text-warning',
+    'status-up': 'border-status-ok-border bg-status-ok-bg text-status-up',
   }[accent];
 
   return (
     <section
       aria-labelledby={id}
-      className={`flex h-[22rem] min-w-0 self-start flex-col rounded-lg border border-outline-subtle bg-surface-container/80 p-5 shadow-panel ${className}`}
+      className={`flex h-[22rem] min-w-0 self-start flex-col rounded-xl border border-outline bg-surface p-5 ${className}`}
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-outline pb-4">
         <div className="flex min-w-0 items-center gap-3">
           <span
             aria-hidden="true"
-            className={`flex h-10 w-10 flex-none items-center justify-center rounded-lg ${accentClass}`}
+            className={`flex h-9 w-9 flex-none items-center justify-center rounded-md border ${accentClass}`}
           >
-            <MaterialIcon name={icon} className="text-[20px]" />
+            <MaterialIcon name={icon} size={18} />
           </span>
           <div className="min-w-0">
-            <h2 id={id} className="text-lg font-semibold text-on-bg">
+            <h2 id={id} className="text-base font-semibold text-on-bg">
               {title}
             </h2>
-            <p className="text-sm text-on-bg-secondary">{description}</p>
+            <p className="text-xs text-on-bg-secondary">{description}</p>
           </div>
         </div>
         {aside}
       </div>
       <div
         data-testid="settings-section-body"
-        className="mt-5 min-h-0 min-w-0 flex-1 overflow-y-auto pr-1"
+        className="mt-4 min-h-0 min-w-0 flex-1 overflow-y-auto pr-1"
       >
         {children}
       </div>

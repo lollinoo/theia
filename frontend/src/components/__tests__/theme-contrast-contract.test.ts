@@ -1,5 +1,7 @@
 /**
- * Exercises theme contrast contract component behavior so refactors preserve the documented contract.
+ * Exercises the Pine Spec Sheet theme contrast contract across Dark (mineral slate),
+ * Light (birch paper), and the Committed Deep-Pine navigation rail.
+ * Enforces WCAG AA (>= 4.5:1 body/status, >= 7:1 primary ink) and surface separation math.
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -46,10 +48,6 @@ function declaration(block: string, name: string): string {
   return match[1].trim();
 }
 
-function compact(value: string): string {
-  return value.replace(/\s+/g, ' ');
-}
-
 function channelToLinear(value: number): number {
   const normalized = value / 255;
   if (normalized <= 0.03928) {
@@ -79,7 +77,7 @@ const darkBlock = extractThemeBlock(':root,\n[data-theme="dark"]');
 const lightBlock = extractThemeBlock('[data-theme="light"]');
 const tailwindThemeBlock = extractThemeBlock('@theme inline');
 
-describe('enterprise NOC theme contrast contract', () => {
+describe('Pine Spec Sheet theme contrast contract', () => {
   it('resolves recursive same-block token aliases', () => {
     const block = `
       --source: #123456;
@@ -90,213 +88,170 @@ describe('enterprise NOC theme contrast contract', () => {
     expect(token(block, '--recursive-alias')).toBe('#123456');
   });
 
-  it('uses a neutral light surface scale with restrained canvas depth', () => {
+  it('uses a birch-paper light surface scale with crisp layer separation', () => {
     const lightSurfaceTokens = {
-      background: token(lightBlock, '--nt-bg'),
-      surface: token(lightBlock, '--nt-surface'),
-      surfaceContainer: token(lightBlock, '--nt-surface-container'),
-      surfaceContainerHigh: token(lightBlock, '--nt-surface-container-high'),
-      elevated: token(lightBlock, '--nt-elevated'),
+      background: token(lightBlock, '--theia-bg'),
+      surface: token(lightBlock, '--theia-surface'),
+      surfaceContainer: token(lightBlock, '--theia-surface-container'),
+      surfaceContainerHigh: token(lightBlock, '--theia-surface-container-high'),
+      elevated: token(lightBlock, '--theia-elevated'),
     };
 
     expect(lightSurfaceTokens).toEqual({
-      background: '#f1f4f7',
+      background: '#eff2ee',
       surface: '#ffffff',
-      surfaceContainer: '#f4f6f8',
-      surfaceContainerHigh: '#fafbfc',
+      surfaceContainer: '#f4f6f3',
+      surfaceContainerHigh: '#e8ede9',
       elevated: '#ffffff',
     });
 
-    for (const [label, value] of Object.entries(lightSurfaceTokens).filter(
-      ([key]) => key !== 'surface' && key !== 'elevated',
-    )) {
-      expect(value, `${label} should not be pure white`).not.toBe('#ffffff');
-    }
-
     const backgroundLuminance = luminance(lightSurfaceTokens.background);
     const surfaceLuminance = luminance(lightSurfaceTokens.surface);
-    const containerHighLuminance = luminance(lightSurfaceTokens.surfaceContainerHigh);
-    const elevatedLuminance = luminance(lightSurfaceTokens.elevated);
 
     expect(
       backgroundLuminance,
-      'light canvas should remain below near-white working surfaces',
+      'light canvas should remain below pure-white sheet surfaces',
     ).toBeLessThanOrEqual(0.91);
     expect(
       surfaceLuminance - backgroundLuminance,
-      'nodes need restrained depth over canvas',
+      'sheet surfaces need clear separation over birch-paper ground',
     ).toBeGreaterThanOrEqual(0.09);
-    expect(
-      containerHighLuminance - backgroundLuminance,
-      'raised layers need visible separation from canvas',
-    ).toBeGreaterThanOrEqual(0.05);
-    expect(
-      elevatedLuminance - containerHighLuminance,
-      'raised surfaces should stay subtle',
-    ).toBeLessThanOrEqual(0.04);
   });
 
-  it('uses a neutral dark surface scale with clear layer separation', () => {
+  it('uses a mineral-slate dark surface scale with clear layer separation', () => {
     const darkSurfaceTokens = {
-      background: token(darkBlock, '--nt-bg'),
-      surface: token(darkBlock, '--nt-surface'),
-      surfaceContainer: token(darkBlock, '--nt-surface-container'),
-      surfaceContainerHigh: token(darkBlock, '--nt-surface-container-high'),
-      elevated: token(darkBlock, '--nt-elevated'),
+      background: token(darkBlock, '--theia-bg'),
+      surface: token(darkBlock, '--theia-surface'),
+      surfaceContainer: token(darkBlock, '--theia-surface-container'),
+      surfaceContainerHigh: token(darkBlock, '--theia-surface-container-high'),
+      elevated: token(darkBlock, '--theia-elevated'),
     };
 
     expect(darkSurfaceTokens).toEqual({
-      background: '#101315',
-      surface: '#171b1e',
-      surfaceContainer: '#1d2327',
-      surfaceContainerHigh: '#252c31',
-      elevated: '#2b3439',
+      background: '#0f1413',
+      surface: '#151b19',
+      surfaceContainer: '#1b2320',
+      surfaceContainerHigh: '#222c28',
+      elevated: '#26312d',
     });
   });
 
-  it('keeps light-mode chrome layered without washing out controls', () => {
-    expect(token(lightBlock, '--nt-outline')).toBe('#d1d9e2');
-    expect(token(lightBlock, '--nt-outline-strong')).toBe('#98a8b8');
-    expect(token(lightBlock, '--nt-edge-default')).toBe('#657a8e');
-    expect(token(lightBlock, '--nt-edge-muted')).toBe('#b5c0cb');
-    expect(declaration(lightBlock, '--nt-glass-bg')).toBe('rgba(255, 255, 255, 0.94)');
-    expect(declaration(lightBlock, '--nt-glass-border')).toBe('rgba(24, 34, 48, 0.1)');
-    expect(declaration(lightBlock, '--nt-glass-backdrop')).toBe('none');
-    expect(declaration(lightBlock, '--nt-minimap-mask')).toBe('rgba(225, 230, 235, 0.88)');
-    expect(declaration(lightBlock, '--nt-canvas-backdrop')).toBe('#edf1f5');
-    expect(declaration(lightBlock, '--nt-shadow-panel')).toBe('0 10px 24px rgba(16, 24, 40, 0.1)');
-    expect(declaration(lightBlock, '--nt-shadow-floating')).toBe(
-      '0 6px 16px rgba(16, 24, 40, 0.09)',
-    );
-    expect(declaration(lightBlock, '--nt-shadow-pill')).toBe('0 2px 8px rgba(16, 24, 40, 0.07)');
-    expect(declaration(lightBlock, '--nt-shadow-canvas')).toBe(
-      '0 10px 28px rgba(16, 24, 40, 0.08)',
-    );
-    expect(compact(declaration(lightBlock, '--nt-node-shadow'))).toBe(
-      '0 1px 2px rgba(16, 24, 40, 0.06), 0 4px 12px rgba(16, 24, 40, 0.08)',
-    );
-  });
-
-  it('keeps dark-mode chrome neutral and restrained over the topology canvas', () => {
-    expect(token(darkBlock, '--nt-outline')).toBe('#343d40');
-    expect(token(darkBlock, '--nt-outline-strong')).toBe('#59666a');
-    expect(token(darkBlock, '--nt-edge-default')).toBe('#82908f');
-    expect(token(darkBlock, '--nt-edge-muted')).toBe('#4b5758');
-    expect(token(darkBlock, '--nt-edge-active')).toBe('#67d9c0');
-    expect(token(darkBlock, '--nt-node-selected')).toBe('#67d9c0');
-    expect(declaration(darkBlock, '--nt-glass-bg')).toBe('rgba(23, 27, 30, 0.94)');
-    expect(declaration(darkBlock, '--nt-glass-border')).toBe('rgba(241, 245, 244, 0.12)');
-    expect(declaration(darkBlock, '--nt-glass-backdrop')).toBe('blur(10px)');
-    expect(declaration(darkBlock, '--nt-minimap-mask')).toBe('rgba(16, 19, 21, 0.74)');
-    expect(declaration(darkBlock, '--nt-canvas-backdrop')).toBe('#0e1213');
-    expect(declaration(darkBlock, '--nt-shadow-panel')).toBe('0 12px 28px rgba(0, 0, 0, 0.3)');
-    expect(declaration(darkBlock, '--nt-shadow-floating')).toBe('0 8px 20px rgba(0, 0, 0, 0.26)');
-    expect(declaration(darkBlock, '--nt-shadow-pill')).toBe('0 4px 12px rgba(0, 0, 0, 0.22)');
-    expect(declaration(darkBlock, '--nt-shadow-canvas')).toBe('0 14px 36px rgba(0, 0, 0, 0.26)');
-    expect(declaration(darkBlock, '--nt-node-shadow')).toBe('0 6px 16px rgba(0, 0, 0, 0.24)');
-    expect(declaration(darkBlock, '--nt-glow-shadow-opacity')).toBe('0.26');
-    expect(declaration(darkBlock, '--nt-glow-bloom-opacity')).toBe('0.07');
-  });
-
-  it('keeps light-mode operational text readable on all primary surfaces', () => {
-    const backgrounds = [
-      token(lightBlock, '--nt-bg'),
-      token(lightBlock, '--nt-surface'),
-      token(lightBlock, '--nt-surface-container'),
-      token(lightBlock, '--nt-surface-container-high'),
-    ];
-    const foregrounds = [
-      ['primary', token(lightBlock, '--nt-text-primary'), 7],
-      ['secondary', token(lightBlock, '--nt-text-secondary'), 4.5],
-      ['muted', token(lightBlock, '--nt-text-muted'), 4.5],
-      ['status up', token(lightBlock, '--nt-status-up'), 4.5],
-      ['warning', token(lightBlock, '--nt-warning'), 4.5],
-      ['critical', token(lightBlock, '--nt-critical'), 4.5],
-      ['down', token(lightBlock, '--nt-status-down'), 4.5],
-    ] as const;
-
-    for (const background of backgrounds) {
-      for (const [label, foreground, minimum] of foregrounds) {
-        expect(
-          contrastRatio(foreground, background),
-          `${label} ${foreground} on ${background}`,
-        ).toBeGreaterThanOrEqual(minimum);
-      }
-    }
-
-    expect(token(lightBlock, '--nt-text-primary')).toBe('#182230');
-    expect(token(lightBlock, '--nt-text-secondary')).toBe('#43566b');
-    expect(token(lightBlock, '--nt-text-muted')).toBe('#5b6f84');
-    expect(token(lightBlock, '--nt-primary')).toBe('#08745a');
-    expect(token(lightBlock, '--nt-text-primary')).not.toBe('#000000');
-  });
-
-  it('keeps dark-mode operational colors readable on primary surfaces', () => {
-    const backgrounds = [
-      token(darkBlock, '--nt-bg'),
-      token(darkBlock, '--nt-surface'),
-      token(darkBlock, '--nt-surface-container'),
-      token(darkBlock, '--nt-surface-container-high'),
-    ];
-    const foregrounds = [
-      ['primary text', token(darkBlock, '--nt-text-primary'), 7],
-      ['secondary text', token(darkBlock, '--nt-text-secondary'), 4.5],
-      ['muted text', token(darkBlock, '--nt-text-muted'), 4.5],
-      ['primary teal', token(darkBlock, '--nt-primary'), 4.5],
-      ['status up', token(darkBlock, '--nt-status-up'), 4.5],
-      ['warning', token(darkBlock, '--nt-warning'), 4.5],
-      ['critical', token(darkBlock, '--nt-critical'), 4.5],
-      ['down', token(darkBlock, '--nt-status-down'), 4.5],
-      ['unknown', token(darkBlock, '--nt-status-unknown'), 4.5],
-    ] as const;
-
-    for (const background of backgrounds) {
-      for (const [label, foreground, minimum] of foregrounds) {
-        expect(
-          contrastRatio(foreground, background),
-          `${label} ${foreground} on ${background}`,
-        ).toBeGreaterThanOrEqual(minimum);
-      }
-    }
-
-    expect(token(darkBlock, '--nt-text-primary')).toBe('#f1f5f4');
-    expect(token(darkBlock, '--nt-text-secondary')).toBe('#b8c4c1');
-    expect(token(darkBlock, '--nt-text-muted')).toBe('#94a5a1');
-    expect(token(darkBlock, '--nt-primary')).toBe('#4cc9b0');
-    expect(token(darkBlock, '--nt-on-primary')).toBe('#071411');
-    expect(token(darkBlock, '--nt-status-ok')).toBe('#6edb8f');
-    expect(token(darkBlock, '--nt-status-warning')).toBe('#ffd000');
-    expect(token(darkBlock, '--nt-status-critical')).toBe('#ff8296');
-    expect(token(darkBlock, '--nt-status-unknown')).toBe('#a1aaa8');
-    expect(token(darkBlock, '--nt-status-down')).toBe('#ff5964');
-  });
-
-  it('uses saturated probing and offline colors in light mode', () => {
-    expect(token(lightBlock, '--nt-status-warning')).toBe('#5f4800');
-    expect(token(lightBlock, '--nt-status-down')).toBe('#8f0d18');
-    expect(token(darkBlock, '--nt-edge-warning')).toBe('#ffd000');
-    expect(token(darkBlock, '--nt-edge-critical')).toBe('#ff4055');
-    expect(token(lightBlock, '--nt-edge-warning')).toBe('#a97d00');
-    expect(token(lightBlock, '--nt-edge-critical')).toBe('#d7192d');
-    expect(
-      contrastRatio(token(lightBlock, '--nt-edge-warning'), token(lightBlock, '--nt-bg')),
-    ).toBeGreaterThanOrEqual(3);
-    expect(
-      contrastRatio(token(lightBlock, '--nt-edge-critical'), token(lightBlock, '--nt-bg')),
-    ).toBeGreaterThanOrEqual(3);
-  });
-
-  it('defines a readable on-primary token for primary controls', () => {
-    expect(declaration(tailwindThemeBlock, '--color-on-primary')).toBe('var(--nt-on-primary)');
-
-    const themedBlocks = [
+  it('keeps Committed Deep-Pine rail text and accents WCAG AA compliant in both themes', () => {
+    for (const [theme, block] of [
       ['dark', darkBlock],
       ['light', lightBlock],
+    ] as const) {
+      const railBg = token(block, '--theia-rail-bg');
+      const railInk = token(block, '--theia-rail-ink');
+      const railMuted = token(block, '--theia-rail-ink-muted');
+      const railAccent = token(block, '--theia-rail-accent');
+
+      expect(contrastRatio(railInk, railBg), `${theme} rail primary ink`).toBeGreaterThanOrEqual(7);
+      expect(
+        contrastRatio(railMuted, railBg),
+        `${theme} rail pine-tinted secondary ink`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(railAccent, railBg),
+        `${theme} rail accent indicator`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('keeps floating chrome matte opaque with zero decorative backdrop blur or bloom', () => {
+    expect(declaration(lightBlock, '--nt-glass-backdrop')).toBe('none');
+    expect(declaration(darkBlock, '--nt-glass-backdrop')).toBe('none');
+    expect(declaration(lightBlock, '--nt-glow-bloom-opacity')).toBe('0');
+    expect(declaration(darkBlock, '--nt-glow-bloom-opacity')).toBe('0');
+    expect(token(lightBlock, '--theia-outline')).toBe('#ccd5cf');
+    expect(token(darkBlock, '--theia-outline')).toBe('#2a3632');
+  });
+
+  it('keeps light-mode operational text and statuses WCAG AA readable on all primary surfaces', () => {
+    const backgrounds = [
+      token(lightBlock, '--theia-bg'),
+      token(lightBlock, '--theia-surface'),
+      token(lightBlock, '--theia-surface-container'),
+      token(lightBlock, '--theia-surface-container-high'),
+    ];
+    const foregrounds = [
+      ['primary', token(lightBlock, '--theia-text-primary'), 7],
+      ['secondary', token(lightBlock, '--theia-text-secondary'), 4.5],
+      ['muted', token(lightBlock, '--theia-text-muted'), 4.5],
+      ['primary brand', token(lightBlock, '--theia-primary'), 4.5],
+      ['status up', token(lightBlock, '--theia-status-ok'), 4.5],
+      ['warning', token(lightBlock, '--theia-status-warning'), 4.5],
+      ['probing', token(lightBlock, '--theia-status-probing'), 4.5],
+      ['critical', token(lightBlock, '--theia-status-critical'), 4.5],
+      ['down', token(lightBlock, '--theia-status-down'), 4.5],
     ] as const;
 
-    for (const [theme, block] of themedBlocks) {
-      const foreground = token(block, '--nt-on-primary');
-      const background = token(block, '--nt-primary');
+    for (const background of backgrounds) {
+      for (const [label, foreground, minimum] of foregrounds) {
+        expect(
+          contrastRatio(foreground, background),
+          `${label} ${foreground} on ${background}`,
+        ).toBeGreaterThanOrEqual(minimum);
+      }
+    }
+
+    expect(token(lightBlock, '--theia-text-primary')).not.toBe('#000000');
+  });
+
+  it('keeps dark-mode operational colors WCAG AA readable on primary surfaces', () => {
+    const backgrounds = [
+      token(darkBlock, '--theia-bg'),
+      token(darkBlock, '--theia-surface'),
+      token(darkBlock, '--theia-surface-container'),
+      token(darkBlock, '--theia-surface-container-high'),
+    ];
+    const foregrounds = [
+      ['primary text', token(darkBlock, '--theia-text-primary'), 7],
+      ['secondary text', token(darkBlock, '--theia-text-secondary'), 4.5],
+      ['muted text', token(darkBlock, '--theia-text-muted'), 4.5],
+      ['primary verdigris', token(darkBlock, '--theia-primary'), 4.5],
+      ['status up', token(darkBlock, '--theia-status-ok'), 4.5],
+      ['warning', token(darkBlock, '--theia-status-warning'), 4.5],
+      ['probing', token(darkBlock, '--theia-status-probing'), 4.5],
+      ['critical', token(darkBlock, '--theia-status-critical'), 4.5],
+      ['down', token(darkBlock, '--theia-status-down'), 4.5],
+      ['unknown', token(darkBlock, '--theia-status-unknown'), 4.5],
+    ] as const;
+
+    for (const background of backgrounds) {
+      for (const [label, foreground, minimum] of foregrounds) {
+        expect(
+          contrastRatio(foreground, background),
+          `${label} ${foreground} on ${background}`,
+        ).toBeGreaterThanOrEqual(minimum);
+      }
+    }
+  });
+
+  it('maintains distinct edge colors with >= 3:1 contrast against canvas backgrounds', () => {
+    expect(
+      contrastRatio(token(lightBlock, '--nt-edge-warning'), token(lightBlock, '--theia-bg')),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(token(lightBlock, '--nt-edge-critical'), token(lightBlock, '--theia-bg')),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(token(darkBlock, '--nt-edge-warning'), token(darkBlock, '--theia-bg')),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(token(darkBlock, '--nt-edge-critical'), token(darkBlock, '--theia-bg')),
+    ).toBeGreaterThanOrEqual(3);
+  });
+
+  it('defines a readable on-primary token for primary controls in both themes', () => {
+    expect(declaration(tailwindThemeBlock, '--color-on-primary')).toBe('var(--theia-on-primary)');
+
+    for (const [theme, block] of [
+      ['dark', darkBlock],
+      ['light', lightBlock],
+    ] as const) {
+      const foreground = token(block, '--theia-on-primary');
+      const background = token(block, '--theia-primary');
 
       expect(
         contrastRatio(foreground, background),

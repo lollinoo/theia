@@ -22,11 +22,15 @@ const InterfaceStatsSection = memo(function InterfaceStatsSection({
 
   return (
     <div
-      className={`rounded-xl p-4 space-y-3 transition-colors duration-200 ${metricsUnavailable ? 'bg-status-down/10' : 'bg-surface-high'}`}
+      className={`space-y-3 rounded-lg border p-3.5 transition-colors duration-150 ${
+        metricsUnavailable
+          ? 'border-status-down-border bg-status-down-bg'
+          : 'border-outline bg-surface-container'
+      }`}
     >
       <div>
-        <p className="text-[12px] font-medium uppercase text-on-bg-secondary">Device</p>
-        <p className="mt-0.5 text-sm font-medium text-on-bg">{section.deviceLabel}</p>
+        <p className="text-[11px] font-medium text-on-bg-secondary">Device</p>
+        <p className="mt-0.5 text-sm font-semibold text-on-bg">{section.deviceLabel}</p>
         {section.metricsUnavailableMessage && (
           <p className="mt-1 text-xs font-medium text-status-down">
             {section.metricsUnavailableMessage}
@@ -34,28 +38,28 @@ const InterfaceStatsSection = memo(function InterfaceStatsSection({
         )}
       </div>
 
-      <div>
-        <p className="text-[12px] font-medium uppercase text-on-bg-secondary">Interface</p>
-        <p className="mt-0.5 text-sm font-mono text-on-bg">{section.ifName}</p>
+      <div className="border-t border-outline/70 pt-2.5">
+        <p className="text-[11px] font-medium text-on-bg-secondary">Interface</p>
+        <p className="mt-0.5 font-mono text-xs font-semibold text-on-bg">{section.ifName}</p>
         {section.interfaceDescription && (
-          <p className="text-xs text-on-bg-secondary">{section.interfaceDescription}</p>
+          <p className="mt-0.5 text-xs text-on-bg-secondary">{section.interfaceDescription}</p>
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-3 border-t border-outline/70 pt-2.5">
         {section.speedLabel && (
           <div>
-            <p className="text-[12px] font-medium uppercase text-on-bg-secondary">Speed</p>
-            <p className="mt-0.5 font-mono text-[11px] font-semibold text-on-bg">
+            <p className="text-[11px] font-medium text-on-bg-secondary">Speed</p>
+            <p className="mt-0.5 font-mono text-xs font-semibold theia-tabular text-on-bg">
               {section.speedLabel}
             </p>
           </div>
         )}
         {section.statusLabel && (
           <div>
-            <p className="text-[12px] font-medium uppercase text-on-bg-secondary">Status</p>
+            <p className="text-[11px] font-medium text-on-bg-secondary">Status</p>
             <p
-              className={`mt-0.5 text-sm ${section.statusTone === 'up' ? 'text-status-up' : section.statusTone === 'down' ? 'text-status-down' : 'text-on-bg-secondary'}`}
+              className={`mt-0.5 text-xs font-semibold ${section.statusTone === 'up' ? 'text-status-up' : section.statusTone === 'down' ? 'text-status-down' : 'text-on-bg-secondary'}`}
             >
               {section.statusLabel}
             </p>
@@ -63,19 +67,19 @@ const InterfaceStatsSection = memo(function InterfaceStatsSection({
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-3 mt-3 pt-3">
+      <div className="grid grid-cols-2 gap-3 border-t border-outline/70 pt-2.5">
         <div>
-          <p className="text-[12px] font-medium uppercase text-on-bg-secondary">TX</p>
+          <p className="text-[11px] font-medium text-on-bg-secondary">TX</p>
           <p
-            className={`mt-0.5 font-mono text-[11px] font-semibold ${metricsUnavailable ? 'text-status-down/70' : 'text-on-bg'}`}
+            className={`mt-0.5 font-mono text-xs font-semibold theia-tabular ${metricsUnavailable ? 'text-status-down/70' : 'text-on-bg'}`}
           >
             {section.txLabel}
           </p>
         </div>
         <div>
-          <p className="text-[12px] font-medium uppercase text-on-bg-secondary">RX</p>
+          <p className="text-[11px] font-medium text-on-bg-secondary">RX</p>
           <p
-            className={`mt-0.5 font-mono text-[11px] font-semibold ${metricsUnavailable ? 'text-status-down/70' : 'text-on-bg'}`}
+            className={`mt-0.5 font-mono text-xs font-semibold theia-tabular ${metricsUnavailable ? 'text-status-down/70' : 'text-on-bg'}`}
           >
             {section.rxLabel}
           </p>
@@ -83,14 +87,17 @@ const InterfaceStatsSection = memo(function InterfaceStatsSection({
       </div>
 
       {section.utilizationPct !== null && (
-        <div>
+        <div className="border-t border-outline/70 pt-2.5">
           <div className="flex items-center justify-between">
-            <p className="text-[12px] font-medium uppercase text-on-bg-secondary">Utilization</p>
-            <p className="text-xs font-mono" style={{ color: section.utilizationColor }}>
+            <p className="text-[11px] font-medium text-on-bg-secondary">Utilization</p>
+            <p
+              className="font-mono text-xs font-semibold theia-tabular"
+              style={{ color: section.utilizationColor }}
+            >
               {section.utilizationPct}%
             </p>
           </div>
-          <div className="mt-1 h-1.5 w-full rounded-full bg-surface">
+          <div className="mt-1.5 h-1.5 w-full rounded-full bg-surface">
             <div
               className="h-1.5 rounded-full transition-[width] duration-300"
               style={{
@@ -113,14 +120,14 @@ function negotiationToneClass(tone: LinkInterfacePanelModel['negotiation']['tone
   switch (tone) {
     case 'matched':
     case 'up':
-      return 'border-status-up/30 bg-status-up/10 text-status-up';
+      return 'border-status-ok-border bg-status-ok-bg text-status-up';
     case 'critical':
-      return 'border-status-down/35 bg-status-down/10 text-status-down';
+      return 'border-status-down-border bg-status-down-bg text-status-down';
     case 'warning':
-      return 'border-warning/35 bg-warning/10 text-warning';
+      return 'border-status-warning-border bg-status-warning-bg text-warning';
     case 'mismatch':
     case 'partial':
-      return 'border-status-probing/30 bg-status-probing/10 text-status-probing';
+      return 'border-status-probing-border bg-status-probing-bg text-status-probing';
     default:
       return 'border-outline-subtle bg-surface-high text-on-bg';
   }

@@ -12,6 +12,7 @@ import {
 } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 import { MaterialIcon } from './MaterialIcon';
+import { InlineNotice, StatusGlyph } from './ui';
 
 interface AuthGateProps {
   children: ReactNode;
@@ -61,10 +62,53 @@ function PasswordRequirementItem({ met, children }: { met: boolean; children: Re
   return (
     <li className="flex items-center justify-between gap-3">
       <span>{children}</span>
-      <span className={met ? 'font-medium text-status-up' : 'font-medium text-on-bg-secondary'}>
+      <span
+        className={`inline-flex items-center gap-1 font-medium ${
+          met ? 'text-status-up' : 'text-on-bg-muted'
+        }`}
+      >
+        <StatusGlyph status={met ? 'ok' : 'unknown'} size={9} />
         {met ? 'Met' : 'Not met'}
       </span>
     </li>
+  );
+}
+
+function AuthCardShell({
+  title,
+  subtitle,
+  children,
+  onSubmit,
+}: {
+  title: string;
+  subtitle: string;
+  children: ReactNode;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <div className="flex min-h-screen w-screen items-center justify-center bg-bg px-4 py-8 text-on-bg">
+      <form
+        className="w-full max-w-sm overflow-hidden rounded-xl border border-outline-strong bg-surface shadow-panel"
+        onSubmit={onSubmit}
+      >
+        <div className="flex items-center gap-3 border-b border-rail-border bg-rail-bg px-5 py-4 text-rail-ink">
+          <img
+            src="/branding/theia-icon.png"
+            alt=""
+            width={28}
+            height={28}
+            className="h-7 w-7 shrink-0"
+          />
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-semibold tracking-tight text-rail-ink">
+              {title}
+            </h1>
+            <p className="mt-0.5 text-xs text-rail-ink-muted">{subtitle}</p>
+          </div>
+        </div>
+        <div className="p-5">{children}</div>
+      </form>
+    </div>
   );
 }
 
@@ -129,13 +173,13 @@ function PasswordInput({
 
   return (
     <div className={`${className} block`}>
-      <label htmlFor={inputId} className="mb-2 block text-sm font-medium">
+      <label htmlFor={inputId} className="mb-1.5 block text-xs font-medium text-on-bg-secondary">
         {label}
       </label>
-      <div className="flex rounded-md border border-outline-subtle bg-bg focus-within:border-primary">
+      <div className="flex rounded-md border border-outline bg-surface-container transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-focus-ring">
         <input
           id={inputId}
-          className="min-w-0 flex-1 rounded-l-md bg-transparent px-3 py-2 text-sm outline-none"
+          className="h-9 min-w-0 flex-1 rounded-l-md bg-transparent px-3 text-sm text-on-bg outline-none"
           autoComplete={autoComplete}
           type={visible ? 'text' : 'password'}
           value={value}
@@ -143,7 +187,7 @@ function PasswordInput({
         />
         <button
           aria-label={`${action} ${revealLabel}`}
-          className="flex shrink-0 items-center rounded-r-md border-l border-outline-subtle px-3 py-2 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg"
+          className="flex shrink-0 items-center rounded-r-md border-l border-outline px-2.5 text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           type="button"
           onClick={() => setVisible((current) => !current)}
         >
@@ -297,182 +341,175 @@ function AuthForms({ mustChangePassword, sessionError, login, changePassword }: 
 
   if (mustChangePassword) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-bg px-6 text-on-bg">
-        <form
-          className="w-full max-w-sm rounded-lg border border-outline-subtle bg-surface p-6 shadow-xl"
-          onSubmit={handlePasswordChange}
+      <AuthCardShell
+        title="Password change required"
+        subtitle="Set a new password to continue."
+        onSubmit={handlePasswordChange}
+      >
+        <PasswordInput
+          key="forced-current"
+          label="Current password"
+          revealLabel="current password"
+          autoComplete="current-password"
+          value={currentPassword}
+          onChange={setCurrentPassword}
+        />
+        <PasswordInput
+          key="forced-new"
+          label="New password"
+          revealLabel="new password"
+          autoComplete="new-password"
+          value={newPassword}
+          onChange={setNewPassword}
+        />
+        <PasswordRequirementsList
+          policy={forcedPasswordPolicy}
+          confirmationMatches={forcedPasswordConfirmationMatches}
+          differentFromCurrent={forcedPasswordDifferentFromCurrent}
+        />
+        <PasswordInput
+          label="Confirm new password"
+          revealLabel="confirm password"
+          autoComplete="new-password"
+          value={confirmPassword}
+          onChange={setConfirmPassword}
+          className="mb-5"
+        />
+        {error && (
+          <InlineNotice tone="warning" className="mb-4">
+            {error}
+          </InlineNotice>
+        )}
+        <button
+          className="theia-button-primary flex w-full"
+          disabled={!canSubmitForcedPasswordChange}
+          type="submit"
         >
-          <div className="mb-6 flex items-start gap-3">
-            <div className="mt-0.5 rounded-md bg-warning/10 p-2 text-warning">
-              <MaterialIcon name="lock_reset" size={20} />
-            </div>
-            <div>
-              <h1 className="text-xl font-semibold">Password change required</h1>
-              <p className="mt-1 text-sm text-on-bg-secondary">Set a new password to continue.</p>
-            </div>
-          </div>
-          <PasswordInput
-            label="Current password"
-            revealLabel="current password"
-            autoComplete="current-password"
-            value={currentPassword}
-            onChange={setCurrentPassword}
-          />
-          <PasswordInput
-            label="New password"
-            revealLabel="new password"
-            autoComplete="new-password"
-            value={newPassword}
-            onChange={setNewPassword}
-          />
-          <PasswordRequirementsList
-            policy={forcedPasswordPolicy}
-            confirmationMatches={forcedPasswordConfirmationMatches}
-            differentFromCurrent={forcedPasswordDifferentFromCurrent}
-          />
-          <PasswordInput
-            label="Confirm new password"
-            revealLabel="confirm password"
-            autoComplete="new-password"
-            value={confirmPassword}
-            onChange={setConfirmPassword}
-            className="mb-5"
-          />
-          {error && <div className="mb-4 text-sm text-warning">{error}</div>}
-          <button
-            className="w-full rounded-md bg-primary px-4 py-2 text-sm font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={!canSubmitForcedPasswordChange}
-            type="submit"
-          >
-            {submitting ? 'Changing password' : 'Change password'}
-          </button>
-        </form>
-      </div>
+          {submitting ? 'Changing password' : 'Change password'}
+        </button>
+      </AuthCardShell>
     );
   }
 
   if (mode === 'reset') {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-bg px-6 text-on-bg">
-        <form
-          className="w-full max-w-sm rounded-lg border border-outline-subtle bg-surface p-6 shadow-xl"
-          onSubmit={handlePasswordReset}
+      <AuthCardShell
+        title="Reset password"
+        subtitle="Enter your one-time reset token."
+        onSubmit={handlePasswordReset}
+      >
+        <label className="mb-4 block">
+          <span className="mb-1.5 block text-xs font-medium text-on-bg-secondary">
+            One-time reset token
+          </span>
+          <input
+            className="theia-input font-mono theia-tabular"
+            autoComplete="one-time-code"
+            value={resetToken}
+            onChange={(event) => setResetToken(event.target.value)}
+          />
+        </label>
+        <PasswordInput
+          key="reset-new"
+          label="New password"
+          revealLabel="new password"
+          autoComplete="new-password"
+          value={resetNewPassword}
+          onChange={setResetNewPassword}
+        />
+        <PasswordRequirementsList
+          policy={resetPasswordPolicy}
+          confirmationMatches={resetPasswordConfirmationMatches}
+        />
+        <PasswordInput
+          label="Confirm new password"
+          revealLabel="confirm password"
+          autoComplete="new-password"
+          value={resetConfirmPassword}
+          onChange={setResetConfirmPassword}
+          className="mb-5"
+        />
+        {error && (
+          <InlineNotice tone="warning" className="mb-4">
+            {error}
+          </InlineNotice>
+        )}
+        <button
+          className="theia-button-primary flex w-full"
+          disabled={!canSubmitPasswordReset}
+          type="submit"
         >
-          <div className="mb-6 flex items-start gap-3">
-            <div className="mt-0.5 rounded-md bg-primary/10 p-2 text-primary">
-              <MaterialIcon name="key" size={20} />
-            </div>
-            <div>
-              <h1 className="text-xl font-semibold">Reset password</h1>
-              <p className="mt-1 text-sm text-on-bg-secondary">Enter your one-time reset token.</p>
-            </div>
-          </div>
-          <label className="mb-4 block">
-            <span className="mb-2 block text-sm font-medium">One-time reset token</span>
-            <input
-              className="w-full rounded-md border border-outline-subtle bg-bg px-3 py-2 font-mono text-sm outline-none focus:border-primary"
-              autoComplete="one-time-code"
-              value={resetToken}
-              onChange={(event) => setResetToken(event.target.value)}
-            />
-          </label>
-          <PasswordInput
-            label="New password"
-            revealLabel="new password"
-            autoComplete="new-password"
-            value={resetNewPassword}
-            onChange={setResetNewPassword}
-          />
-          <PasswordRequirementsList
-            policy={resetPasswordPolicy}
-            confirmationMatches={resetPasswordConfirmationMatches}
-          />
-          <PasswordInput
-            label="Confirm new password"
-            revealLabel="confirm password"
-            autoComplete="new-password"
-            value={resetConfirmPassword}
-            onChange={setResetConfirmPassword}
-            className="mb-5"
-          />
-          {error && <div className="mb-4 text-sm text-warning">{error}</div>}
-          <button
-            className="w-full rounded-md bg-primary px-4 py-2 text-sm font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={!canSubmitPasswordReset}
-            type="submit"
-          >
-            {submitting ? 'Resetting password' : 'Reset password'}
-          </button>
-          <button
-            className="mt-3 w-full rounded-md border border-outline-subtle px-4 py-2 text-sm font-medium text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg"
-            type="button"
-            onClick={() => {
-              setMode('login');
-              setResetToken('');
-              setResetNewPassword('');
-              setResetConfirmPassword('');
-              setError(null);
-            }}
-          >
-            Back to sign in
-          </button>
-        </form>
-      </div>
+          {submitting ? 'Resetting password' : 'Reset password'}
+        </button>
+        <button
+          className="theia-button-secondary mt-2.5 flex w-full"
+          type="button"
+          onClick={() => {
+            setMode('login');
+            setResetToken('');
+            setResetNewPassword('');
+            setResetConfirmPassword('');
+            setError(null);
+          }}
+        >
+          Back to sign in
+        </button>
+      </AuthCardShell>
     );
   }
 
   return (
-    <div className="flex h-screen w-screen items-center justify-center bg-bg px-6 text-on-bg">
-      <form
-        className="w-full max-w-sm rounded-lg border border-outline-subtle bg-surface p-6 shadow-xl"
-        onSubmit={handleLogin}
-      >
-        <div className="mb-6">
-          <h1 className="text-xl font-semibold">Theia</h1>
-          <p className="mt-1 text-sm text-on-bg-secondary">Sign in to Theia</p>
-        </div>
-        <label className="mb-4 block">
-          <span className="mb-2 block text-sm font-medium">Username or email</span>
-          <input
-            className="w-full rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm outline-none focus:border-primary"
-            autoComplete="username"
-            value={identifier}
-            onChange={(event) => setIdentifier(event.target.value)}
-          />
-        </label>
-        <PasswordInput
-          label="Password"
-          revealLabel="password"
-          autoComplete="current-password"
-          value={password}
-          onChange={setPassword}
-          className="mb-5"
+    <AuthCardShell title="Theia" subtitle="Sign in to Theia" onSubmit={handleLogin}>
+      <label className="mb-4 block">
+        <span className="mb-1.5 block text-xs font-medium text-on-bg-secondary">
+          Username or email
+        </span>
+        <input
+          className="theia-input"
+          autoComplete="username"
+          value={identifier}
+          onChange={(event) => setIdentifier(event.target.value)}
         />
-        {(error || sessionError) && (
-          <div className="mb-4 text-sm text-warning">{error ?? sessionError}</div>
-        )}
-        {success && <div className="mb-4 text-sm text-status-up">{success}</div>}
-        <button
-          className="w-full rounded-md bg-primary px-4 py-2 text-sm font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={submitting || identifier.trim() === '' || password.trim() === ''}
-          type="submit"
-        >
-          {submitting ? 'Signing in' : 'Sign in'}
-        </button>
-        <button
-          className="mt-3 w-full rounded-md border border-outline-subtle px-4 py-2 text-sm font-medium text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg"
-          type="button"
-          onClick={() => {
-            setMode('reset');
-            setPassword('');
-            setError(null);
-            setSuccess(null);
-          }}
-        >
-          Use reset token
-        </button>
-      </form>
-    </div>
+      </label>
+      <PasswordInput
+        key="login-password"
+        label="Password"
+        revealLabel="password"
+        autoComplete="current-password"
+        value={password}
+        onChange={setPassword}
+        className="mb-5"
+      />
+      {(error || sessionError) && (
+        <InlineNotice tone="warning" className="mb-4">
+          {error ?? sessionError}
+        </InlineNotice>
+      )}
+      {success && (
+        <InlineNotice tone="ok" className="mb-4">
+          {success}
+        </InlineNotice>
+      )}
+      <button
+        className="theia-button-primary flex w-full"
+        disabled={submitting || identifier.trim() === '' || password.trim() === ''}
+        type="submit"
+      >
+        {submitting ? 'Signing in' : 'Sign in'}
+      </button>
+      <button
+        className="theia-button-secondary mt-2.5 w-full"
+        type="button"
+        onClick={() => {
+          setMode('reset');
+          setPassword('');
+          setError(null);
+          setSuccess(null);
+        }}
+      >
+        Use reset token
+      </button>
+    </AuthCardShell>
   );
 }
 

@@ -144,11 +144,11 @@ export function FilterSelect({ value, onChange, options, label, defaultValue }: 
           }
         }}
         onKeyDown={handleTriggerKeyDown}
-        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors
+        className={`flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring
           ${
             isActive
-              ? 'bg-primary/15 text-primary'
-              : 'bg-surface-high text-on-bg-secondary hover:text-on-bg hover:bg-elevated'
+              ? 'border-primary-border bg-primary-soft font-medium text-primary'
+              : 'border-outline bg-surface-container text-on-bg-secondary hover:border-outline-strong hover:bg-surface-container-high hover:text-on-bg'
           }`}
       >
         <span className="font-medium">{label}:</span>
@@ -156,7 +156,7 @@ export function FilterSelect({ value, onChange, options, label, defaultValue }: 
         <MaterialIcon
           name="expand_more"
           size={16}
-          className={`transition-transform ${open ? 'rotate-180' : ''}`}
+          className={`transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
         />
       </button>
       {open && (
@@ -164,7 +164,7 @@ export function FilterSelect({ value, onChange, options, label, defaultValue }: 
           id={listboxId}
           role="listbox"
           aria-label={label}
-          className="absolute top-full left-0 mt-1 bg-elevated rounded-lg shadow-panel z-20 min-w-[160px] py-1"
+          className="absolute left-0 top-full z-50 mt-1 min-w-[168px] rounded-lg border border-outline-strong bg-elevated p-1 shadow-floating"
         >
           {options.map((opt, index) => (
             <button
@@ -178,18 +178,19 @@ export function FilterSelect({ value, onChange, options, label, defaultValue }: 
               onClick={() => selectOption(opt.value)}
               onKeyDown={(event) => handleOptionKeyDown(event, index)}
               onMouseEnter={() => setActiveIndex(index)}
-              className={`w-full text-left px-3 py-2 text-xs flex items-center gap-2 transition-colors
+              className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors
                 ${
                   opt.value === value
-                    ? 'text-primary bg-primary/10'
+                    ? 'bg-primary-soft font-medium text-primary'
                     : index === activeIndex
-                      ? 'text-on-bg bg-surface-high'
-                      : 'text-on-bg-secondary hover:text-on-bg hover:bg-surface-high'
+                      ? 'bg-surface-container text-on-bg'
+                      : 'text-on-bg-secondary hover:bg-surface-container hover:text-on-bg'
                 }`}
             >
               {opt.color && (
                 <span
-                  className="w-2 h-2 rounded-full flex-shrink-0"
+                  aria-hidden="true"
+                  className="h-2 w-2 shrink-0 rounded-[2px]"
                   style={{ backgroundColor: opt.color }}
                 />
               )}

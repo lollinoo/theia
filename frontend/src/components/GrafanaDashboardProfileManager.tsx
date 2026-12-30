@@ -219,7 +219,7 @@ function ProfileForm({ initial, saveLabel, onSave, onCancel }: ProfileFormProps)
         <button
           type="submit"
           disabled={saving}
-          className="flex-1 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex-1 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
         >
           {saving ? 'Saving...' : saveLabel}
         </button>

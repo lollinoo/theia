@@ -12,7 +12,7 @@ interface MaterialIconProps {
 export function MaterialIcon({ name, className = '', size = 18 }: MaterialIconProps) {
   return (
     <span
-      className={`material-symbols-rounded ${className}`}
+      className={`material-symbols-rounded shrink-0 ${className}`.trim()}
       aria-hidden="true"
       style={size !== 18 ? { fontSize: size } : undefined}
     >

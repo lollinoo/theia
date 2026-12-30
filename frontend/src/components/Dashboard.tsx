@@ -23,6 +23,7 @@ import { VendorSettingsPanel } from './dashboard/VendorSettingsPanel';
 import { MaterialIcon } from './MaterialIcon';
 import { ModalDialog } from './ModalDialog';
 import { SidePanel } from './SidePanel';
+import { Badge, Button, EmptyState, InlineNotice } from './ui';
 
 type PanelType =
   | { kind: 'ssh-credentials'; deviceId: string }
@@ -313,16 +314,19 @@ export function Dashboard({
     : '';
 
   return (
-    <div className="flex h-full flex-col pt-32 transition-colors duration-200 sm:pt-[86px]">
+    <div className="flex h-full flex-col bg-bg">
       {/* Filter bar */}
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3 bg-surface/50 transition-colors duration-200">
-        <div className="inline-flex rounded-md bg-surface-high p-0.5 text-xs">
+      <div
+        data-testid="devices-filter-bar"
+        className="relative z-30 flex flex-wrap items-center gap-2.5 bg-surface px-4 py-2.5"
+      >
+        <div className="inline-flex rounded-md border border-outline bg-surface-container p-0.5 text-xs">
           <button
             type="button"
             aria-label="Show all devices"
             aria-pressed={inventoryScope === 'all'}
             onClick={() => setInventoryScope('all')}
-            className={`rounded px-2.5 py-1.5 transition-colors ${
+            className={`rounded px-2.5 py-1 font-medium transition-colors ${
               inventoryScope === 'all'
                 ? 'bg-primary text-on-primary'
                 : 'text-on-bg-secondary hover:text-on-bg'
@@ -335,7 +339,7 @@ export function Dashboard({
             aria-label="Show unassigned devices"
             aria-pressed={inventoryScope === 'unassigned'}
             onClick={() => setInventoryScope('unassigned')}
-            className={`rounded px-2.5 py-1.5 transition-colors ${
+            className={`rounded px-2.5 py-1 font-medium transition-colors ${
               inventoryScope === 'unassigned'
                 ? 'bg-primary text-on-primary'
                 : 'text-on-bg-secondary hover:text-on-bg'
@@ -367,58 +371,52 @@ export function Dashboard({
 
         <div
           data-testid="devices-search-field"
-          className="relative min-w-[min(26rem,100%)] flex-[2_1_24rem]"
+          className="flex h-8 min-w-[min(26rem,100%)] flex-[2_1_24rem] items-center gap-2 rounded-md border border-outline bg-surface-container px-2.5 transition-colors hover:border-outline-strong focus-within:border-primary focus-within:ring-2 focus-within:ring-focus-ring"
         >
-          <MaterialIcon
-            name="search"
-            size={14}
-            className="absolute left-2.5 top-1/2 -translate-y-1/2 text-on-bg-muted"
-          />
+          <MaterialIcon name="search" size={15} className="pointer-events-none text-on-bg-muted" />
           <input
             type="text"
             placeholder="Search devices..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full rounded-md bg-surface-high pl-8 pr-3 py-1.5 text-xs text-on-bg placeholder-on-bg-muted outline-none focus:ring-1 focus:ring-primary/30 transition-colors"
+            className="h-full min-w-0 flex-1 bg-transparent text-xs text-on-bg placeholder:text-on-bg-muted outline-none"
           />
         </div>
 
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
+          leftIcon={<MaterialIcon name="map" size={15} />}
           onClick={onOpenMap}
-          className="flex items-center gap-1.5 rounded-md bg-surface-high px-2.5 py-1.5 text-xs text-on-bg-secondary hover:bg-elevated hover:text-on-bg transition-colors"
         >
-          <MaterialIcon name="map" size={14} />
           Open map
-        </button>
+        </Button>
 
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          size="sm"
+          leftIcon={<MaterialIcon name="backup" size={15} />}
           onClick={() => setPanel({ kind: 'bulk-backup' })}
-          className="flex items-center gap-1.5 rounded-md bg-primary/10 px-2.5 py-1.5 text-xs text-primary hover:bg-primary/20 transition-colors"
         >
-          <MaterialIcon name="backup" size={14} />
           Backup All
-        </button>
+        </Button>
 
-        <button
-          type="button"
-          onClick={() => setPanel({ kind: 'vendor-settings' })}
-          className="rounded-md bg-surface-high px-2.5 py-1.5 text-xs text-on-bg-secondary hover:text-on-bg hover:bg-elevated transition-colors"
-        >
+        <Button variant="secondary" size="sm" onClick={() => setPanel({ kind: 'vendor-settings' })}>
           Vendor Settings
-        </button>
+        </Button>
 
-        <span className="font-mono text-xs text-on-bg-secondary bg-surface-high rounded-full px-2.5 py-1">
+        <Badge mono>
           {filteredRows.length} / {activeDevices.length}
-        </span>
+        </Badge>
         {orphanError && inventoryScope === 'unassigned' && (
-          <span className="text-xs text-status-down">{orphanError}</span>
+          <InlineNotice tone="error" className="w-full">
+            {orphanError}
+          </InlineNotice>
         )}
       </div>
 
       {/* Table */}
-      <div className="flex-1 overflow-auto px-4 py-2">
+      <div className="flex-1 overflow-auto border-t border-outline px-4 py-3">
         {activeDevices.length === 0 ? (
           activeLoading ? (
             /* D-16: Skeleton loading rows */
@@ -429,18 +427,21 @@ export function Dashboard({
             <EmptyMapState />
           )
         ) : filteredRows.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-40 gap-2">
-            <p className="text-on-bg-secondary text-sm">No devices match your filters</p>
-            <button
-              type="button"
-              onClick={clearFilters}
-              className="text-primary hover:text-primary/80 text-xs font-medium transition-colors"
-            >
-              Clear filters
-            </button>
-          </div>
+          <EmptyState
+            icon="search"
+            title="No devices match your filters"
+            description="Adjust the active status, type, area, or search query to inspect inventory rows."
+            action={
+              <Button variant="secondary" size="sm" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            }
+          />
         ) : (
-          <div data-testid="dashboard-table">
+          <div
+            data-testid="dashboard-table"
+            className="overflow-hidden rounded-xl border border-outline bg-surface"
+          >
             <DeviceTable
               rows={filteredRows}
               areaMap={areaMap}

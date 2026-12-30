@@ -1,10 +1,11 @@
 /**
  * Defines map summary card behavior for the topology hub.
- * Keeps saved-map and area workflows separate from the live canvas surface.
+ * Uses full-row tint selection (no one-sided stripe bar) and tabular numeric counters.
  */
 import { type MouseEvent, memo } from 'react';
 import type { CanvasMap } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
+import { Badge } from '../ui';
 
 /** Defines the props contract for MapSummaryCard within the topology hub. */
 export interface MapSummaryCardProps {
@@ -41,8 +42,8 @@ export const MapSummaryCard = memo(function MapSummaryCard({
   return (
     <li
       aria-label={`Map ${map.name}`}
-      className={`relative border-l-2 px-3 py-3 transition-colors first:rounded-t-lg last:rounded-b-lg hover:bg-surface-container ${
-        selected ? 'border-l-primary bg-surface-container' : 'border-l-transparent'
+      className={`relative px-3.5 py-3 transition-colors duration-150 hover:bg-surface-container ${
+        selected ? 'bg-primary-soft ring-1 ring-inset ring-primary-border' : ''
       }`}
     >
       <button
@@ -51,31 +52,27 @@ export const MapSummaryCard = memo(function MapSummaryCard({
         aria-pressed={selected}
         aria-current={selected ? 'true' : undefined}
         onClick={selectMap}
-        className="absolute inset-0 z-10 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+        className="absolute inset-0 z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-inset"
       />
-      <div className="pointer-events-none relative z-20 flex items-start justify-between gap-3">
+      <div className="pointer-events-none relative z-20 flex items-start justify-between gap-2.5">
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="truncate text-sm font-semibold text-on-bg">{map.name}</h3>
-            {map.is_default && (
-              <span className="rounded-full border border-outline-subtle px-2 py-0.5 text-[11px] font-medium text-on-bg-secondary">
-                Primary
-              </span>
-            )}
+            {map.is_default && <Badge tone="primary">Primary</Badge>}
           </div>
           {map.description && (
             <p className="mt-1 line-clamp-2 text-xs text-on-bg-secondary">{map.description}</p>
           )}
         </div>
-        <div className="pointer-events-auto flex shrink-0 items-center gap-1">
+        <div className="pointer-events-auto flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             aria-label={`Open map ${map.name}`}
             title="Open"
             onClick={(event) => handleActionClick(event, onOpen)}
-            className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
-            <MaterialIcon name="open_in_full" size={18} />
+            <MaterialIcon name="open_in_full" size={16} />
           </button>
           {onRename && (
             <button
@@ -83,9 +80,9 @@ export const MapSummaryCard = memo(function MapSummaryCard({
               aria-label={`Rename ${map.name}`}
               title="Rename"
               onClick={(event) => handleActionClick(event, onRename)}
-              className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
-              <MaterialIcon name="edit" size={18} />
+              <MaterialIcon name="edit" size={16} />
             </button>
           )}
           <button
@@ -93,9 +90,9 @@ export const MapSummaryCard = memo(function MapSummaryCard({
             aria-label={`Duplicate ${map.name}`}
             title="Duplicate"
             onClick={(event) => handleActionClick(event, onDuplicate)}
-            className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
-            <MaterialIcon name="content_copy" size={18} />
+            <MaterialIcon name="content_copy" size={16} />
           </button>
           {!map.is_default && onSetPrimary && (
             <button
@@ -103,9 +100,9 @@ export const MapSummaryCard = memo(function MapSummaryCard({
               aria-label={`Set ${map.name} as primary`}
               title="Set as primary"
               onClick={(event) => handleActionClick(event, onSetPrimary)}
-              className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
-              <MaterialIcon name="check_circle" size={18} />
+              <MaterialIcon name="check_circle" size={16} />
             </button>
           )}
           {!map.is_default && (
@@ -114,26 +111,32 @@ export const MapSummaryCard = memo(function MapSummaryCard({
               aria-label={`Delete ${map.name}`}
               title="Delete"
               onClick={(event) => handleActionClick(event, onDelete)}
-              className="rounded-full p-1.5 text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-critical focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-status-down/10 hover:text-status-down focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
-              <MaterialIcon name="delete" size={18} />
+              <MaterialIcon name="delete" size={16} />
             </button>
           )}
         </div>
       </div>
 
-      <dl className="pointer-events-none relative z-20 mt-4 grid grid-cols-3 gap-2 text-xs">
+      <dl className="pointer-events-none relative z-20 mt-3 grid grid-cols-3 gap-2 border-t border-outline/70 pt-2.5 text-xs">
         <div>
-          <dt className="text-on-bg-secondary">Devices</dt>
-          <dd className="font-mono text-sm text-on-bg">{map.device_count}</dd>
+          <dt className="text-[11px] text-on-bg-secondary">Devices</dt>
+          <dd className="font-mono text-xs font-semibold theia-tabular text-on-bg">
+            {map.device_count}
+          </dd>
         </div>
         <div>
-          <dt className="text-on-bg-secondary">Links</dt>
-          <dd className="font-mono text-sm text-on-bg">{map.link_count}</dd>
+          <dt className="text-[11px] text-on-bg-secondary">Links</dt>
+          <dd className="font-mono text-xs font-semibold theia-tabular text-on-bg">
+            {map.link_count}
+          </dd>
         </div>
         <div>
-          <dt className="text-on-bg-secondary">Positions</dt>
-          <dd className="font-mono text-sm text-on-bg">{map.position_count}</dd>
+          <dt className="text-[11px] text-on-bg-secondary">Positions</dt>
+          <dd className="font-mono text-xs font-semibold theia-tabular text-on-bg">
+            {map.position_count}
+          </dd>
         </div>
       </dl>
     </li>

@@ -7,6 +7,7 @@ import type { DeviceAddressReachabilityResult } from '../api/client';
 import type { Device } from '../types/api';
 import { type DeviceMetricsDTO, formatUptime } from '../types/metrics';
 import { MaterialIcon } from './MaterialIcon';
+import { Button, InlineNotice, StatusBadge } from './ui';
 
 interface DeviceDetailsPanelProps {
   device: Device;
@@ -168,9 +169,13 @@ function DetailRow({
   valueClassName?: string;
 }) {
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-3">
-      <span className="min-w-0 text-xs uppercase text-on-bg-secondary">{label}</span>
-      <span className={`min-w-0 break-words text-right text-sm ${valueClassName}`}>{value}</span>
+    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-baseline gap-3 border-b border-outline/70 py-1.5 last:border-b-0">
+      <span className="min-w-0 text-xs text-on-bg-secondary">{label}</span>
+      <span
+        className={`min-w-0 break-words text-right font-mono text-xs font-medium theia-tabular ${valueClassName}`}
+      >
+        {value}
+      </span>
     </div>
   );
 }
@@ -319,69 +324,69 @@ export function DeviceDetailsPanel({
   }
 
   return (
-    <div className="space-y-5 p-4 transition-colors duration-200">
-      <div className="space-y-2 rounded-lg bg-surface-high p-3">
-        <p className="text-xs font-medium uppercase text-on-bg-secondary">Device Summary</p>
+    <div className="divide-y divide-outline">
+      <section className="space-y-3 pb-4">
+        <h3 className="text-xs font-semibold text-on-bg-secondary">Device Summary</h3>
         <div>
-          <p className="text-sm font-medium text-on-bg">{deviceLabel}</p>
-          <p className="mt-0.5 font-mono text-xs text-on-bg-secondary">{formatEmpty(device.ip)}</p>
+          <p className="text-base font-semibold tracking-tight text-on-bg">{deviceLabel}</p>
+          <p className="mt-0.5 font-mono text-xs theia-tabular text-on-bg-secondary">
+            {formatEmpty(device.ip)}
+          </p>
         </div>
-        <div className="grid grid-cols-2 gap-3 text-xs">
+        <div className="grid grid-cols-2 gap-3 border-t border-outline/70 pt-2.5 text-xs">
           <div>
-            <p className="uppercase text-on-bg-secondary">Model</p>
-            <p className="mt-0.5 text-on-bg">{modelLabel || '-'}</p>
+            <p className="text-on-bg-secondary">Model</p>
+            <p className="mt-0.5 font-medium text-on-bg">{modelLabel || '-'}</p>
           </div>
           <div>
-            <p className="uppercase text-on-bg-secondary">Metrics</p>
-            <p className="mt-0.5 text-on-bg">{formatEmpty(device.metrics_source)}</p>
+            <p className="text-on-bg-secondary">Metrics</p>
+            <p className="mt-0.5 font-mono font-medium text-on-bg">
+              {formatEmpty(device.metrics_source)}
+            </p>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div className="space-y-2 rounded-lg bg-surface-high p-3">
-        <p className="text-xs font-medium uppercase text-on-bg-secondary">Device Notes</p>
-        <p className="whitespace-pre-wrap text-sm text-on-bg">
+      <section className="space-y-2 py-4">
+        <h3 className="text-xs font-semibold text-on-bg-secondary">Device Notes</h3>
+        <p className="whitespace-pre-wrap text-xs leading-relaxed text-on-bg">
           {device.notes?.trim() ? device.notes : 'No notes saved.'}
         </p>
-      </div>
+      </section>
 
       {device.addresses.length > 0 && (
-        <div className="space-y-3 rounded-lg bg-surface-high p-3">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-xs font-medium uppercase text-on-bg-secondary">Addresses</p>
+        <section className="space-y-3 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-on-bg-secondary">Addresses</h3>
             {onCheckAddressReachability && (
-              <button
-                type="button"
+              <Button
+                size="xs"
+                variant="secondary"
                 onClick={() => void handleCheckAddressReachability()}
                 disabled={addressReachabilityLoading}
-                className="rounded-md border border-outline-subtle px-2 py-1 text-xs text-on-bg-secondary transition-colors hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-60"
+                loading={addressReachabilityLoading}
               >
                 {addressReachabilityLoading
                   ? 'Checking address reachability'
                   : 'Check address reachability'}
-              </button>
+              </Button>
             )}
           </div>
-          {addressActionError && (
-            <p className="rounded-md border border-status-down/40 bg-status-down/10 px-2 py-1 text-xs text-status-down">
-              {addressActionError}
-            </p>
-          )}
-          <div className="space-y-2">
+          {addressActionError && <InlineNotice tone="error">{addressActionError}</InlineNotice>}
+          <div className="divide-y divide-outline/70 border-y border-outline/70">
             {device.addresses.map((address) => {
               const key = address.id || address.address;
               const result = reachabilityByKey.get(key) ?? reachabilityByKey.get(address.address);
               const status = reachabilityStatus(result, addressReachabilityLoading);
               const portRows = addressReachabilityLoading ? [] : portReachabilityRows(result);
               return (
-                <div
-                  key={key}
-                  className="rounded-lg border border-outline-subtle bg-elevated px-3 py-2"
-                >
+                <div key={key} className="py-2.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="break-all font-mono text-xs text-on-bg">{address.address}</p>
-                      <p className="mt-1 text-[11px] uppercase text-on-bg-secondary">
+                      <p className="break-all font-mono text-xs font-medium theia-tabular text-on-bg">
+                        {address.address}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-on-bg-secondary">
                         {address.label || address.role || 'address'}
                       </p>
                     </div>
@@ -391,7 +396,7 @@ export function DeviceDetailsPanel({
                   </div>
                   <div className="mt-2 flex items-center justify-between gap-3 text-xs">
                     <span className="text-on-bg-secondary">Ports</span>
-                    <span className="font-mono text-on-bg">
+                    <span className="font-mono theia-tabular text-on-bg">
                       {formatProbePorts(result?.probe_ports ?? address.probe_ports)}
                     </span>
                   </div>
@@ -402,35 +407,35 @@ export function DeviceDetailsPanel({
                     <p className="mt-2 break-words text-xs text-status-down">{result.error}</p>
                   )}
                   {!address.is_primary && onPromoteAddress && address.id && (
-                    <button
-                      type="button"
+                    <Button
+                      size="xs"
+                      variant="secondary"
                       aria-label={`Use ${address.address} as primary`}
                       onClick={() => void handlePromoteAddress(address.id)}
                       disabled={promotingAddressId !== null}
-                      className="mt-2 rounded-md border border-outline-subtle px-2 py-1 text-xs text-on-bg-secondary transition-colors hover:bg-surface-high disabled:cursor-not-allowed disabled:opacity-60"
+                      className="mt-2"
                     >
                       Use as primary
-                    </button>
+                    </Button>
                   )}
                 </div>
               );
             })}
           </div>
-        </div>
+        </section>
       )}
 
-      <div className="space-y-3" data-testid="device-detail-runtime">
-        <div className="flex items-center justify-between">
-          <p className="text-xs font-medium uppercase text-on-bg-secondary">
-            Live Detail Telemetry
-          </p>
-          <span className="text-xs text-on-bg-secondary/70">
-            {detailMetrics?.freshness ?? 'unknown'}
-          </span>
+      <section className="space-y-3 py-4" data-testid="device-detail-runtime">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-on-bg-secondary">Live Detail Telemetry</h3>
+          <StatusBadge
+            status={detailMetrics?.freshness === 'fresh' ? 'ok' : 'unknown'}
+            label={detailMetrics?.freshness ?? 'unknown'}
+            mono
+          />
         </div>
-
         {detailMetrics ? (
-          <div className="space-y-2 rounded-lg bg-surface-high p-3">
+          <div>
             <DetailRow label="Operational status" value={detailMetrics.operational_status} />
             <DetailRow label="Primary health" value={detailMetrics.primary_health} />
             <DetailRow label="Reachability" value={detailMetrics.reachability} />
@@ -471,36 +476,40 @@ export function DeviceDetailsPanel({
             <DetailRow label="Active alerts" value={String(detailMetrics.firing_alert_count)} />
           </div>
         ) : (
-          <p className="rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-xs text-on-bg-secondary">
+          <p className="text-xs text-on-bg-secondary">
             No live telemetry available for this device.
           </p>
         )}
-      </div>
+      </section>
 
       {interfaceStats && (
-        <div className="overflow-hidden rounded-lg bg-surface-high">
+        <section className="pt-4">
           <button
             type="button"
             aria-label={`Interfaces ${interfacesExpanded ? 'Hide' : 'Show'}`}
             aria-expanded={interfacesExpanded}
             aria-controls="device-interface-stats"
             onClick={() => setInterfacesExpanded((value) => !value)}
-            className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left transition-colors hover:bg-elevated"
+            className="flex w-full items-center justify-between gap-3 rounded-md px-1 py-1.5 text-left transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
             <span className="flex min-w-0 items-center gap-2">
               <MaterialIcon
                 name="expand_more"
                 size={18}
-                className={`text-on-bg-secondary transition-transform ${interfacesExpanded ? '' : '-rotate-90'}`}
+                className={`text-on-bg-secondary transition-transform duration-150 ${interfacesExpanded ? '' : '-rotate-90'}`}
               />
-              <span className="text-xs font-medium uppercase text-on-bg-secondary">Interfaces</span>
+              <span className="text-xs font-semibold text-on-bg">Interfaces</span>
             </span>
-            <span className="text-xs text-on-bg-secondary">
+            <span className="text-xs font-medium text-on-bg-secondary">
               {interfacesExpanded ? 'Hide' : 'Show'}
             </span>
           </button>
-          {interfacesExpanded && <div id="device-interface-stats">{interfaceStats}</div>}
-        </div>
+          {interfacesExpanded && (
+            <div id="device-interface-stats" className="mt-2 border-t border-outline pt-2">
+              {interfaceStats}
+            </div>
+          )}
+        </section>
       )}
     </div>
   );

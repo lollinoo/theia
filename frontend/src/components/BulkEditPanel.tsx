@@ -574,7 +574,7 @@ export function BulkEditPanel({
                 onClick={() => {
                   void handleBulkDelete('remove-from-map');
                 }}
-                className="flex-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {deleteLoading
                   ? `Removing ${deleteProgress}/${devices.length}...`

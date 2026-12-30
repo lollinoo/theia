@@ -82,7 +82,7 @@ describe('MapSummaryCard', () => {
     expect(onRename).toHaveBeenCalledWith(map);
     expect(onDuplicate).toHaveBeenCalledWith(map);
     expect(onDelete).toHaveBeenCalledWith(map);
-    expect(screen.getByRole('listitem').className).toContain('border-l-primary');
+    expect(screen.getByRole('listitem').className).toContain('bg-primary-soft');
   });
 
   it('does not offer delete for default maps', () => {

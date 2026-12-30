@@ -73,18 +73,18 @@ describe('NavigationPill (COMP-03: NavBar requirements)', () => {
     expect(lightModeIcons.length).toBe(1);
   });
 
-  it('container has no border-b class (no-line rule, COMP-12)', () => {
+  it('renders the docked context header with hairline separation and committed pine rail', () => {
     const { container } = render(<NavigationPill {...defaultProps} />);
-    const rootDiv = container.firstChild as HTMLElement;
-    expect(rootDiv).not.toBeNull();
-    expect(rootDiv.className).not.toContain('border-b');
+    const rootHeader = container.firstChild as HTMLElement;
+    expect(rootHeader).not.toBeNull();
+    expect(rootHeader.className).toContain('border-b');
+    expect(container.querySelector('nav')?.className).toContain('bg-rail-bg');
   });
 
-  it('container has dark:backdrop-blur (dark-only blur per D-06)', () => {
+  it('keeps floating chrome opaque without decorative backdrop-blur', () => {
     const { container } = render(<NavigationPill {...defaultProps} />);
-    const rootDiv = container.firstChild as HTMLElement;
-    // Should have dark:backdrop-blur not unconditional backdrop-blur
-    expect(rootDiv.className).toContain('dark:backdrop-blur');
+    const rootHeader = container.firstChild as HTMLElement;
+    expect(rootHeader.className).not.toContain('backdrop-blur');
   });
 
   it('keeps desktop area filters scrollable with a More menu shortcut', () => {

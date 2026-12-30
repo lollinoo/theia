@@ -32,7 +32,7 @@ import {
 } from './deviceVisualState';
 import { MaterialIcon } from './MaterialIcon';
 import { NodeBorderHandles } from './NodeBorderHandles';
-import { StatusDot } from './StatusDot';
+import { StatusGlyph } from './ui';
 
 /** Describes the device node data contract used by the UI component boundary. */
 export interface DeviceNodeData {
@@ -507,7 +507,7 @@ function virtualPrimaryStatusTone(status: DeviceVisualStatus): VirtualStatusTone
         markerStyle: {
           backgroundColor: 'var(--nt-node-down-badge-bg)',
           borderColor: 'var(--nt-node-down-border)',
-          boxShadow: '0 0 0 1px var(--nt-node-down-ring), 0 0 18px var(--nt-node-down-glow)',
+          boxShadow: '0 0 0 1px var(--nt-node-down-ring)',
           color: 'var(--nt-status-down)',
         },
         textStyle: { color: 'var(--nt-status-down)' },
@@ -520,7 +520,7 @@ function virtualPrimaryStatusTone(status: DeviceVisualStatus): VirtualStatusTone
         markerStyle: {
           backgroundColor: 'var(--nt-node-probing-badge-bg)',
           borderColor: 'var(--nt-node-probing-border)',
-          boxShadow: '0 0 0 1px var(--nt-node-probing-ring), 0 0 18px var(--nt-node-probing-glow)',
+          boxShadow: '0 0 0 1px var(--nt-node-probing-ring)',
           color: 'var(--nt-status-probing)',
         },
         textStyle: { color: 'var(--nt-status-probing)' },
@@ -678,10 +678,10 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
       ? resolveDeviceOperationalReadouts(runtimeDevice, metrics, monitoringState)
       : null;
   const cardShapeClass = !isVirtual
-    ? 'min-h-[140px] min-w-[268px] max-w-[370px] rounded-[20px]'
+    ? 'min-h-[140px] min-w-[268px] max-w-[370px] rounded-[14px]'
     : isVirtualMonitorable
-      ? 'min-h-[128px] min-w-[292px] max-w-[430px] rounded-[24px]'
-      : 'min-h-[102px] min-w-[242px] max-w-[350px] rounded-[24px]';
+      ? 'min-h-[128px] min-w-[292px] max-w-[430px] rounded-[14px]'
+      : 'min-h-[102px] min-w-[242px] max-w-[350px] rounded-[14px]';
   const virtualCapsuleHeightClass = isVirtualMonitorable ? 'min-h-[126px]' : 'min-h-[100px]';
   const virtualCapsulePaddingClass = isVirtualMonitorable
     ? 'py-3 pl-3.5 pr-4'
@@ -754,7 +754,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
       {primarySelfLink ? (
         <button
           type="button"
-          className="topology-semantic-detail-only absolute left-1/2 top-0 z-20 flex max-w-[calc(100%-1rem)] -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-full border border-primary/25 bg-surface-container-high px-3 py-1.5 text-left transition-[border-color,background-color] duration-150 hover:border-primary/45"
+          className="topology-semantic-detail-only absolute left-1/2 top-0 z-20 flex max-w-[calc(100%-1rem)] -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-full border border-primary-border bg-surface-container-high px-3 py-1.5 text-left transition-[border-color,background-color] duration-150 hover:border-primary"
           onMouseDown={(event) => {
             event.stopPropagation();
           }}
@@ -764,7 +764,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
           }}
           aria-label={`View details for self link ${formatSelfLinkSummary(primarySelfLink)}`}
         >
-          <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold uppercase text-primary">
+          <span className="shrink-0 rounded-full bg-primary-soft px-2 py-0.5 text-[11px] font-semibold uppercase text-primary">
             {formatSelfLinkLabel(primarySelfLink)}
           </span>
           <span className="min-w-0 truncate font-mono text-[11px] text-on-bg-secondary">
@@ -781,8 +781,8 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
         data-testid="semantic-detail-node"
         className={
           isVirtual
-            ? 'topology-semantic-card overflow-hidden rounded-[23px]'
-            : 'topology-semantic-card flex min-h-[inherit] flex-col overflow-hidden rounded-[19px]'
+            ? 'topology-semantic-card overflow-hidden rounded-[13px]'
+            : 'topology-semantic-card flex min-h-[inherit] flex-col overflow-hidden rounded-[13px]'
         }
       >
         {renderModel.variant === 'physical' ? (
@@ -814,10 +814,10 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
 
               <div
                 data-testid="physical-node-status-badge"
-                className={`topology-semantic-status-badge inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${statusStyles.badgeClass}`}
+                className={`topology-semantic-status-badge inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${statusStyles.badgeClass}`}
                 style={mergeReadableFontStyle(statusStyles.badgeStyle, READABLE_FONT_11_STYLE)}
               >
-                <StatusDot status={headerState.dotStatus} />
+                <StatusGlyph status={headerState.dotStatus} size={10} />
                 <span className="topology-semantic-status-label">{headerState.label}</span>
               </div>
             </div>
@@ -826,7 +826,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
               {addressState === 'address' ? (
                 <span
                   data-testid="physical-node-address"
-                  className="topology-semantic-summary-field min-w-0 truncate rounded-full border border-outline bg-surface-container px-2.5 py-1 font-mono text-[11px] font-medium text-on-bg"
+                  className="topology-semantic-summary-field min-w-0 truncate rounded-md border border-outline bg-surface-container px-2 py-0.5 font-mono text-[11px] font-medium theia-tabular text-on-bg"
                   style={READABLE_FONT_11_STYLE}
                 >
                   {addressLabel} {data.device.ip}
@@ -868,7 +868,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                     CPU
                   </span>
                   <span
-                    className={`mt-1 truncate font-mono text-[12px] font-semibold leading-none ${runtimeMetricValueClass(physicalReadouts.cpuPercent)}`}
+                    className={`mt-1 truncate font-mono text-[12px] font-semibold leading-none theia-tabular ${runtimeMetricValueClass(physicalReadouts.cpuPercent)}`}
                     style={READABLE_FONT_12_STYLE}
                   >
                     {formatRuntimePercent(physicalReadouts.cpuPercent)}
@@ -882,7 +882,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                     MEM
                   </span>
                   <span
-                    className={`mt-1 truncate font-mono text-[12px] font-semibold leading-none ${runtimeMetricValueClass(physicalReadouts.memPercent)}`}
+                    className={`mt-1 truncate font-mono text-[12px] font-semibold leading-none theia-tabular ${runtimeMetricValueClass(physicalReadouts.memPercent)}`}
                     style={READABLE_FONT_12_STYLE}
                   >
                     {formatRuntimePercent(physicalReadouts.memPercent)}
@@ -896,7 +896,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                     Uptime
                   </span>
                   <span
-                    className="mt-1 truncate font-mono text-[12px] font-semibold leading-none text-on-bg"
+                    className="mt-1 truncate font-mono text-[12px] font-semibold leading-none theia-tabular text-on-bg"
                     style={READABLE_FONT_12_STYLE}
                   >
                     {formatRuntimeUptime(physicalReadouts.uptimeSecs)}
@@ -908,7 +908,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
         ) : (
           <div
             data-testid="virtual-node-capsule"
-            className={`topology-virtual-node-capsule relative flex ${virtualCapsuleHeightClass} items-center gap-3 rounded-[23px] ${virtualCapsulePaddingClass}`}
+            className={`topology-virtual-node-capsule relative flex ${virtualCapsuleHeightClass} items-center gap-3 overflow-hidden rounded-[13px] ${virtualCapsulePaddingClass}`}
             style={
               virtualStatusTone?.capsuleStyle ??
               areaTintStyle(data.visualColor ? [data.visualColor] : colors, 0.18)
@@ -917,14 +917,14 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
             {hasArea && areaAccent ? (
               <div
                 data-testid="virtual-node-area-accent"
-                className="absolute inset-y-0 left-0 w-1 rounded-l-[23px]"
+                className="absolute inset-x-0 top-0 h-1"
                 style={{ background: areaAccent }}
               />
             ) : null}
 
             <div
               data-testid="virtual-node-icon-shell"
-              className="topology-virtual-node-icon-shell relative z-10 flex h-[50px] w-[50px] shrink-0 items-center justify-center rounded-[18px] border border-primary/25 bg-primary/10"
+              className="topology-virtual-node-icon-shell relative z-10 flex h-[50px] w-[50px] shrink-0 items-center justify-center rounded-[10px] border border-primary-border bg-primary-soft"
               style={
                 virtualStatusTone?.markerStyle ??
                 virtualAreaMarkerStyle(virtualToneColor, virtualToneStyle)
@@ -958,10 +958,10 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                 {renderModel.showVirtualStatusBadge ? (
                   <div
                     data-testid="virtual-node-status-badge"
-                    className={`topology-semantic-status-badge inline-flex max-w-[82px] shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusStyles.badgeClass}`}
+                    className={`topology-semantic-status-badge inline-flex max-w-[82px] shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${statusStyles.badgeClass}`}
                     style={mergeReadableFontStyle(statusStyles.badgeStyle, READABLE_FONT_10_STYLE)}
                   >
-                    <StatusDot status={headerState.dotStatus} />
+                    <StatusGlyph status={headerState.dotStatus} size={10} />
                     <span className="topology-semantic-status-label truncate">
                       {headerState.label}
                     </span>
@@ -1012,7 +1012,7 @@ function DeviceCardInner({ data, selected }: NodeProps<DeviceNode>) {
                   {runtimeBadges.map((badge) => (
                     <span
                       key={badge}
-                      className="rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[11px] font-semibold uppercase text-warning"
+                      className="rounded-full border border-status-warning-border bg-status-warning-bg px-2 py-0.5 text-[11px] font-semibold uppercase text-warning"
                     >
                       {badge}
                     </span>

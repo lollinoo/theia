@@ -25,6 +25,7 @@ interface ToolbarAction {
   active?: boolean;
   pressed?: boolean;
   ariaLabel?: string;
+  badgeCount?: number;
 }
 
 function ToolbarInner({
@@ -88,32 +89,24 @@ function ToolbarInner({
       id: 'alerts',
       label: 'Alerts',
       onClick: onAlerts,
-      icon: (
-        <div className="relative">
-          <MaterialIcon name="notifications" />
-          {alertCount > 0 && (
-            <span className="absolute -right-1.5 -top-1.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-status-down px-0.5 text-[9px] font-bold text-surface-container-high">
-              {alertCount > 99 ? '99+' : alertCount}
-            </span>
-          )}
-        </div>
-      ),
+      icon: <MaterialIcon name="notifications" />,
+      badgeCount: alertCount,
     },
   ];
 
   return (
-    <div className="topology-glass topology-floating-shadow absolute right-4 top-32 z-10 flex flex-col gap-1 rounded-[16px] p-1.5 transition-colors duration-200 sm:top-20 xl:top-4">
+    <div className="absolute right-4 top-4 z-10 flex flex-col gap-0.5 rounded-lg border border-outline bg-surface p-1 shadow-floating transition-colors duration-150">
       <button
         type="button"
         aria-label={expanded ? 'Hide canvas tools' : 'Show canvas tools'}
         aria-expanded={expanded}
         onClick={() => setExpanded((current) => !current)}
         title={expanded ? 'Hide canvas tools' : 'Show canvas tools'}
-        className="relative flex h-11 w-11 items-center justify-center rounded-xl border border-transparent text-on-bg-secondary transition-[background-color,color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:hidden"
+        className="relative flex h-9 w-9 items-center justify-center rounded-md border border-transparent text-on-bg-secondary transition-colors duration-150 hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:hidden"
       >
         <MaterialIcon name={expanded ? 'close' : 'build'} />
         {alertCount > 0 && !expanded && (
-          <span className="absolute -right-1.5 -top-1.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-status-down px-0.5 text-[9px] font-bold text-surface-container-high">
+          <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-status-down px-1 font-mono text-[9px] font-bold text-white">
             {alertCount > 99 ? '99+' : alertCount}
           </span>
         )}
@@ -123,13 +116,18 @@ function ToolbarInner({
         <button
           key={btn.id}
           type="button"
-          className={`relative ${expanded ? 'flex' : 'hidden sm:flex'} h-11 w-11 items-center justify-center rounded-xl border border-transparent transition-[background-color,color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg ${'active' in btn && btn.active ? 'border-primary/35 bg-primary/12 text-primary' : 'text-on-bg-secondary hover:text-on-bg'}`}
+          className={`relative ${expanded ? 'flex' : 'hidden sm:flex'} h-9 w-9 items-center justify-center rounded-md border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${'active' in btn && btn.active ? 'border-primary-border bg-primary-soft text-primary' : 'border-transparent text-on-bg-secondary hover:bg-surface-container-high hover:text-on-bg'}`}
           onClick={btn.onClick}
           title={btn.label}
           aria-label={btn.ariaLabel}
           aria-pressed={btn.pressed}
         >
           {btn.icon}
+          {btn.badgeCount !== undefined && btn.badgeCount > 0 && (
+            <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-status-down px-1 font-mono text-[9px] leading-none font-bold text-white">
+              {btn.badgeCount > 99 ? '99+' : btn.badgeCount}
+            </span>
+          )}
         </button>
       ))}
     </div>

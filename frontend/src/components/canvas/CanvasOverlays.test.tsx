@@ -23,9 +23,9 @@ describe('CanvasOverlays', () => {
     );
 
     const stack = getByTestId('canvas-overlay-stack');
-    expect(stack.className).toContain('top-20');
+    expect(stack.className).toContain('top-4');
     expect(stack.className).toContain('bottom-auto');
-    expect(stack.className).toContain('sm:bottom-16');
+    expect(stack.className).toContain('sm:bottom-6');
     expect(stack.className).toContain('sm:top-auto');
   });
 
@@ -126,8 +126,7 @@ describe('CanvasOverlays', () => {
 
     const banner = screen.getByTestId('reconnect-banner');
 
-    expect(banner.className).toContain('top-32');
-    expect(banner.className).toContain('sm:top-[86px]');
+    expect(banner.className).toContain('top-16');
     expect(banner.className).not.toContain('lg:top-4');
   });
 

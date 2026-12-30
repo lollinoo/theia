@@ -343,7 +343,7 @@ export function ConfigViewer({ deviceId }: ConfigViewerProps) {
             onKeyDown={(event) => handleTabKeyDown(event, index)}
             className={`rounded-md px-2.5 py-1 text-[10px] font-medium transition-colors ${
               activeTab === type
-                ? 'bg-primary text-white'
+                ? 'bg-primary text-on-primary'
                 : 'text-on-bg-secondary hover:text-on-bg hover:bg-elevated'
             }`}
           >
@@ -431,7 +431,7 @@ export function ConfigViewer({ deviceId }: ConfigViewerProps) {
             {activeFile && (
               <a
                 href={fallbackDownloadUrl}
-                className="inline-block rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary/90 transition-colors"
+                className="inline-block rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-on-primary hover:bg-primary-hover transition-colors"
                 download
               >
                 Download {formatSize(activeFile.size_bytes)}
@@ -452,7 +452,7 @@ export function ConfigViewer({ deviceId }: ConfigViewerProps) {
             <div className="text-xs text-on-bg-secondary mb-3">Preview unavailable</div>
             <a
               href={activeDownloadUrl}
-              className="inline-block rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary/90 transition-colors"
+              className="inline-block rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-on-primary hover:bg-primary-hover transition-colors"
               download
             >
               Download {formatSize(activeContent?.size_bytes ?? activeFile?.size_bytes ?? 0)}

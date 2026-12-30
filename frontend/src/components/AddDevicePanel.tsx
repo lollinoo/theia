@@ -665,7 +665,7 @@ export function AddDevicePanel({
         <button
           type="button"
           className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-            !isVirtual ? 'bg-primary text-white' : 'text-on-bg-secondary hover:text-on-bg'
+            !isVirtual ? 'bg-primary text-on-primary' : 'text-on-bg-secondary hover:text-on-bg'
           }`}
           onClick={() => handleModeSwitch('physical')}
         >
@@ -674,7 +674,7 @@ export function AddDevicePanel({
         <button
           type="button"
           className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-            isVirtual ? 'bg-primary text-white' : 'text-on-bg-secondary hover:text-on-bg'
+            isVirtual ? 'bg-primary text-on-primary' : 'text-on-bg-secondary hover:text-on-bg'
           }`}
           onClick={() => handleModeSwitch('virtual')}
         >
@@ -731,7 +731,7 @@ export function AddDevicePanel({
                   onClick={() => updateVirtual({ subtype: st.value })}
                   className={`flex flex-col items-center gap-1.5 rounded-lg border-2 px-3 py-3 transition-colors ${
                     form.virtual.subtype === st.value
-                      ? 'border-primary bg-primary/10'
+                      ? 'border-primary-border bg-primary-soft'
                       : 'border-outline-subtle bg-elevated hover:border-outline'
                   }`}
                 >
@@ -812,7 +812,7 @@ export function AddDevicePanel({
         <>
           {/* Prometheus unavailable warning */}
           {prometheusAvailable === false && (
-            <div className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+            <div className="rounded-lg border border-status-warning-border bg-status-warning-bg px-3 py-2 text-xs text-on-bg">
               Prometheus is not configured or unreachable. Only SNMP Direct is available.
             </div>
           )}
@@ -1094,7 +1094,7 @@ export function AddDevicePanel({
       {error && (
         <p
           role="alert"
-          className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
+          className="rounded-lg border border-status-down-border bg-status-down-bg px-3 py-2 text-xs text-status-down"
         >
           {error}
         </p>
@@ -1103,7 +1103,7 @@ export function AddDevicePanel({
       <button
         type="submit"
         disabled={loading}
-        className="w-full rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+        className="w-full rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
       >
         {loading ? 'Adding...' : isVirtual ? 'Add Virtual Node' : 'Add Device'}
       </button>

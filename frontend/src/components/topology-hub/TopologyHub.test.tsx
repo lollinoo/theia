@@ -245,8 +245,8 @@ describe('TopologyHub', () => {
 
     const classNames = container.firstElementChild?.className.split(/\s+/) ?? [];
 
-    expect(classNames).toContain('pt-32');
-    expect(classNames).toContain('sm:pt-20');
+    expect(classNames).toContain('py-6');
+    expect(classNames).not.toContain('pt-32');
     expect(classNames).not.toContain('pt-20');
   });
 
@@ -312,8 +312,10 @@ describe('TopologyHub', () => {
     expect(screen.getByRole('button', { name: 'Create empty map' })).toBeInTheDocument();
     expect(screen.getByText('Saved maps')).toBeInTheDocument();
     expect(adaptAreaColorMock).toHaveBeenCalledWith('#2979FF', 'dark');
-    const dot = container.querySelector('article span.rounded-full') as HTMLElement | null;
-    expect(dot?.style.backgroundColor).toBe('rgb(100, 181, 246)');
+    const swatch = container.querySelector(
+      'article span[style*="background-color"]',
+    ) as HTMLElement | null;
+    expect(swatch?.style.backgroundColor).toBe('rgb(100, 181, 246)');
   });
 
   it('allows a non-primary saved map to become primary', () => {

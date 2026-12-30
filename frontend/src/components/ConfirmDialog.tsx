@@ -4,6 +4,7 @@
  */
 import { useId } from 'react';
 import { ModalDialog } from './ModalDialog';
+import { Button } from './ui/Button';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -30,30 +31,26 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const titleId = useId();
-  const confirmButtonClass =
-    tone === 'danger'
-      ? 'rounded-lg bg-status-down px-3.5 py-2 text-xs font-medium text-white transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50'
-      : 'rounded-lg bg-primary px-3.5 py-2 text-xs font-medium text-on-primary transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50';
 
   return (
     <ModalDialog open={open} onClose={onCancel} titleId={titleId} closeDisabled={busy}>
-      <h3 id={titleId} className="text-base font-semibold text-on-bg">
+      <h3 id={titleId} className="text-base font-semibold tracking-tight text-on-bg">
         {title}
       </h3>
-      <p className="mt-2 text-sm text-on-bg-secondary">{message}</p>
-      <div className="mt-5 flex justify-end gap-2">
-        <button
-          type="button"
-          onClick={onCancel}
-          disabled={busy}
-          data-autofocus=""
-          className="rounded-lg border border-outline bg-surface-container px-3.5 py-2 text-xs font-medium text-on-bg transition-colors hover:bg-surface-container-high disabled:cursor-not-allowed disabled:opacity-50"
-        >
+      <p className="mt-2 text-sm leading-relaxed text-on-bg-secondary">{message}</p>
+      <div className="mt-5 flex justify-end gap-2 border-t border-outline pt-4">
+        <Button variant="secondary" size="sm" onClick={onCancel} disabled={busy} data-autofocus="">
           {cancelLabel}
-        </button>
-        <button type="button" onClick={onConfirm} disabled={busy} className={confirmButtonClass}>
+        </Button>
+        <Button
+          variant={tone === 'danger' ? 'danger' : 'primary'}
+          size="sm"
+          onClick={onConfirm}
+          disabled={busy}
+          loading={busy}
+        >
           {confirmLabel}
-        </button>
+        </Button>
       </div>
     </ModalDialog>
   );

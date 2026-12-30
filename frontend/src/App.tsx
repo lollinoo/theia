@@ -3,7 +3,16 @@
  * Keeps global layout decisions separate from feature-specific components.
  */
 import { ReactFlowProvider } from '@xyflow/react';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   createCanvasMap,
   deleteCanvasMap,
@@ -14,9 +23,10 @@ import {
 } from './api/client';
 import Canvas from './components/Canvas';
 import type { ImportedNodePlacementRequest } from './components/canvas/importedNodePlacementRequest';
+import { resolveDeviceVisualState } from './components/deviceVisualState';
 import { EncryptionKeyOnboardingModal } from './components/EncryptionKeyOnboardingModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import NavigationPill from './components/NavigationPill';
+import NavigationPill, { type FleetHealthSummary } from './components/NavigationPill';
 import type { CreateMapDialogSubmit } from './components/topology-hub/CreateMapDialog';
 import type { DuplicateMapDialogSubmit } from './components/topology-hub/DuplicateMapDialog';
 import type { RenameMapDialogSubmit } from './components/topology-hub/RenameMapDialog';
@@ -89,8 +99,8 @@ function initialCanvasChromeHidden(): boolean {
 /** Builds the absolute layer class used to keep inactive views mounted but non-interactive. */
 function viewLayerClass(active: boolean, className = ''): string {
   const activeClass = active
-    ? 'opacity-100 pointer-events-auto z-10'
-    : 'opacity-0 pointer-events-none z-0';
+    ? 'opacity-100 pointer-events-auto z-20 bg-bg'
+    : 'opacity-0 theia-opacity-zero pointer-events-none z-0';
   return `${viewLayerBaseClass} ${activeClass} ${className}`.trim();
 }
 
@@ -145,6 +155,9 @@ function App() {
   const [mapDialogError, setMapDialogError] = useState<string | null>(null);
   const [fitViewRevision, setFitViewRevision] = useState(0);
   const [topologyRefreshRevision, setTopologyRefreshRevision] = useState(0);
+  const [searchRequestRevision, setSearchRequestRevision] = useState(0);
+  const [alertsRequestRevision, setAlertsRequestRevision] = useState(0);
+  const [canvasAlertCount, setCanvasAlertCount] = useState<number | null>(null);
   const [importedNodePlacementRequest, setImportedNodePlacementRequest] =
     useState<ImportedNodePlacementRequest | null>(null);
   const [canvasInteractionActive, setCanvasInteractionActive] = useState(false);
@@ -652,10 +665,58 @@ function App() {
   const navigationAreas = canvasTopologyAreas;
   const savedMapContextResolved =
     selectedMapId !== null || (canvasMapsLoaded && canvasMaps.length === 0);
+  const showShellChrome = !(activeView === 'canvas' && canvasChromeHidden);
+
+  const fleetHealth = useMemo<FleetHealthSummary>(() => {
+    let up = 0;
+    let probing = 0;
+    let warning = 0;
+    let down = 0;
+    for (const device of canvasDevices) {
+      const runtime = snapshot?.devices?.[device.id];
+      const visual = resolveDeviceVisualState(device, runtime);
+      if (visual.dotStatus === 'up') {
+        up += 1;
+      } else if (visual.dotStatus === 'probing') {
+        probing += 1;
+      } else if (visual.dotStatus === 'degraded') {
+        warning += 1;
+      } else if (visual.dotStatus === 'down' || visual.dotStatus === 'critical') {
+        down += 1;
+      }
+    }
+    return { up, probing, warning, down, total: canvasDevices.length };
+  }, [canvasDevices, snapshot]);
+
+  const activeAlertCount = useMemo(() => {
+    if (canvasAlertCount !== null) {
+      return canvasAlertCount;
+    }
+    let deviceFiringTotal = 0;
+    for (const device of canvasDevices) {
+      deviceFiringTotal += snapshot?.devices?.[device.id]?.firing_alert_count ?? 0;
+    }
+    const rawFiring = alerts.filter((alert) => alert.state === 'firing').length;
+    return Math.max(deviceFiringTotal, rawFiring);
+  }, [alerts, canvasAlertCount, canvasDevices, snapshot]);
+
+  const handleQuickSearch = useCallback(() => {
+    setActiveView('canvas');
+    setSearchRequestRevision((current) => current + 1);
+  }, []);
+
+  const handleQuickAlerts = useCallback(() => {
+    setActiveView('canvas');
+    setAlertsRequestRevision((current) => current + 1);
+  }, []);
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-bg text-on-bg">
-      {!(activeView === 'canvas' && canvasChromeHidden) && (
+    <div
+      className={`relative flex h-screen w-screen flex-col overflow-hidden bg-bg text-on-bg ${
+        showShellChrome ? 'lg:pl-14' : ''
+      }`}
+    >
+      {showShellChrome && (
         <NavigationPill
           activeView={activeView}
           selectedAreaId={selectedAreaId}
@@ -663,6 +724,10 @@ function App() {
           selectedMapName={selectedMapName}
           maps={canvasMaps}
           areas={navigationAreas}
+          fleetHealth={fleetHealth}
+          alertCount={activeAlertCount}
+          onQuickSearch={handleQuickSearch}
+          onQuickAlerts={handleQuickAlerts}
           canViewAdmin={canViewAdmin}
           canViewSettings={canOpenUserSettings}
           userLabel={user?.display_name || user?.username || 'User'}
@@ -673,141 +738,146 @@ function App() {
           onLogout={handleLogout}
         />
       )}
-      {/* Inactive top-level views are mounted on demand; Canvas stays mounted to preserve React Flow dimensions and runtime state. */}
-      {activeView === 'hub' && (
-        <div
-          {...viewLayerStateProps(activeView === 'hub')}
-          className={viewLayerClass(activeView === 'hub', 'overflow-y-auto')}
-        >
-          <ErrorBoundary label="Topology Hub" resetKey={activeView}>
-            <Suspense fallback={<ViewLoadingFallback label="Topology Hub" />}>
-              <TopologyHub
-                devices={canvasDevices}
-                areas={navigationAreas}
-                links={canvasLinks}
-                snapshot={snapshot}
-                maps={canvasMaps}
-                mapsLoading={canvasMapsLoading}
-                mapsError={canvasMapsError}
-                selectedMapId={selectedMapId}
-                selectedMapName={selectedMapName}
-                onOpenArea={handleOpenArea}
-                onSelectMap={handleSelectMapContext}
-                onOpenMap={handleOpenMap}
-                onCreateEmptyMap={handleCreateEmptyMap}
-                onCreateMapFromArea={handleCreateMapFromArea}
-                onAreasChange={handleAreasChange}
-                onRenameMap={handleRenameMap}
-                onDuplicateMap={handleDuplicateMap}
-                onDeleteMap={handleDeleteMap}
-                onSetPrimaryMap={handleSetPrimaryMap}
-                canOpenSettings={canOpenSettings}
-                onOpenSettings={handleOpenSettings}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        </div>
-      )}
-      <div
-        {...viewLayerStateProps(activeView === 'canvas')}
-        className={viewLayerClass(activeView === 'canvas', 'overflow-hidden')}
-      >
-        <Watermark
-          activeView={activeView}
-          selectedAreaId={selectedAreaId}
-          areas={navigationAreas}
-          mapName={selectedMapName}
-          compact={canvasChromeHidden}
-        />
-        {savedMapContextResolved ? (
-          <ErrorBoundary label="topology canvas" resetKey={selectedMapId ?? 'default'}>
-            <ReactFlowProvider>
-              <Canvas
-                snapshot={snapshot}
-                alerts={alerts}
-                reconnecting={reconnecting}
-                prometheusStatus={prometheusStatus}
-                selectedAreaId={selectedAreaId}
-                mapId={selectedMapId}
-                mapName={selectedMapName}
-                visible={activeView === 'canvas'}
-                fitViewRevision={fitViewRevision}
-                topologyRefreshRevision={topologyRefreshRevision}
-                topologyImportEnabled={canCoordinateTopologyImport}
-                importedNodePlacementRequest={importedNodePlacementRequest}
-                onImportedNodePlacementConsumed={handleImportedNodePlacementConsumed}
-                chromeHidden={canvasChromeHidden}
-                onDevicesChange={handleCanvasDevicesChange}
-                onLinksChange={handleCanvasLinksChange}
-                onAreaSelect={handleAreaFilterSelect}
-                onTopologyAreasChange={setCanvasTopologyAreas}
-                onTopologyLoadingChange={setCanvasTopologyLoading}
-                onDetailDeviceChange={setDetailDeviceId}
-                onInteractionActiveChange={setCanvasInteractionActive}
-                onChromeHiddenChange={handleCanvasChromeHiddenChange}
-              />
-            </ReactFlowProvider>
-          </ErrorBoundary>
-        ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-on-bg-secondary">
-            <span>{canvasMapsError ?? 'Loading maps'}</span>
-            {canvasMapsError !== null && (
-              <button
-                type="button"
-                onClick={handleRetryLoadMaps}
-                disabled={canvasMapsLoading}
-                className="rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-on-primary transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-              >
-                Retry
-              </button>
-            )}
+      <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+        {/* Inactive top-level views are mounted on demand; Canvas stays mounted to preserve React Flow dimensions and runtime state. */}
+        {activeView === 'hub' && (
+          <div
+            {...viewLayerStateProps(activeView === 'hub')}
+            className={viewLayerClass(activeView === 'hub', 'overflow-y-auto')}
+          >
+            <ErrorBoundary label="Topology Hub" resetKey={activeView}>
+              <Suspense fallback={<ViewLoadingFallback label="Topology Hub" />}>
+                <TopologyHub
+                  devices={canvasDevices}
+                  areas={navigationAreas}
+                  links={canvasLinks}
+                  snapshot={snapshot}
+                  maps={canvasMaps}
+                  mapsLoading={canvasMapsLoading}
+                  mapsError={canvasMapsError}
+                  selectedMapId={selectedMapId}
+                  selectedMapName={selectedMapName}
+                  onOpenArea={handleOpenArea}
+                  onSelectMap={handleSelectMapContext}
+                  onOpenMap={handleOpenMap}
+                  onCreateEmptyMap={handleCreateEmptyMap}
+                  onCreateMapFromArea={handleCreateMapFromArea}
+                  onAreasChange={handleAreasChange}
+                  onRenameMap={handleRenameMap}
+                  onDuplicateMap={handleDuplicateMap}
+                  onDeleteMap={handleDeleteMap}
+                  onSetPrimaryMap={handleSetPrimaryMap}
+                  canOpenSettings={canOpenSettings}
+                  onOpenSettings={handleOpenSettings}
+                />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         )}
-      </div>
-      {activeView === 'dashboard' && (
         <div
-          {...viewLayerStateProps(activeView === 'dashboard')}
-          className={viewLayerClass(activeView === 'dashboard', 'overflow-hidden')}
+          {...viewLayerStateProps(activeView === 'canvas')}
+          className={viewLayerClass(activeView === 'canvas', 'overflow-hidden')}
         >
-          <ErrorBoundary label="Devices" resetKey={activeView}>
-            <Suspense fallback={<ViewLoadingFallback label="Devices" />}>
-              <Dashboard
-                devices={canvasDevices}
-                areas={navigationAreas}
-                snapshot={snapshot}
-                selectedAreaId={selectedAreaId}
-                onAreaSelect={handleAreaFilterSelect}
-                onOpenMap={openCanvasView}
-                loading={canvasTopologyLoading}
-              />
-            </Suspense>
-          </ErrorBoundary>
+          <Watermark
+            activeView={activeView}
+            selectedAreaId={selectedAreaId}
+            areas={navigationAreas}
+            mapName={selectedMapName}
+            compact={canvasChromeHidden}
+          />
+          {savedMapContextResolved ? (
+            <ErrorBoundary label="topology canvas" resetKey={selectedMapId ?? 'default'}>
+              <ReactFlowProvider>
+                <Canvas
+                  snapshot={snapshot}
+                  alerts={alerts}
+                  reconnecting={reconnecting}
+                  prometheusStatus={prometheusStatus}
+                  selectedAreaId={selectedAreaId}
+                  mapId={selectedMapId}
+                  mapName={selectedMapName}
+                  visible={activeView === 'canvas'}
+                  fitViewRevision={fitViewRevision}
+                  topologyRefreshRevision={topologyRefreshRevision}
+                  searchRequestRevision={searchRequestRevision}
+                  alertsRequestRevision={alertsRequestRevision}
+                  topologyImportEnabled={canCoordinateTopologyImport}
+                  importedNodePlacementRequest={importedNodePlacementRequest}
+                  onImportedNodePlacementConsumed={handleImportedNodePlacementConsumed}
+                  chromeHidden={canvasChromeHidden}
+                  onDevicesChange={handleCanvasDevicesChange}
+                  onLinksChange={handleCanvasLinksChange}
+                  onAreaSelect={handleAreaFilterSelect}
+                  onTopologyAreasChange={setCanvasTopologyAreas}
+                  onTopologyLoadingChange={setCanvasTopologyLoading}
+                  onDetailDeviceChange={setDetailDeviceId}
+                  onInteractionActiveChange={setCanvasInteractionActive}
+                  onActiveAlertCountChange={setCanvasAlertCount}
+                  onChromeHiddenChange={handleCanvasChromeHiddenChange}
+                />
+              </ReactFlowProvider>
+            </ErrorBoundary>
+          ) : (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-on-bg-secondary">
+              <span>{canvasMapsError ?? 'Loading maps'}</span>
+              {canvasMapsError !== null && (
+                <button
+                  type="button"
+                  onClick={handleRetryLoadMaps}
+                  disabled={canvasMapsLoading}
+                  className="rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-on-primary transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
         </div>
-      )}
-      {canViewAdmin && activeView === 'admin' && (
-        <div
-          {...viewLayerStateProps(activeView === 'admin')}
-          className={viewLayerClass(activeView === 'admin', 'overflow-y-auto')}
-        >
-          <ErrorBoundary label="Admin" resetKey={activeView}>
-            <Suspense fallback={<ViewLoadingFallback label="Admin" />}>
-              <AdminDashboard visible={activeView === 'admin'} onOpenMap={handleOpenMap} />
-            </Suspense>
-          </ErrorBoundary>
-        </div>
-      )}
-      {canOpenUserSettings && activeView === 'settings' && (
-        <div
-          {...viewLayerStateProps(activeView === 'settings')}
-          className={viewLayerClass(activeView === 'settings', 'overflow-y-auto')}
-        >
-          <ErrorBoundary label="Settings" resetKey={activeView}>
-            <Suspense fallback={<ViewLoadingFallback label="Settings" />}>
-              <UserSettingsPage />
-            </Suspense>
-          </ErrorBoundary>
-        </div>
-      )}
+        {activeView === 'dashboard' && (
+          <div
+            {...viewLayerStateProps(activeView === 'dashboard')}
+            className={viewLayerClass(activeView === 'dashboard', 'overflow-hidden')}
+          >
+            <ErrorBoundary label="Devices" resetKey={activeView}>
+              <Suspense fallback={<ViewLoadingFallback label="Devices" />}>
+                <Dashboard
+                  devices={canvasDevices}
+                  areas={navigationAreas}
+                  snapshot={snapshot}
+                  selectedAreaId={selectedAreaId}
+                  onAreaSelect={handleAreaFilterSelect}
+                  onOpenMap={openCanvasView}
+                  loading={canvasTopologyLoading}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
+        {canViewAdmin && activeView === 'admin' && (
+          <div
+            {...viewLayerStateProps(activeView === 'admin')}
+            className={viewLayerClass(activeView === 'admin', 'overflow-y-auto')}
+          >
+            <ErrorBoundary label="Admin" resetKey={activeView}>
+              <Suspense fallback={<ViewLoadingFallback label="Admin" />}>
+                <AdminDashboard visible={activeView === 'admin'} onOpenMap={handleOpenMap} />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
+        {canOpenUserSettings && activeView === 'settings' && (
+          <div
+            {...viewLayerStateProps(activeView === 'settings')}
+            className={viewLayerClass(activeView === 'settings', 'overflow-y-auto')}
+          >
+            <ErrorBoundary label="Settings" resetKey={activeView}>
+              <Suspense fallback={<ViewLoadingFallback label="Settings" />}>
+                <UserSettingsPage />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
+      </main>
       {createMapDialogOpen && (
         <ErrorBoundary label="Create map dialog" onReset={handleCloseCreateMapDialog}>
           <Suspense fallback={null}>

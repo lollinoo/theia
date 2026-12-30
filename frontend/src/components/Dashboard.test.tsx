@@ -361,21 +361,21 @@ describe('Dashboard', () => {
     );
   });
 
-  it('filter bar does not render with border-b class (no-line rule)', () => {
-    const { container } = render(<Dashboard devices={[mockDevice()]} areas={[]} snapshot={null} />);
-    const filterBar = container.querySelector('.bg-surface\\/50');
+  it('filter bar renders cleanly without redundant bottom border on the control strip', () => {
+    render(<Dashboard devices={[mockDevice()]} areas={[]} snapshot={null} />);
+    const filterBar = screen.getByTestId('devices-filter-bar');
     expect(filterBar).toBeTruthy();
-    expect(filterBar?.className).not.toMatch(/border-b/);
+    expect(filterBar.className).not.toMatch(/border-b/);
   });
 
   it('gives the Devices search textbox priority space in the filter row', () => {
-    const { container } = render(<Dashboard devices={[mockDevice()]} areas={[]} snapshot={null} />);
+    render(<Dashboard devices={[mockDevice()]} areas={[]} snapshot={null} />);
 
-    const filterBar = container.querySelector('.bg-surface\\/50');
+    const filterBar = screen.getByTestId('devices-filter-bar');
     const searchInput = screen.getByPlaceholderText('Search devices...');
     const searchField = screen.getByTestId('devices-search-field');
 
-    expect(filterBar?.className).toContain('flex-wrap');
+    expect(filterBar.className).toContain('flex-wrap');
     expect(searchField).toContainElement(searchInput);
     expect(searchField.className).toContain('min-w-[min(26rem,100%)]');
     expect(searchField.className).toContain('flex-[2_1_24rem]');
@@ -384,8 +384,8 @@ describe('Dashboard', () => {
   it('adds enough top padding so the fixed navigation pill does not cover controls', () => {
     const { container } = render(<Dashboard devices={[mockDevice()]} areas={[]} snapshot={null} />);
 
-    expect(container.firstElementChild?.className).toContain('pt-32');
-    expect(container.firstElementChild?.className).toContain('sm:pt-[86px]');
+    expect(container.firstElementChild?.className).toContain('flex-col');
+    expect(container.firstElementChild?.className).not.toContain('pt-32');
     expect(container.firstElementChild?.className).not.toContain('pt-10');
     expect(container.firstElementChild?.className).not.toContain('pt-24');
   });

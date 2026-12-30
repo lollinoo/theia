@@ -47,7 +47,7 @@ export function ShortcutHelp({ open, onClose }: ShortcutHelpProps) {
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#07110d]/65 px-4">
       <button
         type="button"
         className="absolute inset-0 h-full w-full cursor-default"
@@ -58,29 +58,27 @@ export function ShortcutHelp({ open, onClose }: ShortcutHelpProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="shortcut-help-title"
-        className="relative z-10 w-full max-w-md rounded-xl bg-surface p-6 shadow-panel transition-colors duration-200"
+        className="relative z-10 w-full max-w-md overflow-hidden rounded-xl border border-outline-strong bg-surface shadow-panel"
       >
-        <div className="flex items-center justify-between mb-6">
-          <h2 id="shortcut-help-title" className="text-xl font-bold text-on-bg">
+        <div className="flex items-center justify-between border-b border-outline bg-surface-container px-5 py-3.5">
+          <h2 id="shortcut-help-title" className="text-sm font-semibold tracking-tight text-on-bg">
             Keyboard Shortcuts
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-on-bg-secondary hover:text-on-bg hover:bg-elevated rounded-md transition-colors"
+            aria-label="Close"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
-            <MaterialIcon name="close" size={20} />
+            <MaterialIcon name="close" size={18} />
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-1">
+        <div className="divide-y divide-outline/70 px-5 py-2">
           {shortcuts.map((s) => (
-            <div
-              key={s.key}
-              className="flex justify-between items-center py-2 hover:bg-elevated/50 px-2 rounded-lg transition-colors"
-            >
+            <div key={s.key} className="flex items-center justify-between gap-4 py-2.5 text-xs">
               <span className="text-on-bg-secondary">{s.action}</span>
-              <kbd className="px-2 py-1 bg-surface-high rounded text-sm font-mono text-on-bg tracking-wider">
+              <kbd className="rounded border border-outline bg-surface-container px-2 py-0.5 font-mono text-[11px] font-medium theia-tabular text-on-bg">
                 {s.key}
               </kbd>
             </div>

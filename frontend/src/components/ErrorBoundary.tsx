@@ -80,10 +80,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         aria-live="assertive"
         className="flex h-full min-h-[240px] w-full items-center justify-center bg-bg px-6 py-8 text-on-bg"
       >
-        <div className="w-full max-w-md rounded-lg border border-outline-subtle bg-surface p-6 shadow-panel">
+        <div className="w-full max-w-md rounded-xl border border-outline bg-surface p-6">
           <div className="flex items-start gap-3">
-            <div className="mt-0.5 rounded-md bg-status-down/10 p-2 text-status-down">
-              <MaterialIcon name="info" size={20} />
+            <div className="mt-0.5 rounded-md border border-status-down-border bg-status-down-bg p-2 text-status-down">
+              <MaterialIcon name="info" size={18} />
             </div>
             <div className="min-w-0 flex-1">
               <h2 className="text-base font-semibold text-on-bg">{heading}</h2>
@@ -92,19 +92,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               </p>
             </div>
           </div>
-          <div className="mt-5 flex flex-wrap justify-end gap-2">
-            <button
-              type="button"
-              onClick={this.handleRetry}
-              className="rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-on-primary transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-            >
+          <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-outline pt-4">
+            <button type="button" onClick={this.handleRetry} className="theia-button-primary">
               Retry
             </button>
-            <button
-              type="button"
-              onClick={this.handleReload}
-              className="rounded-lg border border-outline px-3.5 py-2 text-sm font-medium text-on-bg-secondary transition-colors hover:bg-surface-container hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-            >
+            <button type="button" onClick={this.handleReload} className="theia-button-secondary">
               Reload page
             </button>
           </div>

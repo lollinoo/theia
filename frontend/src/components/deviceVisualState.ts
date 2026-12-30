@@ -189,14 +189,15 @@ export function resolveDeviceOperationalStatusState(
 function badgeClassForStatus(status: DeviceVisualStatus): string {
   switch (status) {
     case 'up':
-      return 'border-status-up/30 bg-status-up/10 text-status-up';
+      return 'border-status-ok-border bg-status-ok-bg text-status-up';
     case 'critical':
       return 'text-status-critical';
     case 'down':
       return 'text-status-down';
     case 'degraded':
+      return 'border-status-warning-border bg-status-warning-bg text-warning';
     case 'probing':
-      return 'border-warning/30 bg-warning/10 text-warning';
+      return 'text-status-probing';
     case 'polling_disabled':
     case 'unmonitored':
       return 'border-outline-strong bg-surface-container text-on-bg-secondary';
@@ -230,14 +231,15 @@ function badgeStyleForStatus(status: DeviceVisualStatus): CSSProperties | undefi
 function panelClassForStatus(status: DeviceVisualStatus): string {
   switch (status) {
     case 'up':
-      return 'border-status-up/30 bg-status-up/10';
+      return 'border-status-ok-border bg-status-ok-bg';
     case 'critical':
       return '';
     case 'down':
       return '';
     case 'degraded':
+      return 'border-status-warning-border bg-status-warning-bg';
     case 'probing':
-      return 'border-warning/30 bg-warning/10';
+      return 'border-status-probing-border bg-status-probing-bg';
     case 'polling_disabled':
       return 'border-outline-strong bg-surface-container-high';
     default:
@@ -269,9 +271,9 @@ function frameToneForStatus(status: DeviceVisualStatus): DeviceFrameTone {
         borderColor: 'var(--nt-node-down-border)',
         shadowLayers: [
           '0 0 0 1px var(--nt-node-down-border)',
-          '0 0 0 6px var(--nt-node-down-ring)',
+          '0 0 0 2px var(--nt-node-down-ring)',
         ],
-        focusRingSize: 8,
+        focusRingSize: 4,
       };
     case 'critical':
       return {
@@ -286,9 +288,9 @@ function frameToneForStatus(status: DeviceVisualStatus): DeviceFrameTone {
           status === 'probing' ? 'var(--nt-node-probing-border)' : 'var(--color-status-warning)',
         shadowLayers:
           status === 'probing'
-            ? ['0 0 0 1px var(--nt-node-probing-border)', '0 0 0 6px var(--nt-node-probing-ring)']
+            ? ['0 0 0 1px var(--nt-node-probing-border)', '0 0 0 2px var(--nt-node-probing-ring)']
             : ['0 0 0 1px var(--color-status-warning)'],
-        focusRingSize: status === 'probing' ? 8 : 4,
+        focusRingSize: 4,
       };
     default:
       return {
@@ -368,8 +370,9 @@ function dotStyleForStatus(status: DeviceVisualStatus): CSSProperties {
     case 'down':
       return { boxShadow: 'var(--nt-glow-status-down)' };
     case 'degraded':
-    case 'probing':
       return { boxShadow: 'var(--nt-glow-status-warning)' };
+    case 'probing':
+      return { boxShadow: '0 0 0 2px var(--nt-node-probing-ring)' };
     case 'unknown':
       return { boxShadow: 'var(--nt-glow-status-unknown)' };
     case 'polling_disabled':
@@ -544,7 +547,7 @@ export function minimapColorForDevice({
     case 'probing':
       return 'var(--color-status-probing)';
     case 'degraded':
-      return 'var(--color-status-probing)';
+      return 'var(--color-status-warning)';
     case 'polling_disabled':
     case 'unmonitored':
       return 'var(--nt-on-bg-muted)';

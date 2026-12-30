@@ -37,7 +37,7 @@ const VIRTUAL_OVERSCAN_ROWS = 12;
 const DEFAULT_VIEWPORT_HEIGHT_PX = 640;
 
 const COLUMNS: readonly { key: SortKey; label: string; className?: string }[] = [
-  { key: 'hostname', label: 'Name' },
+  { key: 'hostname', label: 'Name', className: 'min-w-[160px]' },
   { key: 'ip', label: 'IP Address' },
   { key: 'status', label: 'Status' },
   { key: 'area', label: 'Area' },
@@ -227,8 +227,8 @@ export function DeviceTable({
           : 'overflow-x-auto'
       }
     >
-      <table className="w-full text-xs min-w-[900px]">
-        <thead className="sticky top-0 z-10 bg-bg">
+      <table className="min-w-[900px] w-full text-xs">
+        <thead className="sticky top-0 z-10 border-b border-outline bg-surface-container">
           <tr className="text-left text-on-bg-secondary">
             {COLUMNS.map((col) => (
               <th
@@ -236,23 +236,40 @@ export function DeviceTable({
                 aria-sort={
                   sortKey === col.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'
                 }
-                className={`p-0 text-[12px] font-normal uppercase tracking-[0.16em] cursor-pointer whitespace-nowrap ${col.className ?? ''}`}
+                className={`p-0 text-[11px] font-semibold tracking-wide cursor-pointer whitespace-nowrap ${col.className ?? ''}`}
               >
                 <button
                   type="button"
-                  className="inline-flex w-full items-center px-3 py-2 text-left cursor-pointer select-none transition-colors hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring rounded"
+                  className="inline-flex w-full items-center px-3 py-2.5 text-left cursor-pointer select-none transition-colors hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring rounded"
                   onClick={() => handleSort(col.key)}
                 >
                   {col.label}
                   {sortKey === col.key && (
-                    <span className="ml-1 text-primary" aria-hidden="true">
-                      {sortDir === 'asc' ? '\u2191' : '\u2193'}
-                    </span>
+                    <svg
+                      width={12}
+                      height={12}
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      aria-hidden="true"
+                      className="ml-1 shrink-0 text-primary"
+                    >
+                      <path
+                        d={
+                          sortDir === 'asc'
+                            ? 'M6 9.5V2.5M3 5.5L6 2.5L9 5.5'
+                            : 'M6 2.5V9.5M3 6.5L6 9.5L9 6.5'
+                        }
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
                   )}
                 </button>
               </th>
             ))}
-            <th className="px-3 py-2 text-[12px] font-normal uppercase tracking-[0.16em] text-right">
+            <th className="px-3 py-2.5 text-[11px] font-semibold tracking-wide text-right">
               Actions
             </th>
           </tr>
