@@ -279,8 +279,8 @@ describe('NavigationPill', () => {
     expect(onAreaSelect).toHaveBeenCalledWith(null);
   });
 
-  it('wraps map and area controls onto their own mobile row', () => {
-    const { container } = render(
+  it('keeps map and area controls responsive inside the docked top context bar', () => {
+    render(
       <NavigationPill
         {...defaultProps}
         activeView="canvas"
@@ -288,19 +288,11 @@ describe('NavigationPill', () => {
       />,
     );
 
-    const root = container.firstElementChild;
     const mobileControls = screen.getByTestId('mobile-map-area-controls');
 
-    expect(root?.className).toContain('flex-wrap');
-    expect(root?.className).toContain('justify-center');
-    expect(root?.className).toContain('sm:flex-nowrap');
-    expect(root?.className).toContain('sm:justify-start');
-    expect(mobileControls.className).toContain('order-last');
     expect(mobileControls.className).toContain('w-full');
     expect(mobileControls.className).toContain('min-w-0');
-    expect(mobileControls.className).toContain('justify-center');
     expect(mobileControls.className).toContain('sm:w-auto');
-    expect(mobileControls.className).toContain('sm:justify-start');
   });
 
   it('on Devices view pill keeps map and area context controls available', () => {
@@ -311,7 +303,7 @@ describe('NavigationPill', () => {
     );
     expect(screen.getByTestId('desktop-area-selector').textContent).toContain('All areas');
     expect(screen.getByTestId('desktop-area-selector').textContent).toContain('Backbone');
-    expect(screen.getByLabelText('Devices Dashboard').className).toContain('border-outline-strong');
+    expect(screen.getByLabelText('Devices Dashboard')).toHaveAttribute('aria-current', 'page');
   });
 
   it('clicking Hub icon calls onViewChange hub', () => {
@@ -362,7 +354,7 @@ describe('NavigationPill', () => {
     expect(screen.getByLabelText('Devices Dashboard')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'User menu for User' }));
     expect(screen.getByRole('menuitem', { name: 'Light mode' })).toBeInTheDocument();
-    expect(container.firstElementChild?.className).toContain('topology-glass');
+    expect(container.querySelector('nav')?.className).toContain('bg-rail-bg');
   });
 
   it('closes the overflow popover without leaving a ghost empty dropdown when areas shrink or map changes', () => {

@@ -1,6 +1,6 @@
 /**
- * Renders search overlay UI behavior for the Theia frontend.
- * Keeps this component's state and interaction boundary explicit for maintainers.
+ * Renders the quick device search overlay (Ctrl+K) in Pine Spec Sheet style.
+ * Uses an opaque hairline-bordered floating surface with tabular monospace IP metadata.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Device } from '../types/api';
@@ -72,11 +72,11 @@ export default function SearchOverlay({ devices, onSelectDevice }: SearchOverlay
   return (
     <div
       data-testid="search-overlay"
-      className="pointer-events-none fixed left-5 top-20 z-20 w-[min(420px,calc(100vw-2.5rem))]"
+      className="pointer-events-none fixed left-4 top-20 z-30 w-[min(420px,calc(100vw-2rem))] lg:left-[4.5rem]"
     >
-      <div className="pointer-events-auto rounded-2xl border border-glass-border bg-glass-bg p-3 shadow-canvas dark:backdrop-blur-[16px] transition-colors duration-200">
-        <label className="flex items-center gap-3 rounded-xl bg-elevated px-4 py-3">
-          <MaterialIcon name="search" size={16} className="text-on-bg-secondary" />
+      <div className="pointer-events-auto overflow-hidden rounded-xl border border-outline-strong bg-elevated shadow-panel">
+        <label className="flex items-center gap-2.5 border-b border-outline bg-surface-container px-3.5 py-2.5">
+          <MaterialIcon name="search" size={18} className="shrink-0 text-on-bg-secondary" />
           <input
             ref={inputRef}
             value={query}
@@ -93,13 +93,13 @@ export default function SearchOverlay({ devices, onSelectDevice }: SearchOverlay
               }
             }}
             placeholder="Search devices..."
-            className="w-full border-0 bg-transparent text-sm text-on-bg outline-none placeholder:text-on-bg-secondary"
+            className="w-full border-0 bg-transparent text-sm text-on-bg outline-none placeholder:text-on-bg-muted"
           />
         </label>
         {showDropdown ? (
-          <div className="mt-3 overflow-hidden rounded-xl bg-surface-high">
+          <div className="divide-y divide-outline/70 bg-surface">
             {isSearching ? (
-              <p role="status" className="px-4 py-3 text-sm text-on-bg-secondary">
+              <p role="status" className="px-3.5 py-3 text-xs text-on-bg-secondary">
                 Searching...
               </p>
             ) : results.length > 0 ? (
@@ -108,21 +108,23 @@ export default function SearchOverlay({ devices, onSelectDevice }: SearchOverlay
                   key={device.id}
                   type="button"
                   onClick={() => handleSelect(device.id)}
-                  className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-200 hover:bg-elevated"
+                  className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors duration-150 hover:bg-surface-container-high focus-visible:bg-surface-container-high focus-visible:outline-none"
                 >
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface">
-                    <VendorIcon vendor={device.vendor || ''} size={20} />
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-outline bg-surface-container">
+                    <VendorIcon vendor={device.vendor || ''} size={18} />
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium text-on-bg">
                       {device.tags?.display_name || device.sys_name || device.hostname || device.ip}
                     </p>
-                    <p className="truncate text-xs text-on-bg-secondary">{device.ip}</p>
+                    <p className="truncate font-mono text-xs theia-tabular text-on-bg-secondary">
+                      {device.ip || 'No IP'}
+                    </p>
                   </div>
                 </button>
               ))
             ) : (
-              <p className="px-4 py-3 text-sm text-on-bg-secondary">No devices found</p>
+              <p className="px-3.5 py-3 text-xs text-on-bg-secondary">No devices found</p>
             )}
           </div>
         ) : null}

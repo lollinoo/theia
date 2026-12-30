@@ -19,11 +19,8 @@ describe('CanvasChromeControls', () => {
 
     const controls = screen.getByTestId('canvas-chrome-controls');
 
-    expect(controls.className).toContain('right-20');
-    expect(controls.className).toContain('top-32');
-    expect(controls.className).toContain('sm:top-20');
-    expect(controls.className).toContain('xl:top-4');
-    expect(controls.className).not.toContain('lg:top-4');
+    expect(controls.className).toContain('right-16');
+    expect(controls.className).toContain('top-4');
     expect(controls.className).not.toContain('right-4');
     expect(screen.queryByRole('button', { name: 'Search devices' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Fit view' })).not.toBeInTheDocument();

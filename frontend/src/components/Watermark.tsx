@@ -1,6 +1,6 @@
 /**
- * Renders watermark UI behavior for the Theia frontend.
- * Keeps this component's state and interaction boundary explicit for maintainers.
+ * Renders the subtle architectural sheet label anchored above the canvas minimap.
+ * Only visible on the canvas view; stays quiet so live topology telemetry leads.
  */
 import { memo } from 'react';
 import type { ActiveView } from '../App';
@@ -15,7 +15,7 @@ interface WatermarkProps {
   hidden?: boolean;
 }
 
-/** Canvas-relative atmospheric watermark with contextual text. Only visible on canvas view. */
+/** Canvas-relative architectural sheet label with contextual text. Only visible on canvas view. */
 export const Watermark = memo(function Watermark({
   activeView,
   selectedAreaId,
@@ -32,26 +32,19 @@ export const Watermark = memo(function Watermark({
 
   return (
     <div
-      className={`absolute right-4 z-10 pointer-events-none select-none ${
+      className={`pointer-events-none absolute right-4 z-10 select-none ${
         compact
-          ? 'bottom-[calc(1rem+env(safe-area-inset-bottom))]'
-          : 'bottom-[calc(11.5rem+env(safe-area-inset-bottom))] sm:bottom-[184px]'
+          ? 'theia-canvas-bottom-safe bottom-[calc(1rem+env(safe-area-inset-bottom))]'
+          : 'theia-watermark-bottom-safe bottom-[calc(11.5rem+env(safe-area-inset-bottom))] sm:bottom-[184px]'
       }`}
       aria-hidden="true"
     >
       <div className="flex flex-col items-end gap-0.5">
-        <span
-          className="font-sans font-semibold text-xs tracking-[0.2em] uppercase
-                     text-on-bg-muted opacity-30 dark:opacity-40
-                     transition-opacity duration-150"
-        >
+        <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-on-bg-muted/70">
           {text}
         </span>
         {mapName && (
-          <span
-            className="font-sans text-[11px] italic tracking-[0.08em]
-                       text-on-bg-muted opacity-25 dark:opacity-35"
-          >
+          <span className="font-mono text-[10px] italic tracking-[0.06em] text-on-bg-muted/55">
             {mapName}
           </span>
         )}

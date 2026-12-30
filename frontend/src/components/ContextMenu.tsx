@@ -83,30 +83,30 @@ export function ContextMenu({ items, position, onClose }: ContextMenuProps) {
   return (
     <div
       ref={menuRef}
-      className={`fixed z-[80] dark:rounded-[6px] rounded-[10px] border border-glass-border bg-glass-bg py-2 shadow-pill dark:backdrop-blur-[16px] transition-colors duration-200 ${
+      className={`fixed z-[80] rounded-lg border border-glass-border bg-glass-bg p-1 shadow-floating transition-opacity duration-150 ${
         isMeasuring ? 'opacity-0' : 'opacity-100'
       }`}
       style={{
         left: renderPos.x,
         top: renderPos.y,
-        minWidth: 200,
+        minWidth: 204,
       }}
     >
       {items.map((item) => (
         <div
           key={`${item.label}-${item.title ?? ''}-${item.icon ?? ''}-${item.separator ? 'sep' : 'item'}`}
         >
-          {item.separator && <div className="mx-2 my-1 h-[1px] bg-outline" />}
+          {item.separator && <div className="my-1 h-px bg-outline" />}
           <button
             type="button"
             disabled={item.disabled}
             title={item.title}
-            className={`group flex w-full items-center gap-3 px-3 text-left text-sm transition-colors dark:h-[36px] h-[40px] ${
+            className={`group flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-xs font-medium transition-colors ${
               item.disabled
                 ? 'cursor-not-allowed opacity-40'
                 : item.variant === 'danger'
-                  ? 'hover:bg-[rgba(255,23,68,0.08)]'
-                  : 'hover:bg-outline-subtle'
+                  ? 'hover:bg-status-down/10'
+                  : 'hover:bg-surface-container-high'
             }`}
             onClick={(e) => {
               e.stopPropagation();
@@ -119,15 +119,16 @@ export function ContextMenu({ items, position, onClose }: ContextMenuProps) {
             {item.icon && (
               <MaterialIcon
                 name={item.icon}
+                size={16}
                 className={
                   item.variant === 'danger'
                     ? 'text-critical'
-                    : 'text-on-bg-muted group-hover:text-on-bg transition-colors'
+                    : 'text-on-bg-muted transition-colors group-hover:text-on-bg'
                 }
               />
             )}
             <span
-              className={item.variant === 'danger' ? 'text-critical font-semibold' : 'text-on-bg'}
+              className={item.variant === 'danger' ? 'font-semibold text-critical' : 'text-on-bg'}
             >
               {item.label}
             </span>

@@ -66,7 +66,7 @@ export const DeviceImportTopologyOverlay = memo(function DeviceImportTopologyOve
       <section
         role="alert"
         aria-label="Topology Bootstrap-Once status error"
-        className="pointer-events-auto absolute top-20 left-1/2 z-[60] flex w-[min(94vw,34rem)] -translate-x-1/2 items-center justify-between gap-4 rounded-2xl border border-status-down/35 bg-surface/95 px-4 py-3 shadow-floating backdrop-blur-md"
+        className="pointer-events-auto absolute top-4 left-1/2 z-[60] flex w-[min(94vw,34rem)] -translate-x-1/2 items-center justify-between gap-4 rounded-xl border border-status-down/45 bg-surface px-4 py-3 shadow-floating"
       >
         <div className="min-w-0">
           <p className="text-sm font-medium text-status-down">Topology status unavailable</p>
@@ -100,7 +100,7 @@ export const DeviceImportTopologyOverlay = memo(function DeviceImportTopologyOve
       <div
         data-testid="topology-bootstrap-background-status"
         role="status"
-        className="pointer-events-none absolute top-20 left-1/2 z-[55] flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-primary/30 bg-surface-container-high/95 px-4 py-2.5 text-sm text-on-bg-secondary shadow-floating backdrop-blur-sm"
+        className="pointer-events-none absolute top-4 left-1/2 z-[55] flex -translate-x-1/2 items-center gap-2 rounded-lg border border-primary/40 bg-surface px-3.5 py-2 text-xs text-on-bg-secondary shadow-floating"
       >
         <span
           className="h-2 w-2 animate-pulse motion-reduce:animate-none rounded-full bg-primary"
@@ -129,19 +129,16 @@ export const DeviceImportTopologyOverlay = memo(function DeviceImportTopologyOve
       data-testid="topology-bootstrap-overlay"
       aria-label="Topology Bootstrap-Once progress"
       aria-live="polite"
-      className="pointer-events-auto absolute top-20 left-1/2 z-[60] w-[min(94vw,42rem)] -translate-x-1/2 rounded-[24px] border border-outline bg-surface/95 p-5 shadow-canvas backdrop-blur-md"
+      className="pointer-events-auto absolute top-4 left-1/2 z-[60] w-[min(94vw,42rem)] -translate-x-1/2 rounded-xl border border-outline-strong bg-surface p-5 shadow-panel"
     >
       <div className="flex items-start justify-between gap-4">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-primary">
-            Bootstrap-Once
-          </p>
-          <h2 className="mt-1.5 text-lg font-semibold tracking-tight text-on-bg">
+          <h2 className="text-base font-semibold tracking-tight text-on-bg">
             {runFailed
               ? 'Automatic link creation needs attention'
               : phaseTitle(phase, applyingLayout, awaitingLayoutDecision)}
           </h2>
-          <p className="mt-1 text-sm text-on-bg-secondary">
+          <p className="mt-1 font-mono text-xs theia-tabular text-on-bg-secondary">
             {progress.completed} of {progress.total} devices checked
           </p>
         </div>

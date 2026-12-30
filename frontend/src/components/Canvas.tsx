@@ -207,6 +207,8 @@ interface CanvasProps {
   visible?: boolean;
   fitViewRevision?: number;
   topologyRefreshRevision?: number;
+  searchRequestRevision?: number;
+  alertsRequestRevision?: number;
   topologyImportEnabled?: boolean;
   importedNodePlacementRequest?: ImportedNodePlacementRequest | null;
   onImportedNodePlacementConsumed?: (requestId: string) => void;
@@ -217,6 +219,7 @@ interface CanvasProps {
   onTopologyLoadingChange?: (loading: boolean) => void;
   onDetailDeviceChange?: (deviceId: string | null) => void;
   onInteractionActiveChange?: (active: boolean) => void;
+  onActiveAlertCountChange?: (count: number) => void;
   chromeHidden?: boolean;
   onChromeHiddenChange?: (hidden: boolean) => void;
 }
@@ -238,6 +241,8 @@ function CanvasInner({
   visible = true,
   fitViewRevision,
   topologyRefreshRevision,
+  searchRequestRevision = 0,
+  alertsRequestRevision = 0,
   topologyImportEnabled = false,
   importedNodePlacementRequest,
   onImportedNodePlacementConsumed,
@@ -248,6 +253,7 @@ function CanvasInner({
   onTopologyLoadingChange,
   onDetailDeviceChange,
   onInteractionActiveChange,
+  onActiveAlertCountChange,
   chromeHidden,
   onChromeHiddenChange,
 }: CanvasProps) {
@@ -1146,6 +1152,22 @@ function CanvasInner({
   const handleToolbarAlerts = useCallback(() => {
     setPanelContent({ type: 'alerts' });
   }, [setPanelContent]);
+
+  useEffect(() => {
+    if (searchRequestRevision > 0) {
+      setShowSearch(true);
+    }
+  }, [searchRequestRevision, setShowSearch]);
+
+  useEffect(() => {
+    if (alertsRequestRevision > 0) {
+      setPanelContent({ type: 'alerts' });
+    }
+  }, [alertsRequestRevision, setPanelContent]);
+
+  useEffect(() => {
+    onActiveAlertCountChange?.(runtimeSummary.alertCount);
+  }, [onActiveAlertCountChange, runtimeSummary.alertCount]);
 
   const handleToggleEditMode = useCallback(() => {
     setEditMode((current) => !current);

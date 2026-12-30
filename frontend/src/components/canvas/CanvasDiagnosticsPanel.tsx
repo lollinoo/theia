@@ -161,10 +161,10 @@ export function CanvasDiagnosticsPanel({
 
   return (
     <aside
-      className="absolute right-4 top-4 z-[70] flex max-h-[calc(100%-2rem)] w-[380px] flex-col rounded-lg border border-outline bg-surface-container-high/95 text-on-bg shadow-floating backdrop-blur"
+      className="absolute right-4 top-4 z-[70] flex max-h-[calc(100%-2rem)] w-[380px] flex-col overflow-hidden rounded-xl border border-outline-strong bg-surface text-on-bg shadow-floating"
       aria-label="Canvas Diagnostics"
     >
-      <header className="flex items-center justify-between bg-surface/45 px-4 py-3">
+      <header className="flex items-center justify-between border-b border-outline bg-surface-container px-4 py-3">
         <div>
           <h2 className="text-sm font-semibold">Canvas Diagnostics</h2>
           <p className="mt-0.5 text-xs text-on-bg-secondary">{snapshot.generatedAt}</p>

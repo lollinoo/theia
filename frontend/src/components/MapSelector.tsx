@@ -174,12 +174,12 @@ export function MapSelector({
       : 'relative min-w-0 flex-1 sm:min-w-[8rem] sm:flex-none';
   const triggerClassName =
     placement === 'floating'
-      ? 'topology-glass topology-floating-shadow flex h-11 max-w-[min(15rem,calc(100vw-6rem))] items-center gap-2 rounded-[16px] px-3 text-sm font-medium text-on-bg transition-[background-color,color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg'
-      : 'flex h-10 w-full max-w-full items-center gap-2 rounded-full border border-outline-subtle bg-surface-container-high px-3 text-sm font-medium text-on-bg shadow-pill outline-none transition-colors hover:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:max-w-[min(14rem,42vw)]';
+      ? 'flex h-9 max-w-[min(15rem,calc(100vw-6rem))] items-center gap-2 rounded-lg border border-outline bg-surface px-3 text-xs font-medium text-on-bg shadow-floating transition-colors duration-150 hover:border-outline-strong hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg'
+      : 'flex h-8 w-full max-w-full items-center gap-1.5 rounded-md border border-outline bg-surface-container px-2.5 text-xs font-medium text-on-bg outline-none transition-colors hover:border-outline-strong hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:max-w-[min(14rem,42vw)]';
   const menuClassName =
     placement === 'floating'
-      ? 'topology-glass topology-floating-shadow absolute right-0 mt-2 w-[min(16rem,calc(100vw-6rem))] overflow-hidden rounded-[16px] p-1.5'
-      : 'topology-glass topology-floating-shadow absolute left-0 mt-2 w-[min(16rem,calc(100vw-2rem))] overflow-hidden rounded-[16px] p-1.5 sm:left-auto sm:right-0';
+      ? 'absolute right-0 z-40 mt-1.5 w-[min(16rem,calc(100vw-6rem))] overflow-hidden rounded-lg border border-outline-strong bg-elevated p-1 shadow-floating'
+      : 'absolute left-0 z-40 mt-1.5 w-[min(16rem,calc(100vw-2rem))] overflow-hidden rounded-lg border border-outline-strong bg-elevated p-1 shadow-floating';
 
   return (
     <div ref={rootRef} className={rootClassName}>
