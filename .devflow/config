@@ -1,0 +1,26 @@
+# devflow settings (sourced by bash: KEY=value, quote values containing spaces).
+
+# Branch that receives the squash merges and the automated releases.
+MAIN_BRANCH=master
+
+# One command that must pass before a PR is marked ready.
+VERIFY_CMD="make backend-fast && make frontend-fast"
+
+# Lighter check for .githooks/pre-push (full test/e2e/deployment gates run in Woodpecker CI).
+PUSH_VERIFY_CMD='bash scripts/ci/selftest.sh && go vet ./... && go build ./cmd/theia/ ./cmd/theia-admin/ && { [ -d frontend/node_modules ] || npm --prefix frontend ci --no-audit --no-fund; } && npm --prefix frontend run check && npm --prefix frontend run typecheck'
+
+# Paths whose changes bump no package and stay out of the release notes (bash globs, * also
+# matches /). Default: CI and the workflow tooling. A merge that only touches them is not released
+# when RELEASE_TAG is set; its commits join no changelog entry.
+BUMP_IGNORE='.github/* .woodpecker/* .githooks/* .devflow/* scripts/devflow/* .agents/* AGENTS.md CLAUDE.md'
+
+# Timezone of the release tags (YYYYMMDD-HHMM) and of the changelog dates.
+RELEASE_TZ=Europe/Rome
+
+# Tag of the GitHub Release. {version} is the version of the first package in .devflow/packages.
+# SemVer vX.Y.Z is required by scripts/build-deployment-bundles.sh and GHCR release tags.
+RELEASE_TAG='v{version}'
+
+# Publish immediately so the GitHub release webhook triggers release image and asset builds
+# in .woodpecker/woodpecker.yml and .github/workflows/ci.yml (macOS darwin bridge binaries).
+RELEASE_DRAFT=false

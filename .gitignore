@@ -30,9 +30,7 @@ bridge_binaries/
 .claude/
 .worktrees/
 .codex/
-CHANGELOG.md
 .planning/
-AGENTS.md
 
 # ── GSD baseline (auto-generated) ──
 .gsd
