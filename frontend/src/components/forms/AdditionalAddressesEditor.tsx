@@ -138,7 +138,7 @@ export function AdditionalAddressesEditor({
           type="button"
           disabled={disabled}
           onClick={addRow}
-          className="rounded-lg bg-elevated px-3 py-1.5 text-xs font-medium text-on-bg-secondary transition-colors hover:text-on-bg disabled:cursor-not-allowed disabled:opacity-60"
+          className="shrink-0 whitespace-nowrap rounded-md border border-outline bg-elevated px-2.5 py-1.5 text-xs font-medium text-on-bg-secondary transition-colors hover:border-outline-strong hover:text-on-bg disabled:cursor-not-allowed disabled:opacity-60"
         >
           Add address
         </button>

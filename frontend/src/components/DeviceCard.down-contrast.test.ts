@@ -1,5 +1,5 @@
 /**
- * Exercises device card down contrast component behavior so refactors preserve the documented contract.
+ * Exercises device card down and probing contrast tokens under the Pine Spec Sheet palette.
  */
 import { readFileSync } from 'node:fs';
 
@@ -18,46 +18,46 @@ function themeBlock(selector: string): string {
 }
 
 describe('DeviceCard down node contrast tokens', () => {
-  it('uses high-contrast down reds in dark mode', () => {
+  it('uses high-contrast down vermilion tokens in dark mode', () => {
     const darkTheme = themeBlock(':root,\n[data-theme="dark"]');
 
-    expect(darkTheme).toContain('--nt-status-down: #ff5964;');
-    expect(darkTheme).toContain('--nt-node-down-border: #ff5964;');
-    expect(darkTheme).toContain('--nt-node-down-badge-bg: rgba(255, 89, 100, 0.42);');
-    expect(darkTheme).toContain('--nt-node-down-card-bg: #541720;');
-    expect(darkTheme).toContain('--nt-node-down-panel-bg: rgba(255, 89, 100, 0.28);');
-    expect(darkTheme).toContain('--nt-node-down-ring: rgba(255, 89, 100, 0.32);');
+    expect(darkTheme).toContain('--theia-status-down: #f85b66;');
+    expect(darkTheme).toContain('--nt-node-down-border: #f85b66;');
+    expect(darkTheme).toContain('--nt-node-down-badge-bg: rgba(248, 91, 102, 0.28);');
+    expect(darkTheme).toContain('--nt-node-down-card-bg: #321519;');
+    expect(darkTheme).toContain('--nt-node-down-panel-bg: rgba(248, 91, 102, 0.18);');
+    expect(darkTheme).toContain('--nt-node-down-ring: rgba(248, 91, 102, 0.32);');
     expect(darkTheme).not.toContain('--nt-node-down-card-pulse-bg');
     expect(darkTheme).not.toContain('--nt-node-probing-card-pulse-bg');
-    expect(darkTheme).toContain('--nt-node-down-glow: rgba(255, 89, 100, 0.36);');
   });
 
-  it('uses high-contrast down reds in light mode', () => {
+  it('uses high-contrast down vermilion tokens in light mode', () => {
     const lightTheme = themeBlock('[data-theme="light"]');
 
-    expect(lightTheme).toContain('--nt-status-down: #8f0d18;');
-    expect(lightTheme).toContain('--nt-node-down-border: #d7192d;');
-    expect(lightTheme).toContain('--nt-node-down-badge-bg: rgba(215, 25, 45, 0.24);');
-    expect(lightTheme).toContain('--nt-node-down-card-bg: #ff9aa4;');
-    expect(lightTheme).toContain('--nt-node-down-panel-bg: rgba(215, 25, 45, 0.18);');
-    expect(lightTheme).toContain('--nt-node-down-ring: rgba(215, 25, 45, 0.2);');
+    expect(lightTheme).toContain('--theia-status-down: #b81d2b;');
+    expect(lightTheme).toContain('--nt-node-down-border: #c81e2d;');
+    expect(lightTheme).toContain('--nt-node-down-badge-bg: rgba(200, 30, 45, 0.16);');
+    expect(lightTheme).toContain('--nt-node-down-card-bg: #fcebec;');
+    expect(lightTheme).toContain('--nt-node-down-panel-bg: rgba(200, 30, 45, 0.1);');
+    expect(lightTheme).toContain('--nt-node-down-ring: rgba(200, 30, 45, 0.22);');
     expect(lightTheme).not.toContain('--nt-node-down-card-pulse-bg');
     expect(lightTheme).not.toContain('--nt-node-probing-card-pulse-bg');
-    expect(lightTheme).toContain('--nt-node-down-glow: rgba(215, 25, 45, 0.18);');
   });
 
-  it('coordinates probing accents with the stronger theme yellows', () => {
+  it('coordinates probing accents with high-contrast yellow tokens', () => {
     const darkTheme = themeBlock(':root,\n[data-theme="dark"]');
     const lightTheme = themeBlock('[data-theme="light"]');
 
-    expect(darkTheme).toContain('--nt-node-probing-border: #ffd000;');
-    expect(darkTheme).toContain('--nt-node-probing-badge-bg: rgba(255, 208, 0, 0.42);');
-    expect(darkTheme).toContain('--nt-node-probing-card-bg: rgba(255, 208, 0, 0.36);');
-    expect(darkTheme).toContain('--nt-node-probing-ring: rgba(255, 208, 0, 0.28);');
-    expect(lightTheme).toContain('--nt-node-probing-border: #a97d00;');
-    expect(lightTheme).toContain('--nt-node-probing-badge-bg: rgba(169, 125, 0, 0.24);');
-    expect(lightTheme).toContain('--nt-node-probing-card-bg: #ffd54f;');
-    expect(lightTheme).toContain('--nt-node-probing-ring: rgba(169, 125, 0, 0.18);');
+    expect(darkTheme).toContain('--theia-status-probing: #f0d848;');
+    expect(darkTheme).toContain('--nt-node-probing-border: #f0d848;');
+    expect(darkTheme).toContain('--nt-node-probing-badge-bg: rgba(240, 216, 72, 0.22);');
+    expect(darkTheme).toContain('--nt-node-probing-card-bg: rgba(240, 216, 72, 0.12);');
+    expect(darkTheme).toContain('--nt-node-probing-ring: rgba(240, 216, 72, 0.28);');
+    expect(lightTheme).toContain('--theia-status-probing: #735f00;');
+    expect(lightTheme).toContain('--nt-node-probing-border: #9e7e00;');
+    expect(lightTheme).toContain('--nt-node-probing-badge-bg: rgba(158, 126, 0, 0.16);');
+    expect(lightTheme).toContain('--nt-node-probing-card-bg: #fbf7dc;');
+    expect(lightTheme).toContain('--nt-node-probing-ring: rgba(158, 126, 0, 0.24);');
   });
 
   it('keeps whole-node status surfaces static', () => {

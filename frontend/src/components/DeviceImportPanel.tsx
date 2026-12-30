@@ -105,7 +105,7 @@ function statusClass(status: DeviceImportPreviewTarget['status'] | DeviceImportR
       return 'border-success/40 bg-success/10 text-success';
     case 'invalid':
     case 'failed':
-      return 'border-warning/40 bg-warning/10 text-warning';
+      return 'border-status-warning-border bg-status-warning-bg text-warning';
     case 'not_processed':
       return 'border-outline-strong bg-surface-container-high text-on-bg';
     default:
@@ -142,7 +142,7 @@ function Diagnostics({ diagnostics }: { diagnostics: DeviceImportDiagnostic[] })
   return (
     <section
       aria-labelledby="device-import-diagnostics-title"
-      className="rounded-lg border border-warning/40 bg-warning/10 p-4"
+      className="rounded-lg border border-status-warning-border bg-status-warning-bg p-4"
     >
       <h3 id="device-import-diagnostics-title" className="text-sm font-semibold text-warning">
         File diagnostics
@@ -305,7 +305,7 @@ const TargetTable = memo(function TargetTable({
             }}
             className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
               statusFilter === option.value
-                ? 'border-primary bg-primary/10 text-primary'
+                ? 'border-primary-border bg-primary-soft text-primary'
                 : 'border-outline-subtle bg-surface-container text-on-bg-secondary hover:bg-surface-container-high'
             }`}
           >
@@ -434,7 +434,7 @@ const ResultTable = memo(function ResultTable({ results }: { results: DeviceImpo
             }}
             className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
               statusFilter === option.value
-                ? 'border-primary bg-primary/10 text-primary'
+                ? 'border-primary-border bg-primary-soft text-primary'
                 : 'border-outline-subtle bg-surface-container text-on-bg-secondary hover:bg-surface-container-high'
             }`}
           >
@@ -885,7 +885,7 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
       {(resourceError || error) && (
         <div
           role="alert"
-          className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning"
+          className="rounded-lg border border-status-warning-border bg-status-warning-bg px-4 py-3 text-sm text-on-bg"
         >
           {error ?? resourceError}
         </div>
@@ -908,7 +908,7 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
                     key={mode.value}
                     className={`rounded-lg border p-3 ${
                       metricsMode === mode.value
-                        ? 'border-primary bg-primary/10'
+                        ? 'border-primary-border bg-primary-soft'
                         : 'border-outline-subtle bg-surface-container'
                     } ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
                   >
@@ -972,7 +972,7 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
                 <label
                   className={`rounded-md border p-3 ${
                     topologyLayoutScope === 'preserve'
-                      ? 'border-primary bg-primary/10'
+                      ? 'border-primary-border bg-primary-soft'
                       : 'border-outline-subtle bg-bg'
                   } ${topologyBootstrapEnabled ? 'cursor-pointer' : 'opacity-50'}`}
                 >
@@ -994,7 +994,7 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
                 <label
                   className={`rounded-md border p-3 ${
                     topologyLayoutScope === 'reorganize'
-                      ? 'border-primary bg-primary/10'
+                      ? 'border-primary-border bg-primary-soft'
                       : 'border-outline-subtle bg-bg'
                   } ${topologyBootstrapEnabled ? 'cursor-pointer' : 'opacity-50'}`}
                 >
@@ -1018,8 +1018,8 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
           )}
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <label className="flex flex-col gap-1 text-sm font-medium text-on-bg">
-              Prometheus file-SD YAML
+            <label className="grid gap-1.5 text-sm font-medium text-on-bg">
+              <span>Prometheus file-SD YAML</span>
               <input
                 key={fileInputRevision}
                 type="file"
@@ -1028,22 +1028,22 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
                 required
                 disabled={pendingAction !== null}
                 onChange={handleFileChange}
-                className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm text-on-bg file:mr-3 file:rounded-md file:border-0 file:bg-surface-container-high file:px-3 file:py-1 file:text-on-bg"
+                className="w-full rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm text-on-bg file:mr-3 file:rounded-md file:border-0 file:bg-surface-container-high file:px-3 file:py-1 file:text-on-bg"
               />
               <span className="text-xs font-normal text-on-bg-secondary">
                 Maximum 2 MiB and 5,000 target entries.
               </span>
             </label>
 
-            <label className="flex flex-col gap-1 text-sm font-medium text-on-bg">
-              Destination map
+            <label className="grid content-start gap-1.5 text-sm font-medium text-on-bg">
+              <span>Destination map</span>
               <select
                 required
                 aria-label="Destination map"
                 value={mapId}
                 disabled={mapsLoading || pendingAction !== null}
                 onChange={(event) => handleMapChange(event.target.value)}
-                className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm text-on-bg outline-none focus:border-primary disabled:opacity-60"
+                className="w-full rounded-md border border-outline-subtle bg-bg py-2 pl-3 pr-8 text-sm text-on-bg outline-none focus:border-primary disabled:opacity-60"
               >
                 <option value="">
                   {mapsLoading ? 'Loading saved maps…' : 'Select a saved map'}
@@ -1057,14 +1057,14 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
               </select>
             </label>
 
-            <label className="flex flex-col gap-1 text-sm font-medium text-on-bg">
-              Map area (optional)
+            <label className="grid content-start gap-1.5 text-sm font-medium text-on-bg">
+              <span>Map area (optional)</span>
               <select
                 value={areaId}
                 aria-label="Map area (optional)"
                 disabled={!mapId || areasLoading || pendingAction !== null}
                 onChange={(event) => handleAreaChange(event.target.value)}
-                className="rounded-md border border-outline-subtle bg-bg px-3 py-2 text-sm text-on-bg outline-none focus:border-primary disabled:opacity-60"
+                className="w-full rounded-md border border-outline-subtle bg-bg py-2 pl-3 pr-8 text-sm text-on-bg outline-none focus:border-primary disabled:opacity-60"
               >
                 <option value="">
                   {areasLoading ? 'Loading map areas…' : 'No area assignment'}
@@ -1111,7 +1111,7 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
             <button
               type="submit"
               disabled={!configuration || pendingAction !== null}
-              className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-60"
+              className="shrink-0 whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
             >
               {pendingAction === 'preview' ? 'Previewing…' : 'Preview import'}
             </button>
@@ -1164,7 +1164,7 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
               type="button"
               disabled={!configuration || preview.summary.ready < 1 || pendingAction !== null}
               onClick={() => void handleCommit()}
-              className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-60"
+              className="shrink-0 whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
             >
               {pendingAction === 'commit' ? 'Committing…' : 'Commit import'}
             </button>
@@ -1182,7 +1182,7 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
             role="status"
             className={`rounded-lg border px-4 py-3 ${
               result.incomplete
-                ? 'border-warning/40 bg-warning/10 text-warning'
+                ? 'border-status-warning-border bg-status-warning-bg text-warning'
                 : 'border-success/40 bg-success/10 text-success'
             }`}
           >
@@ -1229,7 +1229,7 @@ export function DeviceImportPanel({ canReadCredentials, onOpenMap }: DeviceImpor
                 if (!destination) return;
                 onOpenMap?.(destination.map, destination.request);
               }}
-              className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-on-primary disabled:cursor-not-allowed disabled:opacity-60"
+              className="shrink-0 whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-semibold text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
             >
               Open destination map
             </button>

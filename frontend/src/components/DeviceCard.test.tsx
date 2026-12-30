@@ -744,17 +744,12 @@ describe('DeviceCard', () => {
     const card = screen.getByTestId('device-node-card');
     const capsule = screen.getByTestId('virtual-node-capsule');
 
-    expect(card).toHaveClass('rounded-[24px]');
+    expect(card).toHaveClass('rounded-[14px]');
     expect(card.className).toContain('min-w-[242px]');
     expect(card.className).toContain('min-h-[102px]');
     expect(card.className).toContain('max-w-[350px]');
-    expect(capsule).toHaveClass('rounded-[23px]', 'gap-3', 'py-2.5', 'pl-3.5', 'pr-3.5');
-    expect(screen.getByTestId('virtual-node-area-accent')).toHaveClass(
-      'inset-y-0',
-      'left-0',
-      'w-1',
-      'rounded-l-[23px]',
-    );
+    expect(capsule).toHaveClass('rounded-[13px]', 'gap-3', 'py-2.5', 'pl-3.5', 'pr-3.5');
+    expect(screen.getByTestId('virtual-node-area-accent')).toHaveClass('inset-x-0', 'top-0', 'h-1');
     expect(screen.getByTestId('virtual-node-area-accent').className).not.toContain('inset-y-3');
     expect(screen.getByTestId('virtual-node-area-accent').className).not.toContain('w-[22px]');
     const iconShell = screen.getByTestId('virtual-node-icon-shell');
@@ -882,7 +877,7 @@ describe('DeviceCard', () => {
     });
 
     expect(screen.getByTestId('virtual-node-capsule')).toHaveClass(
-      'rounded-[23px]',
+      'rounded-[13px]',
       'gap-3',
       'py-3',
       'pl-3.5',

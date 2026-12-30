@@ -7,6 +7,7 @@ import { deleteLink, fetchDeviceInterfaces, updateLink } from '../api/client';
 import type { Device, DeviceInterface, InterfaceInfo, Link } from '../types/api';
 import { InterfaceSelect } from './LinkInterfaceSelect';
 import { formatBandwidth } from './linkSemantics';
+import { Badge, Button, InlineNotice, Sheet, SpecRow } from './ui';
 
 interface LinkDetailsPanelProps {
   link: Link;
@@ -279,109 +280,87 @@ export function LinkDetailsPanel({
     }
   }
 
-  const protocolBadgeColor =
+  const protocolBadgeTone =
     link.discovery_protocol === 'lldp'
-      ? 'bg-primary/20 text-primary border-primary/30'
+      ? 'primary'
       : link.discovery_protocol === 'cdp'
-        ? 'bg-status-up/20 text-status-up border-status-up/30'
-        : 'bg-elevated text-on-bg-secondary border-outline-subtle';
+        ? 'ok'
+        : 'neutral';
   const pendingDiscoveryNotice = (
-    <p className="rounded-lg border border-status-probing/30 bg-status-probing/10 px-3 py-2 text-xs text-status-probing">
+    <InlineNotice tone="info">
       Port assignments are still resolving while probing completes. Missing ports will refresh
       automatically.
-    </p>
+    </InlineNotice>
   );
 
   return (
-    <div className="space-y-5 p-4 transition-colors duration-200">
+    <div className="space-y-4">
       {/* Link summary */}
-      <div className="rounded-lg bg-surface-high p-3 space-y-2">
-        <div className="space-y-0.5">
-          <p className="text-sm font-medium text-on-bg truncate">
+      <Sheet padded className="space-y-3">
+        <div className="space-y-1">
+          <p className="truncate text-sm font-semibold text-on-bg">
             {sourceDeviceLabel}
-            <span className="text-on-bg-secondary font-normal">:{sourceSummaryIfName}</span>
+            <span className="font-mono text-xs font-normal text-on-bg-secondary">
+              :{sourceSummaryIfName}
+            </span>
           </p>
-          <p className="text-xs text-on-bg-secondary px-1">↕</p>
-          <p className="text-sm font-medium text-on-bg truncate">
+          <p className="px-1 font-mono text-[11px] text-on-bg-muted" aria-hidden="true">
+            ↕
+          </p>
+          <p className="truncate text-sm font-semibold text-on-bg">
             {targetDeviceLabel}
-            <span className="text-on-bg-secondary font-normal">:{targetSummaryIfName}</span>
+            <span className="font-mono text-xs font-normal text-on-bg-secondary">
+              :{targetSummaryIfName}
+            </span>
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <span
-            className={`inline-block rounded border px-2 py-0.5 text-xs font-medium ${protocolBadgeColor}`}
-          >
+        <div className="flex items-center justify-between gap-2 border-t border-outline pt-2.5">
+          <Badge tone={protocolBadgeTone} mono>
             {link.discovery_protocol || 'manual'}
+          </Badge>
+          <span className="font-mono text-[11px] theia-tabular text-on-bg-muted">
+            ID {link.id.slice(0, 8)}
           </span>
-          <span className="text-xs text-on-bg-secondary">ID {link.id.slice(0, 8)}</span>
         </div>
-      </div>
+      </Sheet>
 
       {readOnly ? (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-3">
-            <div className="rounded-lg bg-surface-high p-3 space-y-2">
-              <p className="text-xs font-medium uppercase tracking-widest text-on-bg-secondary">
-                Source Endpoint
-              </p>
-              <p className="text-sm font-medium text-on-bg">{sourceDeviceLabel}</p>
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div>
-                  <p className="text-on-bg-secondary">Port</p>
-                  <p className="mt-0.5 font-mono text-on-bg">{sourceSummaryIfName}</p>
-                </div>
-                <div>
-                  <p className="text-on-bg-secondary">Status</p>
-                  <p className="mt-0.5 font-mono text-on-bg">{sourceStatusLabel}</p>
-                </div>
-                <div>
-                  <p className="text-on-bg-secondary">Speed</p>
-                  <p className="mt-0.5 font-mono text-on-bg">{sourceSpeedLabel}</p>
-                </div>
-              </div>
+        <div className="space-y-3">
+          <Sheet padded className="space-y-2">
+            <h3 className="text-xs font-semibold text-on-bg">Source Endpoint</h3>
+            <p className="text-sm font-medium text-on-bg">{sourceDeviceLabel}</p>
+            <div className="pt-1">
+              <SpecRow label="Port" value={sourceSummaryIfName} mono />
+              <SpecRow label="Status" value={sourceStatusLabel} mono />
+              <SpecRow label="Speed" value={sourceSpeedLabel} mono />
             </div>
+          </Sheet>
 
-            <div className="rounded-lg bg-surface-high p-3 space-y-2">
-              <p className="text-xs font-medium uppercase tracking-widest text-on-bg-secondary">
-                Target Endpoint
-              </p>
-              <p className="text-sm font-medium text-on-bg">{targetDeviceLabel}</p>
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div>
-                  <p className="text-on-bg-secondary">Port</p>
-                  <p className="mt-0.5 font-mono text-on-bg">{targetSummaryIfName}</p>
-                </div>
-                <div>
-                  <p className="text-on-bg-secondary">Status</p>
-                  <p className="mt-0.5 font-mono text-on-bg">{targetStatusLabel}</p>
-                </div>
-                <div>
-                  <p className="text-on-bg-secondary">Speed</p>
-                  <p className="mt-0.5 font-mono text-on-bg">{targetSpeedLabel}</p>
-                </div>
-              </div>
+          <Sheet padded className="space-y-2">
+            <h3 className="text-xs font-semibold text-on-bg">Target Endpoint</h3>
+            <p className="text-sm font-medium text-on-bg">{targetDeviceLabel}</p>
+            <div className="pt-1">
+              <SpecRow label="Port" value={targetSummaryIfName} mono />
+              <SpecRow label="Status" value={targetStatusLabel} mono />
+              <SpecRow label="Speed" value={targetSpeedLabel} mono />
             </div>
-          </div>
+          </Sheet>
 
           {autoDiscoveryPending ? (
             pendingDiscoveryNotice
           ) : (
-            <p className="rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-xs text-on-bg-secondary">
+            <InlineNotice tone="info">
               Enter edit mode to change ports or delete this link.
-            </p>
+            </InlineNotice>
           )}
         </div>
       ) : !isEditing ? (
         /* View mode */
         <>
           {autoDiscoveryPending && pendingDiscoveryNotice}
-          <button
-            type="button"
-            onClick={() => setEditing(true)}
-            className="w-full rounded-lg bg-surface-high px-4 py-2 text-sm font-medium text-on-bg transition-colors hover:bg-elevated"
-          >
+          <Button variant="secondary" className="w-full" onClick={() => setEditing(true)}>
             Edit Ports
-          </button>
+          </Button>
         </>
       ) : (
         /* Edit mode */
@@ -392,17 +371,21 @@ export function LinkDetailsPanel({
           className="space-y-4"
         >
           {autoDiscoveryPending && pendingDiscoveryNotice}
-          <p className="text-xs font-medium uppercase tracking-widest text-on-bg-secondary">
+          <h3 className="border-b border-outline pb-2 text-xs font-semibold text-on-bg">
             Edit Port Assignments
-          </p>
+          </h3>
 
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <p className="text-xs text-on-bg-secondary">
               Source:{' '}
-              {sourceDevice?.tags?.display_name || sourceDevice?.hostname || link.source_device_id}
+              <span className="font-medium text-on-bg">
+                {sourceDevice?.tags?.display_name ||
+                  sourceDevice?.hostname ||
+                  link.source_device_id}
+              </span>
             </p>
             {sourceIsVirtual ? (
-              <p className="rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-xs italic text-on-bg-secondary">
+              <p className="rounded-md border border-outline-subtle bg-surface-container px-3 py-2 text-xs italic text-on-bg-secondary">
                 (virtual node — no interface)
               </p>
             ) : (
@@ -417,13 +400,17 @@ export function LinkDetailsPanel({
             )}
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <p className="text-xs text-on-bg-secondary">
               Target:{' '}
-              {targetDevice?.tags?.display_name || targetDevice?.hostname || link.target_device_id}
+              <span className="font-medium text-on-bg">
+                {targetDevice?.tags?.display_name ||
+                  targetDevice?.hostname ||
+                  link.target_device_id}
+              </span>
             </p>
             {targetIsVirtual ? (
-              <p className="rounded-lg border border-outline-subtle bg-elevated px-3 py-2 text-xs italic text-on-bg-secondary">
+              <p className="rounded-md border border-outline-subtle bg-surface-container px-3 py-2 text-xs italic text-on-bg-secondary">
                 (virtual node — no interface)
               </p>
             ) : (
@@ -438,27 +425,26 @@ export function LinkDetailsPanel({
             )}
           </div>
 
-          {saveError && (
-            <p className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down">
-              {saveError}
-            </p>
-          )}
+          {saveError && <InlineNotice tone="error">{saveError}</InlineNotice>}
 
-          <div className="flex gap-2">
-            <button
-              type="button"
+          <div className="flex gap-2 border-t border-outline pt-3">
+            <Button
+              variant="secondary"
+              className="flex-1"
               onClick={() => {
                 setEditing(false);
                 setSourceIfName(link.source_if_name);
                 setTargetIfName(link.target_if_name);
                 setSaveError(null);
               }}
-              className="flex-1 rounded-lg bg-surface-high px-4 py-2 text-sm font-medium text-on-bg transition-colors hover:bg-elevated"
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="primary"
+              className="flex-1"
+              loading={saving}
               disabled={
                 saving ||
                 sourceLoading ||
@@ -466,56 +452,50 @@ export function LinkDetailsPanel({
                 (!sourceIsVirtual && !sourceIfName) ||
                 (!targetIsVirtual && !targetIfName)
               }
-              className="flex-1 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {saving ? 'Saving...' : 'Save'}
-            </button>
+            </Button>
           </div>
         </form>
       )}
 
       {!readOnly && (
-        <div className="mt-6 space-y-3">
-          {deleteError && (
-            <p
-              role="alert"
-              className="rounded-lg border border-status-down/30 bg-status-down/10 px-3 py-2 text-xs text-status-down"
-            >
-              {deleteError}
-            </p>
-          )}
+        <div className="space-y-3 border-t border-outline pt-4">
+          {deleteError && <InlineNotice tone="error">{deleteError}</InlineNotice>}
           {!confirmDelete ? (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              className="w-full border-status-down/40 text-status-down hover:bg-status-down/10"
               onClick={() => {
                 setDeleteError(null);
                 setConfirmDelete(true);
               }}
-              className="w-full rounded-lg border border-status-down/30 bg-status-down/10 px-4 py-2 text-sm font-medium text-status-down transition-colors hover:bg-status-down/20"
             >
               Delete Link
-            </button>
+            </Button>
           ) : (
-            <div className="space-y-2 rounded-lg border border-status-down/30 bg-status-down/10 p-3">
-              <p className="text-sm text-status-down">Delete this link?</p>
+            <div className="space-y-3 rounded-lg border border-status-down/45 bg-status-down/10 p-3">
+              <p className="text-xs font-medium text-status-down">Delete this link?</p>
               <div className="flex gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="flex-1"
                   onClick={() => setConfirmDelete(false)}
-                  className="flex-1 rounded-lg bg-surface-high px-3 py-1.5 text-xs text-on-bg hover:bg-elevated"
                 >
                   Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={deleting}
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  className="flex-1"
+                  loading={deleting}
                   onClick={() => {
                     void handleDelete();
                   }}
-                  className="flex-1 rounded-lg bg-status-down px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {deleting ? 'Deleting...' : 'Confirm Delete'}
-                </button>
+                </Button>
               </div>
             </div>
           )}

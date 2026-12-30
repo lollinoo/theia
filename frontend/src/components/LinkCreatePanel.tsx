@@ -493,7 +493,7 @@ export function LinkCreatePanel({
             (!sourceIsVirtual && !sourceIfName) ||
             (!targetIsVirtual && !targetIfName)
           }
-          className="flex-1 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex-1 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-on-primary transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
         >
           {submitting ? 'Creating...' : 'Create Link'}
         </button>
