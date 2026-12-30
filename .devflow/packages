@@ -1,0 +1,16 @@
+# Versioned packages, one version file per line:
+#
+#   <package> <dir> <version-file> <template>
+#
+# package   name used in changelogs, release notes and svc:<package> labels
+# dir       a commit touching a file under it bumps the package ("." = the whole repository)
+# file      repository-relative path of a file holding the version (no spaces)
+# template  text around the version as it appears in the file, with {v} in place of X.Y.Z.
+#           A leading ^ anchors to a line start; a space matches any whitespace, newlines included.
+#
+# The first line of a package is its source of truth; further lines are extra files kept in sync.
+theia . VERSION                                 ^{v}
+theia . frontend/package.json                   "version": "{v}"
+theia . frontend/package-lock.json              "name": "theia-frontend", "version": "{v}", "lockfileVersion":
+theia . frontend/package-lock.json              "": { "name": "theia-frontend", "version": "{v}",
+theia . internal/deployment/chart/Chart.yaml    appVersion: "{v}"
