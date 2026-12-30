@@ -1,0 +1,1511 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-30T00:12:00Z",
+  "title": "Design System: Theia",
+  "extensions": {
+    "colorMeta": {
+      "pine-rail-dark": {
+        "role": "neutral",
+        "displayName": "Deep Pine Rail (Dark)",
+        "canonical": "#142620",
+        "tonalRamp": [
+          "#080f0d",
+          "#1b2723",
+          "#354741",
+          "#546861",
+          "#778c84",
+          "#9db0a9",
+          "#c9d4d0",
+          "#eaf0ee"
+        ]
+      },
+      "pine-rail-light": {
+        "role": "neutral",
+        "displayName": "Deep Pine Rail (Light)",
+        "canonical": "#152922",
+        "tonalRamp": [
+          "#080f0c",
+          "#1a2722",
+          "#344740",
+          "#536960",
+          "#758c83",
+          "#9cb0a8",
+          "#c8d4cf",
+          "#eaf0ee"
+        ]
+      },
+      "pine-rail-surface": {
+        "role": "neutral",
+        "displayName": "Pine Rail Hover Surface",
+        "canonical": "#1b322a",
+        "tonalRamp": [
+          "#070f0c",
+          "#182822",
+          "#324840",
+          "#516a60",
+          "#738d83",
+          "#9ab1a8",
+          "#c7d5cf",
+          "#eaf0ee"
+        ]
+      },
+      "pine-rail-active": {
+        "role": "neutral",
+        "displayName": "Pine Rail Active Fill",
+        "canonical": "#234136",
+        "tonalRamp": [
+          "#06100c",
+          "#152921",
+          "#2e493f",
+          "#4c6b5f",
+          "#6e8f82",
+          "#96b2a7",
+          "#c4d6ce",
+          "#e8f1ed"
+        ]
+      },
+      "pine-rail-border": {
+        "role": "neutral",
+        "displayName": "Pine Rail Hairline",
+        "canonical": "#264237",
+        "tonalRamp": [
+          "#06100c",
+          "#162821",
+          "#2f493e",
+          "#4e6b5f",
+          "#708e81",
+          "#98b2a6",
+          "#c5d6ce",
+          "#e9f1ed"
+        ]
+      },
+      "pine-rail-ink": {
+        "role": "neutral",
+        "displayName": "Pine Rail Ink",
+        "canonical": "#edf5f1",
+        "tonalRamp": [
+          "#0c0e0d",
+          "#212523",
+          "#3e4441",
+          "#5e6562",
+          "#818885",
+          "#a6ada9",
+          "#ced2d0",
+          "#edefee"
+        ]
+      },
+      "pine-rail-ink-muted": {
+        "role": "neutral",
+        "displayName": "Pine Rail Muted Ink",
+        "canonical": "#9cc2b4",
+        "tonalRamp": [
+          "#05100c",
+          "#122922",
+          "#2a4a3f",
+          "#496c60",
+          "#6b8f82",
+          "#93b3a7",
+          "#c3d6cf",
+          "#e8f1ed"
+        ]
+      },
+      "pine-rail-accent": {
+        "role": "primary",
+        "displayName": "Pine Rail Accent",
+        "canonical": "#43cc9e",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1e",
+          "#004f39",
+          "#007556",
+          "#009e75",
+          "#57c29b",
+          "#a5e0c7",
+          "#dbf6ea"
+        ]
+      },
+      "verdigris-primary-dark": {
+        "role": "primary",
+        "displayName": "Verdigris Primary (Dark)",
+        "canonical": "#3cc496",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1e",
+          "#004f39",
+          "#007555",
+          "#009e74",
+          "#59c29a",
+          "#a5e0c7",
+          "#dbf6ea"
+        ]
+      },
+      "verdigris-primary-hover-dark": {
+        "role": "primary",
+        "displayName": "Verdigris Primary Hover (Dark)",
+        "canonical": "#4ed4a7",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1f",
+          "#004f3a",
+          "#007557",
+          "#009e76",
+          "#57c29c",
+          "#a5e0c8",
+          "#dbf6ea"
+        ]
+      },
+      "verdigris-primary-soft-dark": {
+        "role": "primary",
+        "displayName": "Verdigris Primary Soft Surface (Dark)",
+        "canonical": "rgba(60, 196, 150, 0.14)",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1e",
+          "#004f39",
+          "#007555",
+          "#009e74",
+          "#59c29a",
+          "#a5e0c7",
+          "#dbf6ea"
+        ]
+      },
+      "verdigris-primary-border-dark": {
+        "role": "primary",
+        "displayName": "Verdigris Primary Border (Dark)",
+        "canonical": "rgba(60, 196, 150, 0.44)",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1e",
+          "#004f39",
+          "#007555",
+          "#009e74",
+          "#59c29a",
+          "#a5e0c7",
+          "#dbf6ea"
+        ]
+      },
+      "verdigris-on-primary-dark": {
+        "role": "primary",
+        "displayName": "On-Primary Ink (Dark)",
+        "canonical": "#071a13",
+        "tonalRamp": [
+          "#080f0c",
+          "#1a2722",
+          "#35473f",
+          "#546960",
+          "#768c82",
+          "#9db0a7",
+          "#c8d4cf",
+          "#eaf0ed"
+        ]
+      },
+      "verdigris-primary-light": {
+        "role": "primary",
+        "displayName": "Verdigris Primary (Light)",
+        "canonical": "#0c6e50",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1e",
+          "#004f38",
+          "#187456",
+          "#449978",
+          "#77bc9e",
+          "#b3dcc9",
+          "#e1f4eb"
+        ]
+      },
+      "verdigris-primary-hover-light": {
+        "role": "primary",
+        "displayName": "Verdigris Primary Hover (Light)",
+        "canonical": "#095b42",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1e",
+          "#044f39",
+          "#2a7258",
+          "#50967a",
+          "#7fbaa0",
+          "#b7dbca",
+          "#e3f3eb"
+        ]
+      },
+      "verdigris-primary-soft-light": {
+        "role": "primary",
+        "displayName": "Verdigris Primary Soft Surface (Light)",
+        "canonical": "#e6f4ee",
+        "tonalRamp": [
+          "#0a0e0d",
+          "#1f2623",
+          "#3b4541",
+          "#5a6661",
+          "#7d8a84",
+          "#a3aea9",
+          "#ccd3d0",
+          "#ecefee"
+        ]
+      },
+      "verdigris-primary-border-light": {
+        "role": "primary",
+        "displayName": "Verdigris Primary Border (Light)",
+        "canonical": "#8ec9b4",
+        "tonalRamp": [
+          "#00110b",
+          "#022b20",
+          "#174d3d",
+          "#36705e",
+          "#5a9480",
+          "#86b7a5",
+          "#bbd9ce",
+          "#e4f2ed"
+        ]
+      },
+      "verdigris-on-primary-light": {
+        "role": "primary",
+        "displayName": "On-Primary Ink (Light)",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0e0d0c",
+          "#242422",
+          "#434240",
+          "#646361",
+          "#878683",
+          "#ababa8",
+          "#d1d1cf",
+          "#efeeee"
+        ]
+      },
+      "area-cobalt-dark": {
+        "role": "secondary",
+        "displayName": "Area Cobalt Territory (Dark)",
+        "canonical": "#6ea8fe",
+        "tonalRamp": [
+          "#000c26",
+          "#002151",
+          "#0b3f85",
+          "#2a61b1",
+          "#4e86d9",
+          "#7bacf5",
+          "#b5d3ff",
+          "#e5efff"
+        ]
+      },
+      "area-cobalt-light": {
+        "role": "secondary",
+        "displayName": "Area Cobalt Territory (Light)",
+        "canonical": "#1858b8",
+        "tonalRamp": [
+          "#000b27",
+          "#002054",
+          "#003c8f",
+          "#1f5ebf",
+          "#4484e8",
+          "#76abff",
+          "#b6d3ff",
+          "#e5efff"
+        ]
+      },
+      "area-plum-dark": {
+        "role": "tertiary",
+        "displayName": "Area Plum Territory (Dark)",
+        "canonical": "#c49cf2",
+        "tonalRamp": [
+          "#130520",
+          "#2f1447",
+          "#512e73",
+          "#744d9c",
+          "#9871c3",
+          "#ba99e2",
+          "#dbc7f4",
+          "#f3eaff"
+        ]
+      },
+      "area-plum-light": {
+        "role": "tertiary",
+        "displayName": "Area Plum Territory (Light)",
+        "canonical": "#7334a0",
+        "tonalRamp": [
+          "#160126",
+          "#340650",
+          "#591f80",
+          "#7e40ac",
+          "#a265d4",
+          "#c490f1",
+          "#e1c2fe",
+          "#f4e9ff"
+        ]
+      },
+      "mineral-canvas-backdrop": {
+        "role": "neutral",
+        "displayName": "Mineral Canvas Backdrop (Dark)",
+        "canonical": "#0c1110",
+        "tonalRamp": [
+          "#0c0e0d",
+          "#212524",
+          "#3e4443",
+          "#5e6563",
+          "#818886",
+          "#a6acab",
+          "#ced2d1",
+          "#edefee"
+        ]
+      },
+      "mineral-bg": {
+        "role": "neutral",
+        "displayName": "Mineral Slate Background (Dark)",
+        "canonical": "#0f1413",
+        "tonalRamp": [
+          "#0c0e0d",
+          "#212524",
+          "#3e4443",
+          "#5f6563",
+          "#818886",
+          "#a6acab",
+          "#ced2d1",
+          "#edefee"
+        ]
+      },
+      "mineral-surface": {
+        "role": "neutral",
+        "displayName": "Mineral Slate Surface (Dark)",
+        "canonical": "#151b19",
+        "tonalRamp": [
+          "#0b0e0d",
+          "#212524",
+          "#3e4442",
+          "#5e6563",
+          "#818885",
+          "#a6adaa",
+          "#ced2d0",
+          "#edefee"
+        ]
+      },
+      "mineral-surface-container": {
+        "role": "neutral",
+        "displayName": "Mineral Slate Recessed Container (Dark)",
+        "canonical": "#1b2320",
+        "tonalRamp": [
+          "#0b0e0d",
+          "#202623",
+          "#3c4441",
+          "#5c6662",
+          "#7f8985",
+          "#a4adaa",
+          "#cdd2d0",
+          "#ecefee"
+        ]
+      },
+      "mineral-surface-high": {
+        "role": "neutral",
+        "displayName": "Mineral Slate High Container (Dark)",
+        "canonical": "#222c28",
+        "tonalRamp": [
+          "#0a0e0d",
+          "#1f2623",
+          "#3b4541",
+          "#5b6662",
+          "#7d8984",
+          "#a3aea9",
+          "#ccd3d0",
+          "#ecefee"
+        ]
+      },
+      "mineral-elevated": {
+        "role": "neutral",
+        "displayName": "Mineral Slate Floating Popover (Dark)",
+        "canonical": "#26312d",
+        "tonalRamp": [
+          "#0a0e0d",
+          "#1e2623",
+          "#3b4541",
+          "#5a6662",
+          "#7d8a85",
+          "#a2aea9",
+          "#ccd3d0",
+          "#ecefee"
+        ]
+      },
+      "ink-primary-dark": {
+        "role": "neutral",
+        "displayName": "Primary Ink (Dark)",
+        "canonical": "#eef3f1",
+        "tonalRamp": [
+          "#0c0e0d",
+          "#222524",
+          "#404342",
+          "#606463",
+          "#838785",
+          "#a8acaa",
+          "#cfd2d0",
+          "#edefee"
+        ]
+      },
+      "ink-secondary-dark": {
+        "role": "neutral",
+        "displayName": "Secondary Ink (Dark)",
+        "canonical": "#b3c2bc",
+        "tonalRamp": [
+          "#0a0e0d",
+          "#1e2623",
+          "#3a4541",
+          "#596762",
+          "#7c8a84",
+          "#a2aea9",
+          "#cbd3d0",
+          "#ecefee"
+        ]
+      },
+      "ink-muted-dark": {
+        "role": "neutral",
+        "displayName": "Muted Ink (Dark)",
+        "canonical": "#859891",
+        "tonalRamp": [
+          "#090f0d",
+          "#1c2723",
+          "#374641",
+          "#566861",
+          "#788b84",
+          "#9fafa9",
+          "#c9d4d0",
+          "#ebf0ee"
+        ]
+      },
+      "hairline-dark": {
+        "role": "neutral",
+        "displayName": "Architectural Hairline (Dark)",
+        "canonical": "#2a3632",
+        "tonalRamp": [
+          "#0a0e0d",
+          "#1e2623",
+          "#3a4541",
+          "#5a6762",
+          "#7c8a85",
+          "#a2aeaa",
+          "#cbd3d0",
+          "#ecefee"
+        ]
+      },
+      "hairline-strong-dark": {
+        "role": "neutral",
+        "displayName": "Strong Hairline (Dark)",
+        "canonical": "#485b54",
+        "tonalRamp": [
+          "#080f0d",
+          "#1b2723",
+          "#364741",
+          "#556861",
+          "#778c84",
+          "#9eb0a9",
+          "#c9d4d0",
+          "#ebf0ee"
+        ]
+      },
+      "birch-canvas-backdrop": {
+        "role": "neutral",
+        "displayName": "Birch Canvas Backdrop (Light)",
+        "canonical": "#e7ece7",
+        "tonalRamp": [
+          "#0c0e0c",
+          "#222522",
+          "#404340",
+          "#606560",
+          "#838883",
+          "#a8aca8",
+          "#cfd2cf",
+          "#eeefee"
+        ]
+      },
+      "birch-bg": {
+        "role": "neutral",
+        "displayName": "Birch Paper Background (Light)",
+        "canonical": "#eff2ee",
+        "tonalRamp": [
+          "#0d0e0c",
+          "#232522",
+          "#414340",
+          "#616461",
+          "#848783",
+          "#a9aca8",
+          "#d0d1cf",
+          "#eeefee"
+        ]
+      },
+      "birch-surface": {
+        "role": "neutral",
+        "displayName": "Birch Paper Sheet Surface (Light)",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0e0d0c",
+          "#242422",
+          "#434240",
+          "#646361",
+          "#878683",
+          "#ababa8",
+          "#d1d1cf",
+          "#efeeee"
+        ]
+      },
+      "birch-surface-container": {
+        "role": "neutral",
+        "displayName": "Birch Paper Recessed Container (Light)",
+        "canonical": "#f4f6f3",
+        "tonalRamp": [
+          "#0d0d0d",
+          "#232423",
+          "#414341",
+          "#626461",
+          "#858784",
+          "#aaaba9",
+          "#d0d1d0",
+          "#eeeeee"
+        ]
+      },
+      "birch-surface-high": {
+        "role": "neutral",
+        "displayName": "Birch Paper High Container (Light)",
+        "canonical": "#e8ede9",
+        "tonalRamp": [
+          "#0c0e0d",
+          "#222523",
+          "#404340",
+          "#606461",
+          "#838784",
+          "#a8aca9",
+          "#cfd2d0",
+          "#edefee"
+        ]
+      },
+      "ink-primary-light": {
+        "role": "neutral",
+        "displayName": "Primary Ink (Light)",
+        "canonical": "#121c18",
+        "tonalRamp": [
+          "#0a0e0d",
+          "#1f2623",
+          "#3b4541",
+          "#5b6661",
+          "#7d8a84",
+          "#a3aea9",
+          "#ccd3d0",
+          "#ecefee"
+        ]
+      },
+      "ink-secondary-light": {
+        "role": "neutral",
+        "displayName": "Secondary Ink (Light)",
+        "canonical": "#3d4f48",
+        "tonalRamp": [
+          "#080f0c",
+          "#1b2722",
+          "#364740",
+          "#556861",
+          "#788b84",
+          "#9eafa8",
+          "#c9d4cf",
+          "#ebf0ee"
+        ]
+      },
+      "ink-muted-light": {
+        "role": "neutral",
+        "displayName": "Muted Ink (Light)",
+        "canonical": "#53665f",
+        "tonalRamp": [
+          "#080f0d",
+          "#1b2723",
+          "#364741",
+          "#556861",
+          "#778b84",
+          "#9eafa9",
+          "#c9d4d0",
+          "#ebf0ee"
+        ]
+      },
+      "hairline-light": {
+        "role": "neutral",
+        "displayName": "Architectural Hairline (Light)",
+        "canonical": "#ccd5cf",
+        "tonalRamp": [
+          "#0b0e0c",
+          "#212522",
+          "#3e4440",
+          "#5e6660",
+          "#808983",
+          "#a6ada8",
+          "#ced2cf",
+          "#edefee"
+        ]
+      },
+      "hairline-strong-light": {
+        "role": "neutral",
+        "displayName": "Strong Hairline (Light)",
+        "canonical": "#879991",
+        "tonalRamp": [
+          "#090f0c",
+          "#1c2722",
+          "#384640",
+          "#576860",
+          "#798b83",
+          "#9fafa8",
+          "#cad4cf",
+          "#ebf0ee"
+        ]
+      },
+      "status-ok-dark": {
+        "role": "secondary",
+        "displayName": "Status OK / Up (Dark)",
+        "canonical": "#43d19e",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1d",
+          "#004f37",
+          "#007654",
+          "#009e72",
+          "#54c398",
+          "#a3e1c5",
+          "#dbf6e9"
+        ]
+      },
+      "status-ok-bg-dark": {
+        "role": "secondary",
+        "displayName": "Status OK Surface (Dark)",
+        "canonical": "rgba(67, 209, 158, 0.13)",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1d",
+          "#004f37",
+          "#007654",
+          "#009e72",
+          "#54c398",
+          "#a3e1c5",
+          "#dbf6e9"
+        ]
+      },
+      "status-ok-border-dark": {
+        "role": "secondary",
+        "displayName": "Status OK Border (Dark)",
+        "canonical": "rgba(67, 209, 158, 0.42)",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1d",
+          "#004f37",
+          "#007654",
+          "#009e72",
+          "#54c398",
+          "#a3e1c5",
+          "#dbf6e9"
+        ]
+      },
+      "status-ok-light": {
+        "role": "secondary",
+        "displayName": "Status OK / Up (Light)",
+        "canonical": "#0c6e50",
+        "tonalRamp": [
+          "#00120a",
+          "#002c1e",
+          "#004f38",
+          "#187456",
+          "#449978",
+          "#77bc9e",
+          "#b3dcc9",
+          "#e1f4eb"
+        ]
+      },
+      "status-ok-bg-light": {
+        "role": "secondary",
+        "displayName": "Status OK Surface (Light)",
+        "canonical": "#e6f4ee",
+        "tonalRamp": [
+          "#0a0e0d",
+          "#1f2623",
+          "#3b4541",
+          "#5a6661",
+          "#7d8a84",
+          "#a3aea9",
+          "#ccd3d0",
+          "#ecefee"
+        ]
+      },
+      "status-ok-border-light": {
+        "role": "secondary",
+        "displayName": "Status OK Border (Light)",
+        "canonical": "#8ec9b4",
+        "tonalRamp": [
+          "#00110b",
+          "#022b20",
+          "#174d3d",
+          "#36705e",
+          "#5a9480",
+          "#86b7a5",
+          "#bbd9ce",
+          "#e4f2ed"
+        ]
+      },
+      "status-warning-dark": {
+        "role": "secondary",
+        "displayName": "Status Warning / Degraded (Dark)",
+        "canonical": "#f2b729",
+        "tonalRamp": [
+          "#140c00",
+          "#302100",
+          "#563e00",
+          "#7f5d00",
+          "#ab7e00",
+          "#d3a235",
+          "#ebcd93",
+          "#fbedd3"
+        ]
+      },
+      "status-warning-bg-dark": {
+        "role": "secondary",
+        "displayName": "Status Warning Surface (Dark)",
+        "canonical": "rgba(242, 183, 41, 0.13)",
+        "tonalRamp": [
+          "#140c00",
+          "#302100",
+          "#563e00",
+          "#7f5d00",
+          "#ab7e00",
+          "#d3a235",
+          "#ebcd93",
+          "#fbedd3"
+        ]
+      },
+      "status-warning-border-dark": {
+        "role": "secondary",
+        "displayName": "Status Warning Border (Dark)",
+        "canonical": "rgba(242, 183, 41, 0.46)",
+        "tonalRamp": [
+          "#140c00",
+          "#302100",
+          "#563e00",
+          "#7f5d00",
+          "#ab7e00",
+          "#d3a235",
+          "#ebcd93",
+          "#fbedd3"
+        ]
+      },
+      "status-warning-light": {
+        "role": "secondary",
+        "displayName": "Status Warning / Degraded (Light)",
+        "canonical": "#8a5600",
+        "tonalRamp": [
+          "#170a00",
+          "#351e00",
+          "#5e3900",
+          "#8a5600",
+          "#b07934",
+          "#d1a169",
+          "#eacbaa",
+          "#faecdc"
+        ]
+      },
+      "status-warning-bg-light": {
+        "role": "secondary",
+        "displayName": "Status Warning Surface (Light)",
+        "canonical": "#fbf2de",
+        "tonalRamp": [
+          "#100d07",
+          "#282319",
+          "#484233",
+          "#6a6251",
+          "#8e8573",
+          "#b1aa9a",
+          "#d5d1c6",
+          "#f0eee9"
+        ]
+      },
+      "status-warning-border-light": {
+        "role": "secondary",
+        "displayName": "Status Warning Border (Light)",
+        "canonical": "#d9b26a",
+        "tonalRamp": [
+          "#140c00",
+          "#312100",
+          "#573d00",
+          "#805c05",
+          "#a58037",
+          "#c6a66a",
+          "#e3ceaa",
+          "#f7eddd"
+        ]
+      },
+      "status-probing-dark": {
+        "role": "secondary",
+        "displayName": "Status Probing (Dark)",
+        "canonical": "#f0d848",
+        "tonalRamp": [
+          "#1e1900",
+          "#3c3200",
+          "#615100",
+          "#897300",
+          "#b39711",
+          "#dab92d",
+          "#f0d848",
+          "#fbf2b8"
+        ]
+      },
+      "status-probing-bg-dark": {
+        "role": "secondary",
+        "displayName": "Status Probing Surface (Dark)",
+        "canonical": "rgba(240, 216, 72, 0.14)",
+        "tonalRamp": [
+          "#1e1900",
+          "#3c3200",
+          "#615100",
+          "#897300",
+          "#b39711",
+          "#dab92d",
+          "#f0d848",
+          "#fbf2b8"
+        ]
+      },
+      "status-probing-border-dark": {
+        "role": "secondary",
+        "displayName": "Status Probing Border (Dark)",
+        "canonical": "rgba(240, 216, 72, 0.46)",
+        "tonalRamp": [
+          "#1e1900",
+          "#3c3200",
+          "#615100",
+          "#897300",
+          "#b39711",
+          "#dab92d",
+          "#f0d848",
+          "#fbf2b8"
+        ]
+      },
+      "status-probing-light": {
+        "role": "secondary",
+        "displayName": "Status Probing (Light)",
+        "canonical": "#735f00",
+        "tonalRamp": [
+          "#1c1600",
+          "#382d00",
+          "#584800",
+          "#735f00",
+          "#9c8216",
+          "#c4a83b",
+          "#e3cf7c",
+          "#faf3cf"
+        ]
+      },
+      "status-probing-bg-light": {
+        "role": "secondary",
+        "displayName": "Status Probing Surface (Light)",
+        "canonical": "#f9f3cf",
+        "tonalRamp": [
+          "#17150a",
+          "#302c18",
+          "#4d4728",
+          "#6d663c",
+          "#928a59",
+          "#b7ae7d",
+          "#dcd4ab",
+          "#f9f3cf"
+        ]
+      },
+      "status-probing-border-light": {
+        "role": "secondary",
+        "displayName": "Status Probing Border (Light)",
+        "canonical": "#d4bc4c",
+        "tonalRamp": [
+          "#1b1704",
+          "#362f0d",
+          "#564b19",
+          "#796a26",
+          "#9f8c35",
+          "#c2ac46",
+          "#dfd07a",
+          "#f7efc1"
+        ]
+      },
+      "info-dark": {
+        "role": "secondary",
+        "displayName": "Informational Notice (Dark)",
+        "canonical": "#66aeff",
+        "tonalRamp": [
+          "#000d21",
+          "#002449",
+          "#00427d",
+          "#1864af",
+          "#4189d7",
+          "#73aff3",
+          "#b0d5ff",
+          "#e3f0ff"
+        ]
+      },
+      "info-bg-dark": {
+        "role": "secondary",
+        "displayName": "Informational Surface (Dark)",
+        "canonical": "rgba(102, 174, 255, 0.14)",
+        "tonalRamp": [
+          "#000d21",
+          "#002449",
+          "#00427d",
+          "#1864af",
+          "#4189d7",
+          "#73aff3",
+          "#b0d5ff",
+          "#e3f0ff"
+        ]
+      },
+      "info-border-dark": {
+        "role": "secondary",
+        "displayName": "Informational Border (Dark)",
+        "canonical": "rgba(102, 174, 255, 0.44)",
+        "tonalRamp": [
+          "#000d21",
+          "#002449",
+          "#00427d",
+          "#1864af",
+          "#4189d7",
+          "#73aff3",
+          "#b0d5ff",
+          "#e3f0ff"
+        ]
+      },
+      "info-light": {
+        "role": "secondary",
+        "displayName": "Informational Notice (Light)",
+        "canonical": "#1858b8",
+        "tonalRamp": [
+          "#000b27",
+          "#002054",
+          "#003c8f",
+          "#1f5ebf",
+          "#4484e8",
+          "#76abff",
+          "#b6d3ff",
+          "#e5efff"
+        ]
+      },
+      "info-bg-light": {
+        "role": "secondary",
+        "displayName": "Informational Surface (Light)",
+        "canonical": "#e8f0fb",
+        "tonalRamp": [
+          "#0b0d11",
+          "#20242a",
+          "#3d434b",
+          "#5d646d",
+          "#808791",
+          "#a5abb4",
+          "#cdd1d7",
+          "#edeff1"
+        ]
+      },
+      "info-border-light": {
+        "role": "secondary",
+        "displayName": "Informational Border (Light)",
+        "canonical": "#96b7e6",
+        "tonalRamp": [
+          "#040d1c",
+          "#12243e",
+          "#294367",
+          "#47648f",
+          "#6988b4",
+          "#91add4",
+          "#c1d3ec",
+          "#e7effb"
+        ]
+      },
+      "status-critical-dark": {
+        "role": "secondary",
+        "displayName": "Status Critical (Dark)",
+        "canonical": "#ff7e8b",
+        "tonalRamp": [
+          "#220005",
+          "#4a0012",
+          "#7d0a28",
+          "#aa3045",
+          "#d35766",
+          "#f3858f",
+          "#ffbdc1",
+          "#ffe8e9"
+        ]
+      },
+      "status-critical-bg-dark": {
+        "role": "secondary",
+        "displayName": "Status Critical Surface (Dark)",
+        "canonical": "rgba(255, 126, 139, 0.14)",
+        "tonalRamp": [
+          "#220005",
+          "#4a0012",
+          "#7d0a28",
+          "#aa3045",
+          "#d35766",
+          "#f3858f",
+          "#ffbdc1",
+          "#ffe8e9"
+        ]
+      },
+      "status-critical-border-dark": {
+        "role": "secondary",
+        "displayName": "Status Critical Border (Dark)",
+        "canonical": "rgba(255, 126, 139, 0.46)",
+        "tonalRamp": [
+          "#220005",
+          "#4a0012",
+          "#7d0a28",
+          "#aa3045",
+          "#d35766",
+          "#f3858f",
+          "#ffbdc1",
+          "#ffe8e9"
+        ]
+      },
+      "status-critical-light": {
+        "role": "secondary",
+        "displayName": "Status Critical (Light)",
+        "canonical": "#ad2439",
+        "tonalRamp": [
+          "#220004",
+          "#4a000f",
+          "#800020",
+          "#b0273b",
+          "#da515d",
+          "#f98187",
+          "#ffbebe",
+          "#ffe8e8"
+        ]
+      },
+      "status-critical-bg-light": {
+        "role": "secondary",
+        "displayName": "Status Critical Surface (Light)",
+        "canonical": "#fae9ec",
+        "tonalRamp": [
+          "#110c0d",
+          "#2a2123",
+          "#4b3f41",
+          "#6d5f62",
+          "#918284",
+          "#b4a7a9",
+          "#d7ced0",
+          "#f1edee"
+        ]
+      },
+      "status-critical-border-light": {
+        "role": "secondary",
+        "displayName": "Status Critical Border (Light)",
+        "canonical": "#dfa0aa",
+        "tonalRamp": [
+          "#19070a",
+          "#3a181f",
+          "#61313b",
+          "#88505a",
+          "#ae737d",
+          "#d09aa3",
+          "#e9c7cc",
+          "#faeaec"
+        ]
+      },
+      "status-down-dark": {
+        "role": "secondary",
+        "displayName": "Status Down / Danger (Dark)",
+        "canonical": "#f85b66",
+        "tonalRamp": [
+          "#220003",
+          "#4a000d",
+          "#80001e",
+          "#b71332",
+          "#e24654",
+          "#ff7d81",
+          "#ffbebd",
+          "#ffe8e8"
+        ]
+      },
+      "status-down-bg-dark": {
+        "role": "secondary",
+        "displayName": "Status Down Surface (Dark)",
+        "canonical": "rgba(248, 91, 102, 0.16)",
+        "tonalRamp": [
+          "#220003",
+          "#4a000d",
+          "#80001e",
+          "#b71332",
+          "#e24654",
+          "#ff7d81",
+          "#ffbebd",
+          "#ffe8e8"
+        ]
+      },
+      "status-down-border-dark": {
+        "role": "secondary",
+        "displayName": "Status Down Border (Dark)",
+        "canonical": "rgba(248, 91, 102, 0.5)",
+        "tonalRamp": [
+          "#220003",
+          "#4a000d",
+          "#80001e",
+          "#b71332",
+          "#e24654",
+          "#ff7d81",
+          "#ffbebd",
+          "#ffe8e8"
+        ]
+      },
+      "status-down-light": {
+        "role": "secondary",
+        "displayName": "Status Down / Danger (Light)",
+        "canonical": "#b81d2b",
+        "tonalRamp": [
+          "#220002",
+          "#4b0008",
+          "#810015",
+          "#b61a29",
+          "#e14a4c",
+          "#ff7e7a",
+          "#ffbeb9",
+          "#ffe8e7"
+        ]
+      },
+      "status-down-bg-light": {
+        "role": "secondary",
+        "displayName": "Status Down Surface (Light)",
+        "canonical": "#fbe8ea",
+        "tonalRamp": [
+          "#110c0c",
+          "#2b2122",
+          "#4c3e40",
+          "#6f5f60",
+          "#928183",
+          "#b6a6a8",
+          "#d8cecf",
+          "#f2edee"
+        ]
+      },
+      "status-down-border-light": {
+        "role": "secondary",
+        "displayName": "Status Down Border (Light)",
+        "canonical": "#e199a1",
+        "tonalRamp": [
+          "#1b0609",
+          "#3d151c",
+          "#662e37",
+          "#8e4d56",
+          "#b47078",
+          "#d5989e",
+          "#edc5c9",
+          "#fce9eb"
+        ]
+      },
+      "status-unknown-dark": {
+        "role": "neutral",
+        "displayName": "Status Unknown / Unmonitored (Dark)",
+        "canonical": "#92a39d",
+        "tonalRamp": [
+          "#090f0d",
+          "#1d2623",
+          "#384641",
+          "#586762",
+          "#7a8b85",
+          "#a0afa9",
+          "#cad3d0",
+          "#ebf0ee"
+        ]
+      },
+      "status-unknown-light": {
+        "role": "neutral",
+        "displayName": "Status Unknown / Unmonitored (Light)",
+        "canonical": "#51625c",
+        "tonalRamp": [
+          "#090f0d",
+          "#1c2723",
+          "#374641",
+          "#576862",
+          "#798b84",
+          "#9fafa9",
+          "#cad4d0",
+          "#ebf0ee"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "page-title": {
+        "displayName": "Page Title",
+        "purpose": "Top-level view headings inside PageHeader (Topology Hub, Devices, Admin, Settings)."
+      },
+      "section-heading": {
+        "displayName": "Section Heading",
+        "purpose": "Selected saved-map headings and primary focal sheet headings."
+      },
+      "node-identity": {
+        "displayName": "Node Identity",
+        "purpose": "Physical topology device hostnames on the React Flow canvas with zoom readability scaling."
+      },
+      "sheet-title": {
+        "displayName": "Sheet Title",
+        "purpose": "SheetHeader, SidePanel inspector drawer headers, and EmptyState headings."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Standard operational copy, md buttons, form inputs, tab labels, and page descriptions."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "FormField labels, SpecRow key-value pairs, sm/xs buttons, menu items, and DeviceTable rows."
+      },
+      "stamp": {
+        "displayName": "Stamp",
+        "purpose": "Badge, StatusBadge, AreaTag, DeviceTable column headers, and live fleet health strip items."
+      },
+      "mono-telemetry": {
+        "displayName": "Mono Telemetry",
+        "purpose": "Tabular JetBrains Mono readouts for IP/MAC addresses, interfaces, uptime, CPU/MEM, and audit timestamps."
+      },
+      "mono-metric": {
+        "displayName": "Mono Metric",
+        "purpose": "Large tabular summary tile counters in TopologyHub StatBlock and AdminDashboard StatTile."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-panel-dark",
+        "value": "0 12px 32px -4px rgba(4, 10, 8, 0.48)",
+        "purpose": "Dark mode elevation for ModalDialog panels and AuthCardShell over dimmed scrim."
+      },
+      {
+        "name": "shadow-panel-light",
+        "value": "0 12px 28px -6px rgba(18, 28, 24, 0.14)",
+        "purpose": "Light mode elevation for ModalDialog panels and AuthCardShell."
+      },
+      {
+        "name": "shadow-floating-dark",
+        "value": "0 8px 24px -4px rgba(4, 10, 8, 0.42)",
+        "purpose": "Dark mode separation for dropdown menus (MapSelector, Area overflow, User Menu), ZoomControls, and CanvasChromeControls."
+      },
+      {
+        "name": "shadow-floating-light",
+        "value": "0 8px 20px -4px rgba(18, 28, 24, 0.12)",
+        "purpose": "Light mode separation for floating dropdown menus and canvas HUD controls."
+      },
+      {
+        "name": "node-shadow-dark",
+        "value": "0 2px 6px rgba(4, 10, 8, 0.28)",
+        "purpose": "Minimal tactile grounding beneath draggable React Flow DeviceCard nodes in Dark mode."
+      },
+      {
+        "name": "node-shadow-light",
+        "value": "0 1px 3px rgba(18, 28, 24, 0.08)",
+        "purpose": "Minimal tactile grounding beneath draggable React Flow DeviceCard nodes in Light mode."
+      },
+      {
+        "name": "focus-ring-dark",
+        "value": "0 0 0 2px rgba(67, 209, 158, 0.42)",
+        "purpose": "Keyboard focus indicator on interactive controls and selected topology nodes in Dark mode."
+      },
+      {
+        "name": "focus-ring-light",
+        "value": "0 0 0 2px rgba(12, 110, 80, 0.34)",
+        "purpose": "Keyboard focus indicator on interactive controls and selected topology nodes in Light mode."
+      },
+      {
+        "name": "status-ring-ok",
+        "value": "0 0 0 2px rgba(67, 209, 158, 0.22)",
+        "purpose": "Zero-blur crisp 2px ring accent for Up status dots (Light: rgba(12, 110, 80, 0.18))."
+      },
+      {
+        "name": "status-ring-warning",
+        "value": "0 0 0 2px rgba(242, 183, 41, 0.28)",
+        "purpose": "Zero-blur crisp 2px ring accent for Warning status dots (Light: rgba(138, 86, 0, 0.22))."
+      },
+      {
+        "name": "status-ring-down",
+        "value": "0 0 0 2px rgba(248, 91, 102, 0.36)",
+        "purpose": "Zero-blur crisp 2px ring accent for Down status dots (Light: rgba(184, 29, 43, 0.26))."
+      },
+      {
+        "name": "status-ring-unknown",
+        "value": "0 0 0 2px rgba(146, 163, 157, 0.2)",
+        "purpose": "Zero-blur crisp 2px ring accent for Unknown status dots (Light: rgba(81, 98, 92, 0.18))."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Primary deceleration curve (--theia-ease-out) for topology placement fades and docked drawer reveals."
+      },
+      {
+        "name": "duration-fast",
+        "value": "140ms",
+        "purpose": "Fast token (--theia-duration-fast) for compact micro-transitions."
+      },
+      {
+        "name": "duration-control",
+        "value": "150ms",
+        "purpose": "Standard color and border transitions on Buttons, Inputs, Tabs, and HUD triggers."
+      },
+      {
+        "name": "duration-base",
+        "value": "200ms",
+        "purpose": "SidePanel slide transform and imported-node placement fade (--theia-duration-base)."
+      },
+      {
+        "name": "topology-interacting-freeze",
+        "value": "transition: none",
+        "purpose": "Suppresses node, edge, and badge transitions while panning/zooming 300+ node topologies."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "0ms / animate-none",
+        "purpose": "Disables pulse animations and placement fades under prefers-reduced-motion: reduce."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "640px"
+      },
+      {
+        "name": "md",
+        "value": "768px"
+      },
+      {
+        "name": "lg",
+        "value": "1024px"
+      },
+      {
+        "name": "xl",
+        "value": "1280px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "High-emphasis Verdigris CTA button aligned to the 36px operational control height.",
+      "html": "<button type=\"button\" class=\"ds-btn-primary\"><svg class=\"ds-btn-icon\" viewBox=\"0 0 16 16\" fill=\"none\" aria-hidden=\"true\"><path d=\"M8 3v10M3 8h10\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"/></svg><span>Open selected map</span></button>",
+      "css": ".ds-btn-primary { display: inline-flex; height: 36px; align-items: center; justify-content: center; gap: 6px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--theia-primary, #3cc496); background: var(--theia-primary, #3cc496); color: var(--theia-on-primary, #071a13); font-family: \"Inter Variable\", Inter, system-ui, sans-serif; font-size: 14px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; transition: background-color 150ms, border-color 150ms; } .ds-btn-primary:hover { background: var(--theia-primary-hover, #4ed4a7); border-color: var(--theia-primary-hover, #4ed4a7); } .ds-btn-primary:active { filter: brightness(0.95); } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--theia-bg, #0f1413), 0 0 0 4px var(--nt-focus-ring, rgba(67, 209, 158, 0.42)); } .ds-btn-primary:disabled { opacity: 0.55; pointer-events: none; } .ds-btn-icon { width: 15px; height: 15px; flex-shrink: 0; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Flat 1px hairline action button for non-primary operational triggers and toolbar actions.",
+      "html": "<button type=\"button\" class=\"ds-btn-secondary\"><svg class=\"ds-btn-icon\" viewBox=\"0 0 16 16\" fill=\"none\" aria-hidden=\"true\"><path d=\"M13 8A5 5 0 1 1 8 3m0 0h3.5M8 3v3.5\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg><span>Run backup</span></button>",
+      "css": ".ds-btn-secondary { display: inline-flex; height: 36px; align-items: center; justify-content: center; gap: 6px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--theia-outline, #2a3632); background: var(--theia-surface, #151b19); color: var(--theia-text-primary, #eef3f1); font-family: \"Inter Variable\", Inter, system-ui, sans-serif; font-size: 14px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; transition: background-color 150ms, border-color 150ms; } .ds-btn-secondary:hover { border-color: var(--theia-outline-strong, #485b54); background: var(--theia-surface-container-high, #222c28); } .ds-btn-secondary:active { background: var(--theia-surface-container, #1b2320); } .ds-btn-secondary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--theia-bg, #0f1413), 0 0 0 4px var(--nt-focus-ring, rgba(67, 209, 158, 0.42)); } .ds-btn-secondary:disabled { opacity: 0.55; pointer-events: none; } .ds-btn-icon { width: 15px; height: 15px; flex-shrink: 0; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Unmistakable destructive action button for revoking secrets, deleting devices, or restoring backups.",
+      "html": "<button type=\"button\" class=\"ds-btn-danger\"><svg class=\"ds-btn-icon\" viewBox=\"0 0 16 16\" fill=\"none\" aria-hidden=\"true\"><path d=\"M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg><span>Revoke Bridge secret</span></button>",
+      "css": ".ds-btn-danger { display: inline-flex; height: 36px; align-items: center; justify-content: center; gap: 6px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--theia-status-down, #f85b66); background: var(--theia-status-down, #f85b66); color: #ffffff; font-family: \"Inter Variable\", Inter, system-ui, sans-serif; font-size: 14px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; transition: opacity 150ms; } .ds-btn-danger:hover { opacity: 0.9; } .ds-btn-danger:active { opacity: 0.82; } .ds-btn-danger:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--theia-bg, #0f1413), 0 0 0 4px var(--nt-focus-ring, rgba(67, 209, 158, 0.42)); } .ds-btn-danger:disabled { opacity: 0.55; pointer-events: none; } .ds-btn-icon { width: 15px; height: 15px; flex-shrink: 0; }"
+    },
+    {
+      "name": "Hairline Form Input",
+      "kind": "input",
+      "refersTo": "input-control",
+      "description": "Recessed 36px operational field with monospace tabular formatting and accessible error state.",
+      "html": "<div class=\"ds-field\"><label class=\"ds-field-label\" for=\"ds-ip-input\">Management IP <span class=\"ds-field-req\" aria-hidden=\"true\">*</span></label><input id=\"ds-ip-input\" class=\"ds-input ds-mono\" type=\"text\" value=\"10.20.4.1\" placeholder=\"10.0.0.1\" /><p class=\"ds-field-hint\">SNMPv2c/v3 target reachable from Theia poller.</p></div>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: 6px; width: 280px; font-family: \"Inter Variable\", Inter, system-ui, sans-serif; } .ds-field-label { font-size: 12px; font-weight: 500; color: var(--theia-text-secondary, #b3c2bc); } .ds-field-req { color: var(--theia-status-down, #f85b66); } .ds-input { height: 36px; width: 100%; padding: 0 12px; border-radius: 6px; border: 1px solid var(--theia-outline, #2a3632); background: var(--theia-surface-container, #1b2320); color: var(--theia-text-primary, #eef3f1); font-size: 14px; outline: none; transition: border-color 150ms, box-shadow 150ms; } .ds-input::placeholder { color: var(--theia-text-muted, #859891); } .ds-input:hover { border-color: var(--theia-outline-strong, #485b54); } .ds-input:focus-visible { border-color: var(--theia-primary, #3cc496); box-shadow: 0 0 0 2px var(--nt-focus-ring, rgba(67, 209, 158, 0.42)); } .ds-input:disabled { opacity: 0.55; cursor: not-allowed; } .ds-mono { font-family: \"JetBrains Mono Variable\", \"JetBrains Mono\", ui-monospace, monospace; font-variant-numeric: tabular-nums; } .ds-field-hint { margin: 0; font-size: 12px; color: var(--theia-text-muted, #859891); }"
+    },
+    {
+      "name": "Auditable Status Stamps",
+      "kind": "chip",
+      "refersTo": "status-badge-ok",
+      "description": "Color-blind-safe ruled status badges pairing explicit soft surface/border trios with distinct geometric SVG shapes.",
+      "html": "<div class=\"ds-stamp-row\"><span class=\"ds-stamp ds-stamp-ok\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><circle cx=\"6\" cy=\"6\" r=\"4.5\" fill=\"currentColor\"/></svg><span>Up</span></span><span class=\"ds-stamp ds-stamp-warn\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><polygon points=\"6,1.2 11,10.2 1,10.2\" fill=\"currentColor\"/></svg><span>Warning</span></span><span class=\"ds-stamp ds-stamp-probe\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><polygon points=\"6,1 11,6 6,11 1,6\" fill=\"currentColor\"/></svg><span>Probing</span></span><span class=\"ds-stamp ds-stamp-crit\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><rect x=\"1.5\" y=\"1.5\" width=\"9\" height=\"9\" rx=\"1.5\" fill=\"currentColor\"/><path d=\"M6 3.5V6.6M6 8.4V8.6\" stroke=\"#151b19\" stroke-width=\"1.4\" stroke-linecap=\"round\"/></svg><span>Critical</span></span><span class=\"ds-stamp ds-stamp-down\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><polygon points=\"3.7,1 8.3,1 11,3.7 11,8.3 8.3,11 3.7,11 1,8.3 1,3.7\" fill=\"currentColor\"/><path d=\"M4.2 4.2L7.8 7.8M7.8 4.2L4.2 7.8\" stroke=\"#151b19\" stroke-width=\"1.4\" stroke-linecap=\"round\"/></svg><span>Down</span></span></div>",
+      "css": ".ds-stamp-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .ds-stamp { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: 4px; border: 1px solid transparent; font-family: \"Inter Variable\", Inter, system-ui, sans-serif; font-size: 11px; font-weight: 500; line-height: 1.25; white-space: nowrap; } .ds-stamp-ok { color: var(--theia-status-ok, #43d19e); background: var(--theia-status-ok-bg, rgba(67, 209, 158, 0.13)); border-color: var(--theia-status-ok-border, rgba(67, 209, 158, 0.42)); } .ds-stamp-warn { color: var(--theia-status-warning, #f2b729); background: var(--theia-status-warning-bg, rgba(242, 183, 41, 0.13)); border-color: var(--theia-status-warning-border, rgba(242, 183, 41, 0.46)); } .ds-stamp-probe { color: var(--theia-status-probing, #f0d848); background: var(--theia-status-probing-bg, rgba(240, 216, 72, 0.14)); border-color: var(--theia-status-probing-border, rgba(240, 216, 72, 0.46)); } .ds-stamp-crit { color: var(--theia-status-critical, #ff7e8b); background: var(--theia-status-critical-bg, rgba(255, 126, 139, 0.14)); border-color: var(--theia-status-critical-border, rgba(255, 126, 139, 0.46)); } .ds-stamp-down { color: var(--theia-status-down, #f85b66); background: var(--theia-status-down-bg, rgba(248, 91, 102, 0.16)); border-color: var(--theia-status-down-border, rgba(248, 91, 102, 0.5)); }"
+    },
+    {
+      "name": "Committed Pine Rail & Top Context Bar",
+      "kind": "nav",
+      "refersTo": "pine-rail",
+      "description": "Two-part workspace shell pairing the 56px Deep-Pine left rail with the docked 48px map, Area, and live fleet-health bar.",
+      "html": "<div class=\"ds-shell\"><nav class=\"ds-rail\" aria-label=\"Primary workspace navigation\"><button type=\"button\" class=\"ds-rail-brand\" aria-label=\"Theia\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\"><polygon points=\"12,2 21,7 21,17 12,22 3,17 3,7\" stroke=\"#43cc9e\" stroke-width=\"1.6\" fill=\"#1b322a\"/><circle cx=\"12\" cy=\"12\" r=\"3.5\" fill=\"#edf5f1\"/></svg></button><div class=\"ds-rail-sep\"></div><button type=\"button\" class=\"ds-rail-btn ds-rail-btn-active\" aria-current=\"page\" aria-label=\"Live Topology Map\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 20 20\" fill=\"none\" aria-hidden=\"true\"><rect x=\"2\" y=\"3\" width=\"5\" height=\"4\" rx=\"1\" stroke=\"currentColor\" stroke-width=\"1.5\"/><rect x=\"13\" y=\"3\" width=\"5\" height=\"4\" rx=\"1\" stroke=\"currentColor\" stroke-width=\"1.5\"/><rect x=\"13\" y=\"13\" width=\"5\" height=\"4\" rx=\"1\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path d=\"M7 5h6M10 5v10h3\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg></button><button type=\"button\" class=\"ds-rail-btn\" aria-label=\"Topology Hub\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 20 20\" fill=\"none\" aria-hidden=\"true\"><circle cx=\"10\" cy=\"10\" r=\"2.5\" stroke=\"currentColor\" stroke-width=\"1.5\"/><circle cx=\"4\" cy=\"5\" r=\"1.5\" fill=\"currentColor\"/><circle cx=\"16\" cy=\"5\" r=\"1.5\" fill=\"currentColor\"/><circle cx=\"10\" cy=\"17\" r=\"1.5\" fill=\"currentColor\"/><path d=\"M5.2 6l3 2.5M14.8 6l-3 2.5M10 12.5v3\" stroke=\"currentColor\" stroke-width=\"1.4\"/></svg></button></nav><div class=\"ds-topbar\"><div class=\"ds-topbar-left\"><button type=\"button\" class=\"ds-bar-chip ds-bar-chip-border\"><span>Core Backbone</span><svg width=\"12\" height=\"12\" viewBox=\"0 0 12 12\" fill=\"none\" aria-hidden=\"true\"><path d=\"M3 4.5l3 3 3-3\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\"/></svg></button><button type=\"button\" class=\"ds-bar-chip ds-bar-chip-active\">All areas</button><button type=\"button\" class=\"ds-bar-chip\"><span class=\"ds-area-dot\" style=\"background:#6ea8fe\"></span><span>North PoP</span></button></div><div class=\"ds-fleet\" role=\"status\"><span class=\"ds-fleet-ok\"><svg width=\"9\" height=\"9\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><circle cx=\"6\" cy=\"6\" r=\"4.5\" fill=\"currentColor\"/></svg>28</span><span class=\"ds-fleet-warn\"><svg width=\"9\" height=\"9\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><polygon points=\"6,1.2 11,10.2 1,10.2\" fill=\"currentColor\"/></svg>2</span><span class=\"ds-fleet-down\"><svg width=\"9\" height=\"9\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><polygon points=\"3.7,1 8.3,1 11,3.7 11,8.3 8.3,11 3.7,11 1,8.3 1,3.7\" fill=\"currentColor\"/><path d=\"M4.2 4.2L7.8 7.8M7.8 4.2L4.2 7.8\" stroke=\"#1b2320\" stroke-width=\"1.4\" stroke-linecap=\"round\"/></svg>1</span></div></div></div>",
+      "css": ".ds-shell { display: flex; width: 100%; max-width: 560px; min-height: 152px; border: 1px solid var(--theia-outline, #2a3632); border-radius: 10px; overflow: hidden; background: var(--theia-bg, #0f1413); font-family: \"Inter Variable\", Inter, system-ui, sans-serif; } .ds-rail { width: 56px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0; background: var(--theia-rail-bg, #142620); border-right: 1px solid var(--theia-rail-border, #264237); color: var(--theia-rail-ink, #edf5f1); } .ds-rail-brand { display: inline-flex; width: 40px; height: 40px; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid transparent; background: transparent; cursor: pointer; } .ds-rail-brand:hover { background: var(--theia-rail-surface, #1b322a); border-color: var(--theia-rail-border, #264237); } .ds-rail-sep { width: 28px; height: 1px; background: var(--theia-rail-border, #264237); margin: 2px 0; } .ds-rail-btn { display: inline-flex; width: 40px; height: 40px; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--theia-rail-ink-muted, #9cc2b4); cursor: pointer; transition: background-color 150ms, border-color 150ms, color 150ms; } .ds-rail-btn:hover { background: var(--theia-rail-surface, #1b322a); border-color: var(--theia-rail-border, #264237); color: var(--theia-rail-ink, #edf5f1); } .ds-rail-btn:active { background: var(--theia-rail-active, #234136); } .ds-rail-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--theia-rail-bg, #142620), 0 0 0 4px var(--theia-rail-accent, #43cc9e); } .ds-rail-btn-active { border-color: var(--theia-rail-accent, #43cc9e); background: var(--theia-rail-active, #234136); color: var(--theia-rail-ink, #edf5f1); } .ds-topbar { display: flex; flex: 1; height: 48px; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px; background: var(--theia-surface, #151b19); border-bottom: 1px solid var(--theia-outline, #2a3632); } .ds-topbar-left { display: flex; align-items: center; gap: 6px; } .ds-bar-chip { display: inline-flex; height: 32px; align-items: center; gap: 6px; padding: 0 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--theia-text-secondary, #b3c2bc); font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color 150ms, border-color 150ms, color 150ms; } .ds-bar-chip:hover { background: var(--theia-surface-container, #1b2320); color: var(--theia-text-primary, #eef3f1); } .ds-bar-chip:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--nt-focus-ring, rgba(67, 209, 158, 0.42)); } .ds-bar-chip-border { border-color: var(--theia-outline, #2a3632); background: var(--theia-surface-container, #1b2320); color: var(--theia-text-primary, #eef3f1); } .ds-bar-chip-active { border-color: var(--theia-outline-strong, #485b54); background: var(--theia-surface-container-high, #222c28); color: var(--theia-text-primary, #eef3f1); font-weight: 600; } .ds-area-dot { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; } .ds-fleet { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--theia-outline, #2a3632); background: var(--theia-surface-container, #1b2320); font-family: \"JetBrains Mono Variable\", \"JetBrains Mono\", ui-monospace, monospace; font-size: 11px; font-variant-numeric: tabular-nums; } .ds-fleet-ok { display: inline-flex; align-items: center; gap: 4px; color: var(--theia-status-ok, #43d19e); } .ds-fleet-warn { display: inline-flex; align-items: center; gap: 4px; color: var(--theia-status-warning, #f2b729); } .ds-fleet-down { display: inline-flex; align-items: center; gap: 4px; color: var(--theia-status-down, #f85b66); font-weight: 600; }"
+    },
+    {
+      "name": "Hairline Tab Strip",
+      "kind": "nav",
+      "refersTo": "tab-strip",
+      "description": "Keyboard-accessible section switcher with 2px Verdigris active underline and tabular counter badges.",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\" aria-label=\"Admin sections\"><button type=\"button\" role=\"tab\" aria-selected=\"true\" class=\"ds-tab ds-tab-active\"><span>Overview</span></button><button type=\"button\" role=\"tab\" aria-selected=\"false\" class=\"ds-tab\"><span>Users</span><span class=\"ds-tab-badge\">14</span></button><button type=\"button\" role=\"tab\" aria-selected=\"false\" class=\"ds-tab\"><span>Audit Logs</span><span class=\"ds-tab-badge\">204</span></button></div>",
+      "css": ".ds-tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--theia-outline, #2a3632); font-family: \"Inter Variable\", Inter, system-ui, sans-serif; } .ds-tab { display: inline-flex; align-items: center; gap: 8px; margin-bottom: -1px; padding: 10px 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--theia-text-secondary, #b3c2bc); font-size: 14px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: color 150ms, border-color 150ms; } .ds-tab:hover { color: var(--theia-text-primary, #eef3f1); border-bottom-color: var(--theia-outline-strong, #485b54); } .ds-tab:active { opacity: 0.85; } .ds-tab:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--nt-focus-ring, rgba(67, 209, 158, 0.42)); } .ds-tab-active { color: var(--theia-text-primary, #eef3f1); font-weight: 600; border-bottom-color: var(--theia-primary, #3cc496); } .ds-tab-badge { padding: 2px 6px; border-radius: 4px; border: 1px solid var(--theia-outline, #2a3632); background: var(--theia-surface-container, #1b2320); color: var(--theia-text-secondary, #b3c2bc); font-family: \"JetBrains Mono Variable\", \"JetBrains Mono\", ui-monospace, monospace; font-size: 11px; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Hairline Spec Sheet & SpecRow",
+      "kind": "card",
+      "refersTo": "spec-sheet",
+      "description": "Flat 1px-ruled drafting sheet pairing a SheetHeader with aligned tabular key-value SpecRows.",
+      "html": "<section class=\"ds-sheet\"><div class=\"ds-sheet-hdr\"><div><h2 class=\"ds-sheet-title\">mikrotik-core-01</h2><p class=\"ds-sheet-desc\">CCR2116-12G-4S+ \u00b7 Border Router</p></div><span class=\"ds-area-tag\"><span class=\"ds-area-swatch\"></span><span>Core Ring</span></span></div><div class=\"ds-sheet-body\"><div class=\"ds-spec-row\"><span class=\"ds-spec-key\">Management IP</span><span class=\"ds-spec-val ds-mono\">10.20.0.1</span></div><div class=\"ds-spec-row\"><span class=\"ds-spec-key\">RouterOS</span><span class=\"ds-spec-val ds-mono\">7.16.2</span></div><div class=\"ds-spec-row ds-spec-last\"><span class=\"ds-spec-key\">Uptime</span><span class=\"ds-spec-val ds-mono\">42d 11h</span></div></div></section>",
+      "css": ".ds-sheet { width: 320px; border-radius: 12px; border: 1px solid var(--theia-outline, #2a3632); background: var(--theia-surface, #151b19); color: var(--theia-text-primary, #eef3f1); font-family: \"Inter Variable\", Inter, system-ui, sans-serif; overflow: hidden; } .ds-sheet-hdr { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--theia-outline, #2a3632); } .ds-sheet-title { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -0.025em; } .ds-sheet-desc { margin: 2px 0 0; font-size: 12px; color: var(--theia-text-secondary, #b3c2bc); } .ds-area-tag { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--theia-outline, #2a3632); background: var(--theia-surface-container, #1b2320); font-size: 11px; font-weight: 500; white-space: nowrap; } .ds-area-swatch { width: 8px; height: 8px; border-radius: 2px; background: #6ea8fe; } .ds-sheet-body { padding: 4px 16px 8px; } .ds-spec-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 8px 0; border-bottom: 1px solid rgba(42, 54, 50, 0.7); font-size: 12px; } .ds-spec-last { border-bottom: 0; } .ds-spec-key { color: var(--theia-text-secondary, #b3c2bc); } .ds-spec-val { font-weight: 500; text-align: right; } .ds-mono { font-family: \"JetBrains Mono Variable\", \"JetBrains Mono\", ui-monospace, monospace; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Topology Device Node Card",
+      "kind": "custom",
+      "refersTo": "device-node-card",
+      "description": "Signature React Flow canvas node with Area territory stripe, geometric StatusGlyph badge, IP chip, and 3-column CPU/MEM/Uptime telemetry grid.",
+      "html": "<article class=\"ds-node\"><div class=\"ds-node-accent\"></div><div class=\"ds-node-body\"><div class=\"ds-node-head\"><span class=\"ds-node-name\">pop-north-edge-01</span><span class=\"ds-node-badge\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" aria-hidden=\"true\"><circle cx=\"6\" cy=\"6\" r=\"4.5\" fill=\"currentColor\"/></svg><span>Up</span></span></div><div class=\"ds-node-meta\"><span class=\"ds-node-ip\">IP 10.20.4.1</span><span class=\"ds-node-fresh\">Fresh telemetry</span></div><div class=\"ds-node-grid\"><div class=\"ds-node-cell ds-node-cell-r\"><span class=\"ds-node-k\">CPU</span><span class=\"ds-node-v ds-node-ok\">18%</span></div><div class=\"ds-node-cell ds-node-cell-r\"><span class=\"ds-node-k\">MEM</span><span class=\"ds-node-v ds-node-ok\">41%</span></div><div class=\"ds-node-cell\"><span class=\"ds-node-k\">UPTIME</span><span class=\"ds-node-v\">19d 6h</span></div></div></div></article>",
+      "css": ".ds-node { width: 296px; border-radius: 14px; border: 1px solid var(--theia-outline, #2a3632); background: var(--theia-surface, #151b19); box-shadow: var(--nt-node-shadow, 0 2px 6px rgba(4, 10, 8, 0.28)); overflow: hidden; font-family: \"Inter Variable\", Inter, system-ui, sans-serif; color: var(--theia-text-primary, #eef3f1); transition: border-color 150ms; } .ds-node:hover { border-color: var(--theia-outline-strong, #485b54); } .ds-node-accent { height: 6px; width: 100%; background: var(--theia-area-secondary, #6ea8fe); } .ds-node-body { padding: 12px 16px 14px; background: rgba(110, 168, 254, 0.08); } .ds-node-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; } .ds-node-name { font-size: 15px; font-weight: 600; line-height: 1.35; } .ds-node-badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--theia-status-ok-border, rgba(67, 209, 158, 0.42)); background: var(--theia-status-ok-bg, rgba(67, 209, 158, 0.13)); color: var(--theia-status-ok, #43d19e); font-size: 11px; font-weight: 600; flex-shrink: 0; } .ds-node-meta { margin-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; } .ds-node-ip { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--theia-outline, #2a3632); background: var(--theia-surface-container, #1b2320); font-family: \"JetBrains Mono Variable\", \"JetBrains Mono\", ui-monospace, monospace; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; } .ds-node-fresh { font-size: 11px; font-weight: 600; color: var(--theia-status-ok, #43d19e); } .ds-node-grid { margin-top: 8px; height: 40px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-radius: 12px; border: 1px solid var(--theia-outline, #2a3632); background: rgba(27, 35, 32, 0.55); overflow: hidden; } .ds-node-cell { display: flex; flex-direction: column; justify-content: center; padding: 0 10px; } .ds-node-cell-r { border-right: 1px solid var(--theia-outline, #2a3632); } .ds-node-k { font-size: 9px; font-weight: 600; letter-spacing: 0.04em; color: var(--theia-text-secondary, #b3c2bc); line-height: 1; } .ds-node-v { margin-top: 4px; font-family: \"JetBrains Mono Variable\", \"JetBrains Mono\", ui-monospace, monospace; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; } .ds-node-ok { color: var(--theia-status-ok, #43d19e); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Pine Spec Sheet",
+    "overview": "Theia's interface is modeled on Nordic municipal-utility drawings and architectural specification sheets: a committed deep-pine navigation anchor paired with crisp, hairline-ruled operational surfaces where live topology and telemetry read with cartographic precision. Every panel, inspector drawer, inventory table, and auth card behaves like a precision instrument sheet built for continuous NOC endurance rather than decorative chrome.\n\nThe system explicitly rejects glassmorphic floating pills, blurred dark-on-black backdrop chrome, neon status bloom, and generic SaaS marketing cards. Both Dark mode (Mineral Slate) and Light mode (Birch Paper) are first-class operational environments anchored by the same deep-pine shell and governed by WCAG AA contrast, zero-flash theme initialization, and color-blind-safe geometric status encoding.",
+    "keyCharacteristics": [
+      "Committed deep-pine navigation rail (`#142620` dark / `#152922` light) paired with Mineral Slate dark sheets (`#0f1413` / `#151b19`) and Birch Paper light sheets (`#eff2ee` / `#ffffff`).",
+      "Single-responsibility 1px architectural hairlines separating docked surfaces, with offset shadows reserved strictly for floating menus, overlays, and modal dialogs.",
+      "Color-blind-safe geometric status glyphs (`StatusGlyph`) paired with explicit soft status surface and border tokens so network health never depends on hue alone.",
+      "Self-hosted variable typography (`Inter Variable` with legibility stylistic sets + tabular `JetBrains Mono Variable`) and a strict 55-icon subset of `Material Symbols Rounded`.",
+      "Always-mounted live Topology Canvas occupying the main viewport with semantic zoom bands, Matte Opaque HUD controls, and a docked 440px Spec-Sheet Inspector drawer."
+    ],
+    "rules": [
+      {
+        "name": "The Committed Pine Anchor Rule",
+        "body": "The primary navigation rail, authentication header band, and maintenance page header always remain Deep Pine (`#142620` dark / `#152922` light) regardless of whether the workspace is in Mineral Slate or Birch Paper mode, grounding brand identity without competing with live topology signals.",
+        "section": "colors"
+      },
+      {
+        "name": "The Explicit Status Pair Rule",
+        "body": "Every status stamp, inline notice, and canvas node badge must draw from its explicit semantic foreground, soft surface, and border token trio (`--theia-status-*`, `-bg`, `-border`) rather than ad-hoc opacity utilities, ensuring identical WCAG AA readability across both Dark and Light themes.",
+        "section": "colors"
+      },
+      {
+        "name": "The Shape-Plus-Hue Signal Rule",
+        "body": "Operational states (`up`, `warning`, `probing`, `critical`, `down`, `unknown`) must never communicate meaning through color alone; every status indicator pairs its semantic token with a distinct geometric `StatusGlyph` shape and, outside low-zoom canvas compression, an explicit operational label.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Telemetry Rule",
+        "body": "Every numeric counter, percentage, IP/MAC address, uptime string, and timestamp must use `font-mono` paired with `.theia-tabular` (`font-variant-numeric: tabular-nums`) so live WebSocket updates never cause horizontal layout jitter across tables, HUD strips, or canvas cards.",
+        "section": "typography"
+      },
+      {
+        "name": "The Zero-Eyebrow Heading Rule",
+        "body": "`PageHeader` and `SheetHeader` lead directly with a concrete operational title and optional one-line description without decorative uppercase eyebrow kickers above headings.",
+        "section": "typography"
+      },
+      {
+        "name": "The Single-Responsibility Elevation Rule",
+        "body": "Docked panels, `Sheet` containers, tables, and the 440px `SidePanel` establish hierarchy through 1px architectural hairlines (`--theia-outline`) and tonal surface steps only; drop shadows are permitted strictly on floating overlays, dropdown menus, modals, and draggable canvas nodes.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Zero-Blur Chrome Rule",
+        "body": "All floating HUD chrome (`topology-glass`, `ZoomControls`, `CanvasChromeControls`, popovers) renders as matte opaque surfaces (`--nt-glass-backdrop: none`) with zero `backdrop-filter` blur and zero neon halo bloom (`--nt-glow-bloom-opacity: 0`), preserving legibility and 300+ node pan/zoom frame budgets.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do anchor global navigation, auth headers, and the maintenance page with the Committed Deep-Pine surface (`#142620` dark / `#152922` light) while keeping operational sheets on Mineral Slate (`#0f1413` / `#151b19`) and Birch Paper (`#eff2ee` / `#ffffff`).",
+      "Do pair every operational status hue with its corresponding geometric `StatusGlyph` shape (circle Up, triangle Warning, diamond Probing, square-bar Critical, octagon-cross Down, ring Unknown) and explicit `--theia-status-*-bg` / `-border` tokens.",
+      "Do apply `font-mono` with `.theia-tabular` (`font-variant-numeric: tabular-nums`) to every IP/MAC address, uptime string, CPU/memory readout, counter tile, and audit timestamp.",
+      "Do keep docked `Sheet` panels, tables, and the 440px `SidePanel` flat with 1px `--theia-outline` hairlines, reserving `--nt-shadow-floating` and `--nt-shadow-panel` strictly for popovers, canvas HUD clusters, and `ModalDialog` overlays.",
+      "Do preserve the existing Theia hexagonal mark (`frontend/public/branding/theia-icon.png`) and restrict `MaterialIcon` usage to the 55 ligatures compiled in `frontend/scripts/subset-material-icons.sh` unless the subset script and `.woff2` font are regenerated together.",
+      "Do respect `prefers-reduced-motion` (`motion-reduce:animate-none`, `0ms` placement transitions) and test every surface in both `[data-theme=\"dark\"]` and `[data-theme=\"light\"]` at WCAG AA (>= 4.5:1 text) contrast."
+    ],
+    "donts": [
+      "Don't add `backdrop-filter` glass blur, floating pill navigation bars, or blurred neon status glows anywhere in the workspace (`--nt-glass-backdrop` remains `none` and `--nt-glow-bloom-opacity` remains `0`).",
+      "Don't rely on color hue alone or ad-hoc translucent Tailwind utility tints (such as `bg-red-500/10`) for status indicators; always use semantic `--theia-status-*` tokens and `StatusGlyph`.",
+      "Don't place uppercase decorative eyebrow kickers above `PageHeader` or `SheetHeader` titles or invent new accent hues outside Verdigris (`#3cc496` / `#0c6e50`) and calibrated Area territory colors.",
+      "Don't unmount the Topology Canvas on view switches or bypass `.topology-interacting` transition suppression on canvas nodes and edges.",
+      "Don't introduce external font CDNs, full Google Fonts stylesheets, or un-subsetted `MaterialIcon` ligature names that render as raw text strings at runtime."
+    ]
+  }
+}
