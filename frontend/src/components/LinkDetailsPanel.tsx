@@ -8,7 +8,11 @@ import type { Device, DeviceInterface, InterfaceInfo, Link } from '../types/api'
 import { InterfaceSelect } from './LinkInterfaceSelect';
 import { formatBandwidth } from './linkSemantics';
 import { MaterialIcon } from './MaterialIcon';
-import type { MonitoringAccess, MonitoringDrilldownInput } from './monitoring/drilldown';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+} from './monitoring/drilldown';
 import {
   LinkHistoryPreview,
   LinkRecentLogsPreview,
@@ -404,6 +408,26 @@ export function LinkDetailsPanel({
             </div>
             {(canOpenMetrics || canOpenLogs) && drilldownDeviceId && onOpenMonitoring && (
               <div className="flex flex-wrap items-center gap-2 border-t border-outline pt-2.5">
+                {canOpenMetrics && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    leftIcon={<MaterialIcon name="grid_4x4" size={14} />}
+                    onClick={() =>
+                      onOpenMonitoring({
+                        tab: 'dashboards',
+                        dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
+                        deviceId: drilldownDeviceId,
+                        hostname: drilldownDevice?.hostname,
+                        ip: drilldownDevice?.ip,
+                        vendor: drilldownDevice?.vendor,
+                        interfaceName: drilldownInterfaceName,
+                      })
+                    }
+                  >
+                    Open Dashboard
+                  </Button>
+                )}
                 {canOpenMetrics && (
                   <Button
                     size="xs"

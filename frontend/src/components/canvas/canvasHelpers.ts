@@ -77,7 +77,13 @@ export function viewportSize(): { width: number; height: number } {
   };
 }
 
-type DeviceContextMenuItemId = 'winbox' | 'metrics' | 'logs' | 'grafana' | 'configure';
+type DeviceContextMenuItemId =
+  | 'winbox'
+  | 'dashboard'
+  | 'metrics'
+  | 'logs'
+  | 'grafana'
+  | 'configure';
 
 /** Describes the device context menu item contract used by the topology canvas. */
 export type DeviceContextMenuItem = ContextMenuItem & { id: DeviceContextMenuItemId };
@@ -88,6 +94,7 @@ interface BuildDeviceContextMenuItemsOptions {
   winboxDisabled: boolean;
   winboxTitle?: string;
   onOpenWinbox: () => void;
+  onOpenDashboard?: () => void;
   onOpenMetrics?: () => void;
   onOpenLogs?: () => void;
   onOpenGrafana: () => void;
@@ -101,6 +108,7 @@ export function buildDeviceContextMenuItems({
   winboxDisabled,
   winboxTitle,
   onOpenWinbox,
+  onOpenDashboard,
   onOpenMetrics,
   onOpenLogs,
   onOpenGrafana,
@@ -115,6 +123,16 @@ export function buildDeviceContextMenuItems({
       title: winboxTitle,
       onClick: onOpenWinbox,
     },
+    ...(onOpenDashboard
+      ? [
+          {
+            id: 'dashboard' as const,
+            label: 'Open Dashboard',
+            icon: 'grid_4x4',
+            onClick: onOpenDashboard,
+          },
+        ]
+      : []),
     ...(onOpenMetrics
       ? [
           {

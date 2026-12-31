@@ -220,6 +220,9 @@ export function DeviceGrafanaDashboardSection({
           Saved
         </span>
       </div>
+      <p className="text-xs text-on-bg-secondary">
+        Optional legacy external Grafana fallback link for this device.
+      </p>
       <label className="grid gap-1 text-sm">
         <span className="text-xs text-on-bg-secondary">Dashboard Profile</span>
         <select

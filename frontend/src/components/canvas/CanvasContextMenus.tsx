@@ -7,7 +7,11 @@ import { type Dispatch, memo, type SetStateAction, useCallback } from 'react';
 import type { Device } from '../../types/api';
 import { ContextMenu } from '../ContextMenu';
 import type { LinkEdgeType } from '../LinkEdge';
-import type { MonitoringAccess, MonitoringDrilldownInput } from '../monitoring/drilldown';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+} from '../monitoring/drilldown';
 import { buildDeviceContextMenuItems } from './canvasHelpers';
 import type { CanvasDeviceMenu, CanvasEdgeMenu, CanvasPanelContent } from './useCanvasMenus';
 
@@ -88,6 +92,20 @@ export const CanvasContextMenus = memo(function CanvasContextMenus({
               if (d) void launchWinbox(d.id);
               setDeviceMenu(null);
             },
+            onOpenDashboard:
+              canOpenMetrics && d && onOpenMonitoring
+                ? () => {
+                    onOpenMonitoring({
+                      tab: 'dashboards',
+                      dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
+                      deviceId: d.id,
+                      hostname: d.hostname,
+                      ip: d.ip,
+                      vendor: d.vendor,
+                    });
+                    setDeviceMenu(null);
+                  }
+                : undefined,
             onOpenMetrics:
               canOpenMetrics && d && onOpenMonitoring
                 ? () => {
@@ -173,6 +191,22 @@ export const CanvasContextMenus = memo(function CanvasContextMenus({
                 },
                 ...(ml && drilldownDevice && drilldownDeviceId && onOpenMonitoring && canOpenMetrics
                   ? [
+                      {
+                        label: 'Open Dashboard',
+                        icon: 'grid_4x4',
+                        onClick: () => {
+                          onOpenMonitoring({
+                            tab: 'dashboards',
+                            dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
+                            deviceId: drilldownDeviceId,
+                            hostname: drilldownDevice.hostname,
+                            ip: drilldownDevice.ip,
+                            vendor: drilldownDevice.vendor,
+                            interfaceName: drilldownInterfaceName,
+                          });
+                          setEdgeMenu(null);
+                        },
+                      },
                       {
                         label: 'View Metrics',
                         icon: 'speed',

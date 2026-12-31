@@ -139,6 +139,7 @@ import { buildRuntimeDeviceRows } from '../dashboard/runtimeDeviceRows';
 import { LinkDetailsPanel } from '../LinkDetailsPanel';
 import { AreaSummaryCard } from '../topology-hub/AreaSummaryCard';
 import { MapSummaryCard } from '../topology-hub/MapSummaryCard';
+import { BUILTIN_DASHBOARD_UIDS } from './drilldown';
 import { LogExplorer } from './LogExplorer';
 import { MetricsExplorer } from './MetricsExplorer';
 import { MonitoringWorkspace } from './MonitoringWorkspace';
@@ -358,7 +359,7 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
     });
   });
 
-  it('orders CanvasContextMenus View Metrics/Logs above Open in Grafana and hides them on virtual nodes', () => {
+  it('orders CanvasContextMenus Open Dashboard first before View Metrics/Logs and Open in Grafana and hides them on virtual nodes/links', () => {
     const onOpenMonitoring = vi.fn();
     const edge: LinkEdgeType = {
       id: 'edge-1',
@@ -366,13 +367,19 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
       target: DEV_VIRT_ID,
       data: { link: realLink },
     };
+    const virtualEdge: LinkEdgeType = {
+      id: 'edge-virt',
+      source: DEV_VIRT_ID,
+      target: DEV_VIRT_ID,
+      data: { link: virtualOnlyLink },
+    };
 
     const { rerender } = render(
       <CanvasContextMenus
         deviceMenu={{ deviceId: DEV_1_ID, x: 100, y: 100 }}
         edgeMenu={null}
         devices={[realDevice, virtualDevice]}
-        edges={[edge]}
+        edges={[edge, virtualEdge]}
         bridgeChecked={true}
         bridgeRunning={true}
         deviceWinboxState={{ [DEV_1_ID]: true }}
@@ -388,6 +395,9 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
     );
 
     const deviceButtons = screen.getAllByRole('button');
+    const deviceDashboardIdx = deviceButtons.findIndex((b) =>
+      b.textContent?.includes('Open Dashboard'),
+    );
     const deviceMetricsIdx = deviceButtons.findIndex((b) =>
       b.textContent?.includes('View Metrics'),
     );
@@ -395,13 +405,23 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
     const deviceGrafanaIdx = deviceButtons.findIndex((b) =>
       b.textContent?.includes('Open in Grafana'),
     );
-    expect(deviceMetricsIdx).toBeGreaterThanOrEqual(0);
-    expect(deviceLogsIdx).toBeGreaterThanOrEqual(0);
-    expect(deviceMetricsIdx).toBeLessThan(deviceGrafanaIdx);
-    expect(deviceLogsIdx).toBeLessThan(deviceGrafanaIdx);
+    expect(deviceDashboardIdx).toBeGreaterThanOrEqual(0);
+    expect(deviceMetricsIdx).toBeGreaterThan(deviceDashboardIdx);
+    expect(deviceLogsIdx).toBeGreaterThan(deviceMetricsIdx);
+    expect(deviceGrafanaIdx).toBeGreaterThan(deviceLogsIdx);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Dashboard' }));
+    expect(onOpenMonitoring).toHaveBeenCalledWith({
+      tab: 'dashboards',
+      dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
+      deviceId: DEV_1_ID,
+      hostname: 'core-rtr-1',
+      ip: '10.0.0.1',
+      vendor: 'mikrotik',
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'View Metrics' }));
-    expect(onOpenMonitoring).toHaveBeenCalledWith({
+    expect(onOpenMonitoring).toHaveBeenLastCalledWith({
       tab: 'metrics',
       deviceId: DEV_1_ID,
       hostname: 'core-rtr-1',
@@ -409,13 +429,13 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
       vendor: 'mikrotik',
     });
 
-    // Virtual device hides View Metrics / View Logs.
+    // Virtual device hides Open Dashboard / View Metrics / View Logs.
     rerender(
       <CanvasContextMenus
         deviceMenu={{ deviceId: DEV_VIRT_ID, x: 100, y: 100 }}
         edgeMenu={null}
         devices={[realDevice, virtualDevice]}
-        edges={[edge]}
+        edges={[edge, virtualEdge]}
         bridgeChecked={true}
         bridgeRunning={true}
         deviceWinboxState={{}}
@@ -429,16 +449,17 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
         onOpenMonitoring={onOpenMonitoring}
       />,
     );
+    expect(screen.queryByRole('button', { name: 'Open Dashboard' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'View Metrics' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'View Logs' })).not.toBeInTheDocument();
 
-    // Edge menu puts View Metrics / View Logs above Open in Grafana and passes interfaceName.
+    // Edge menu puts Open Dashboard first above View Metrics / View Logs / Open in Grafana and passes interfaceName.
     rerender(
       <CanvasContextMenus
         deviceMenu={null}
         edgeMenu={{ edgeID: 'edge-1', x: 100, y: 100 }}
         devices={[realDevice, virtualDevice]}
-        edges={[edge]}
+        edges={[edge, virtualEdge]}
         bridgeChecked={true}
         bridgeRunning={true}
         deviceWinboxState={{}}
@@ -454,13 +475,27 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
     );
 
     const edgeButtons = screen.getAllByRole('button');
+    const edgeDashboardIdx = edgeButtons.findIndex((b) =>
+      b.textContent?.includes('Open Dashboard'),
+    );
     const edgeMetricsIdx = edgeButtons.findIndex((b) => b.textContent?.includes('View Metrics'));
     const edgeLogsIdx = edgeButtons.findIndex((b) => b.textContent?.includes('View Logs'));
     const edgeGrafanaIdx = edgeButtons.findIndex((b) => b.textContent?.includes('Open in Grafana'));
-    expect(edgeMetricsIdx).toBeGreaterThanOrEqual(0);
-    expect(edgeLogsIdx).toBeGreaterThanOrEqual(0);
-    expect(edgeMetricsIdx).toBeLessThan(edgeGrafanaIdx);
-    expect(edgeLogsIdx).toBeLessThan(edgeGrafanaIdx);
+    expect(edgeDashboardIdx).toBeGreaterThanOrEqual(0);
+    expect(edgeMetricsIdx).toBeGreaterThan(edgeDashboardIdx);
+    expect(edgeLogsIdx).toBeGreaterThan(edgeMetricsIdx);
+    expect(edgeGrafanaIdx).toBeGreaterThan(edgeLogsIdx);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Dashboard' }));
+    expect(onOpenMonitoring).toHaveBeenLastCalledWith({
+      tab: 'dashboards',
+      dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
+      deviceId: DEV_1_ID,
+      hostname: 'core-rtr-1',
+      ip: '10.0.0.1',
+      vendor: 'mikrotik',
+      interfaceName: 'ether1 (wan)',
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'View Logs' }));
     expect(onOpenMonitoring).toHaveBeenLastCalledWith({
@@ -471,9 +506,33 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
       vendor: 'mikrotik',
       interfaceName: 'ether1 (wan)',
     });
+
+    // Virtual-only edge hides Open Dashboard / View Metrics / View Logs.
+    rerender(
+      <CanvasContextMenus
+        deviceMenu={null}
+        edgeMenu={{ edgeID: 'edge-virt', x: 100, y: 100 }}
+        devices={[realDevice, virtualDevice]}
+        edges={[edge, virtualEdge]}
+        bridgeChecked={true}
+        bridgeRunning={true}
+        deviceWinboxState={{}}
+        launchWinbox={vi.fn()}
+        grafanaUrl={() => 'https://grafana.internal'}
+        setDeviceMenu={vi.fn()}
+        setEdgeMenu={vi.fn()}
+        setPanelContent={vi.fn()}
+        editMode={false}
+        resetLinkRoute={vi.fn()}
+        onOpenMonitoring={onOpenMonitoring}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Open Dashboard' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View Metrics' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View Logs' })).not.toBeInTheDocument();
   });
 
-  it('wires DeviceDetailsPanel and LinkDetailsPanel (even when readOnly=true)', () => {
+  it('wires DeviceDetailsPanel and LinkDetailsPanel (even when readOnly=true) with Open Dashboard first', () => {
     const onOpenMonitoring = vi.fn();
     const { rerender } = render(
       <DeviceDetailsPanel
@@ -483,16 +542,33 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
       />,
     );
 
+    const deviceButtons = screen.getAllByRole('button');
+    const devDashIdx = deviceButtons.findIndex((b) => b.textContent?.includes('Open Dashboard'));
+    const devMetricsIdx = deviceButtons.findIndex((b) => b.textContent?.includes('View Metrics'));
+    const devLogsIdx = deviceButtons.findIndex((b) => b.textContent?.includes('View Logs'));
+    expect(devDashIdx).toBeGreaterThanOrEqual(0);
+    expect(devMetricsIdx).toBeGreaterThan(devDashIdx);
+    expect(devLogsIdx).toBeGreaterThan(devMetricsIdx);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Dashboard' }));
     fireEvent.click(screen.getByRole('button', { name: 'View Metrics' }));
     fireEvent.click(screen.getByRole('button', { name: 'View Logs' }));
     expect(onOpenMonitoring).toHaveBeenNthCalledWith(1, {
-      tab: 'metrics',
+      tab: 'dashboards',
+      dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
       deviceId: DEV_1_ID,
       hostname: 'core-rtr-1',
       ip: '10.0.0.1',
       vendor: 'mikrotik',
     });
     expect(onOpenMonitoring).toHaveBeenNthCalledWith(2, {
+      tab: 'metrics',
+      deviceId: DEV_1_ID,
+      hostname: 'core-rtr-1',
+      ip: '10.0.0.1',
+      vendor: 'mikrotik',
+    });
+    expect(onOpenMonitoring).toHaveBeenNthCalledWith(3, {
       tab: 'logs',
       deviceId: DEV_1_ID,
       hostname: 'core-rtr-1',
@@ -508,9 +584,10 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
         onOpenMonitoring={onOpenMonitoring}
       />,
     );
+    expect(screen.queryByRole('button', { name: 'Open Dashboard' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'View Metrics' })).not.toBeInTheDocument();
 
-    // LinkDetailsPanel with readOnly=true still renders monitoring actions.
+    // LinkDetailsPanel with readOnly=true still renders monitoring actions with Open Dashboard first.
     rerender(
       <LinkDetailsPanel
         link={realLink}
@@ -522,6 +599,24 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
         onOpenMonitoring={onOpenMonitoring}
       />,
     );
+    const linkButtons = screen.getAllByRole('button');
+    const linkDashIdx = linkButtons.findIndex((b) => b.textContent?.includes('Open Dashboard'));
+    const linkMetricsIdx = linkButtons.findIndex((b) => b.textContent?.includes('View Metrics'));
+    const linkLogsIdx = linkButtons.findIndex((b) => b.textContent?.includes('View Logs'));
+    expect(linkDashIdx).toBeGreaterThanOrEqual(0);
+    expect(linkMetricsIdx).toBeGreaterThan(linkDashIdx);
+    expect(linkLogsIdx).toBeGreaterThan(linkMetricsIdx);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Dashboard' }));
+    expect(onOpenMonitoring).toHaveBeenLastCalledWith({
+      tab: 'dashboards',
+      dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
+      deviceId: DEV_1_ID,
+      hostname: 'core-rtr-1',
+      ip: '10.0.0.1',
+      vendor: 'mikrotik',
+      interfaceName: 'ether1 (wan)',
+    });
     fireEvent.click(screen.getByRole('button', { name: 'View Metrics' }));
     expect(onOpenMonitoring).toHaveBeenLastCalledWith({
       tab: 'metrics',
@@ -544,11 +639,13 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
         onOpenMonitoring={onOpenMonitoring}
       />,
     );
+    expect(screen.queryByRole('button', { name: 'Open Dashboard' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'View Metrics' })).not.toBeInTheDocument();
   });
 
-  it('keeps DeviceRow at 4 buttons when onOpenMonitoring is omitted and adds 2 when provided', () => {
+  it('keeps DeviceRow at 4 buttons when onOpenMonitoring is omitted, adds 3 with Open Dashboard first when provided, and hides them on virtual devices', () => {
     const row = buildRuntimeDeviceRows({ devices: [realDevice], snapshot: null })[0];
+    const virtualRow = buildRuntimeDeviceRows({ devices: [virtualDevice], snapshot: null })[0];
     const onOpenMonitoring = vi.fn();
     const { rerender } = render(
       <table>
@@ -585,51 +682,97 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
       </table>,
     );
 
-    expect(screen.getAllByRole('button')).toHaveLength(6);
+    const rowButtons = screen.getAllByRole('button');
+    expect(rowButtons).toHaveLength(7);
+    const rowDashIdx = rowButtons.findIndex(
+      (b) => b.getAttribute('aria-label') === 'Open Dashboard',
+    );
+    const rowMetricsIdx = rowButtons.findIndex(
+      (b) => b.getAttribute('aria-label') === 'View Metrics',
+    );
+    const rowLogsIdx = rowButtons.findIndex((b) => b.getAttribute('aria-label') === 'View Logs');
+    expect(rowDashIdx).toBeGreaterThanOrEqual(0);
+    expect(rowMetricsIdx).toBeGreaterThan(rowDashIdx);
+    expect(rowLogsIdx).toBeGreaterThan(rowMetricsIdx);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Dashboard' }));
     fireEvent.click(screen.getByRole('button', { name: 'View Metrics' }));
     fireEvent.click(screen.getByRole('button', { name: 'View Logs' }));
     expect(onOpenMonitoring).toHaveBeenNthCalledWith(1, {
-      tab: 'metrics',
+      tab: 'dashboards',
+      dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
       deviceId: DEV_1_ID,
       hostname: 'core-rtr-1',
       ip: '10.0.0.1',
       vendor: 'mikrotik',
     });
     expect(onOpenMonitoring).toHaveBeenNthCalledWith(2, {
+      tab: 'metrics',
+      deviceId: DEV_1_ID,
+      hostname: 'core-rtr-1',
+      ip: '10.0.0.1',
+      vendor: 'mikrotik',
+    });
+    expect(onOpenMonitoring).toHaveBeenNthCalledWith(3, {
       tab: 'logs',
       deviceId: DEV_1_ID,
       hostname: 'core-rtr-1',
       ip: '10.0.0.1',
       vendor: 'mikrotik',
     });
+
+    // Virtual device hides monitoring actions.
+    rerender(
+      <table>
+        <tbody>
+          <DeviceRow
+            row={virtualRow}
+            areaMap={new Map([['area-1', sampleArea]])}
+            resolvedTheme="dark"
+            onSSHCredentials={vi.fn()}
+            onBackup={vi.fn()}
+            onBackupHistory={vi.fn()}
+            onViewConfig={vi.fn()}
+            onOpenMonitoring={onOpenMonitoring}
+          />
+        </tbody>
+      </table>,
+    );
+    expect(screen.queryByRole('button', { name: 'Open Dashboard' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View Metrics' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'View Logs' })).not.toBeInTheDocument();
   });
 
-  it('wires AreaManager, AreaSummaryCard, and MapSummaryCard drill-down callbacks', () => {
+  it('wires AreaManager, AreaSummaryCard, and MapSummaryCard drill-down callbacks with Open Dashboard first', () => {
     const onOpenMonitoring = vi.fn();
     const onSelectMap = vi.fn();
 
     render(
       <div>
-        <AreaManager
-          areas={[sampleArea]}
-          devices={[realDevice]}
-          onOpenMonitoring={onOpenMonitoring}
-        />
-        <AreaSummaryCard
-          areaModel={{
-            area: sampleArea,
-            healthLabel: 'Healthy',
-            deviceCount: 1,
-            activeLinkCount: 1,
-            degradedDeviceCount: 0,
-            degradedLinkCount: 0,
-          }}
-          deviceIds={[DEV_1_ID]}
-          onOpenArea={vi.fn()}
-          onCreateMapFromArea={vi.fn()}
-          onOpenMonitoring={onOpenMonitoring}
-        />
-        <ul>
+        <div data-testid="area-manager-wrap">
+          <AreaManager
+            areas={[sampleArea]}
+            devices={[realDevice]}
+            onOpenMonitoring={onOpenMonitoring}
+          />
+        </div>
+        <div data-testid="area-summary-wrap">
+          <AreaSummaryCard
+            areaModel={{
+              area: sampleArea,
+              healthLabel: 'Healthy',
+              deviceCount: 1,
+              activeLinkCount: 1,
+              degradedDeviceCount: 0,
+              degradedLinkCount: 0,
+            }}
+            deviceIds={[DEV_1_ID]}
+            onOpenArea={vi.fn()}
+            onCreateMapFromArea={vi.fn()}
+            onOpenMonitoring={onOpenMonitoring}
+          />
+        </div>
+        <ul data-testid="map-summary-wrap">
           <MapSummaryCard
             map={sampleMap}
             selected={false}
@@ -643,37 +786,93 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
       </div>,
     );
 
+    const assertOrder = (
+      containerTestId: string,
+      dashboardLabel: string,
+      metricsLabel: string,
+      logsLabel: string,
+    ) => {
+      const buttons = within(screen.getByTestId(containerTestId)).getAllByRole('button');
+      const dashIdx = buttons.findIndex((b) => b.getAttribute('aria-label') === dashboardLabel);
+      const metricsIdx = buttons.findIndex((b) => b.getAttribute('aria-label') === metricsLabel);
+      const logsIdx = buttons.findIndex((b) => b.getAttribute('aria-label') === logsLabel);
+      expect(dashIdx).toBeGreaterThanOrEqual(0);
+      expect(metricsIdx).toBeGreaterThan(dashIdx);
+      expect(logsIdx).toBeGreaterThan(metricsIdx);
+    };
+
+    assertOrder(
+      'area-manager-wrap',
+      'Open dashboard for area Backbone',
+      'View metrics for area Backbone',
+      'View logs for area Backbone',
+    );
+    assertOrder(
+      'area-summary-wrap',
+      'Open dashboard for area Backbone',
+      'View metrics for area Backbone',
+      'View logs for area Backbone',
+    );
+    assertOrder(
+      'map-summary-wrap',
+      'Open dashboard for map Core Map',
+      'View metrics for map Core Map',
+      'View logs for map Core Map',
+    );
+
+    const dashboardAreaButtons = screen.getAllByRole('button', {
+      name: 'Open dashboard for area Backbone',
+    });
     const metricsAreaButtons = screen.getAllByRole('button', {
       name: 'View metrics for area Backbone',
     });
     const logsAreaButtons = screen.getAllByRole('button', {
       name: 'View logs for area Backbone',
     });
+    expect(dashboardAreaButtons).toHaveLength(2);
     expect(metricsAreaButtons).toHaveLength(2);
     expect(logsAreaButtons).toHaveLength(2);
 
+    fireEvent.click(dashboardAreaButtons[0]);
     fireEvent.click(metricsAreaButtons[0]);
     fireEvent.click(logsAreaButtons[0]);
+    fireEvent.click(dashboardAreaButtons[1]);
     fireEvent.click(metricsAreaButtons[1]);
     fireEvent.click(logsAreaButtons[1]);
+    fireEvent.click(screen.getByRole('button', { name: 'Open dashboard for map Core Map' }));
     fireEvent.click(screen.getByRole('button', { name: 'View metrics for map Core Map' }));
     fireEvent.click(screen.getByRole('button', { name: 'View logs for map Core Map' }));
 
     expect(onSelectMap).not.toHaveBeenCalled();
     expect(onOpenMonitoring).toHaveBeenNthCalledWith(1, {
+      tab: 'dashboards',
+      dashboardUid: BUILTIN_DASHBOARD_UIDS.FLEET_OVERVIEW,
+      areaId: 'area-1',
+    });
+    expect(onOpenMonitoring).toHaveBeenNthCalledWith(2, {
       tab: 'metrics',
       areaId: 'area-1',
       deviceIds: [DEV_1_ID],
     });
-    expect(onOpenMonitoring).toHaveBeenNthCalledWith(2, { tab: 'logs', areaId: 'area-1' });
-    expect(onOpenMonitoring).toHaveBeenNthCalledWith(3, {
+    expect(onOpenMonitoring).toHaveBeenNthCalledWith(3, { tab: 'logs', areaId: 'area-1' });
+    expect(onOpenMonitoring).toHaveBeenNthCalledWith(4, {
+      tab: 'dashboards',
+      dashboardUid: BUILTIN_DASHBOARD_UIDS.FLEET_OVERVIEW,
+      areaId: 'area-1',
+    });
+    expect(onOpenMonitoring).toHaveBeenNthCalledWith(5, {
       tab: 'metrics',
       areaId: 'area-1',
       deviceIds: [DEV_1_ID],
     });
-    expect(onOpenMonitoring).toHaveBeenNthCalledWith(4, { tab: 'logs', areaId: 'area-1' });
-    expect(onOpenMonitoring).toHaveBeenNthCalledWith(5, { tab: 'metrics', mapId: 'map-1' });
-    expect(onOpenMonitoring).toHaveBeenNthCalledWith(6, { tab: 'logs', mapId: 'map-1' });
+    expect(onOpenMonitoring).toHaveBeenNthCalledWith(6, { tab: 'logs', areaId: 'area-1' });
+    expect(onOpenMonitoring).toHaveBeenNthCalledWith(7, {
+      tab: 'dashboards',
+      dashboardUid: BUILTIN_DASHBOARD_UIDS.FLEET_OVERVIEW,
+      mapId: 'map-1',
+    });
+    expect(onOpenMonitoring).toHaveBeenNthCalledWith(8, { tab: 'metrics', mapId: 'map-1' });
+    expect(onOpenMonitoring).toHaveBeenNthCalledWith(9, { tab: 'logs', mapId: 'map-1' });
   });
 
   it('switches LogExplorer to Loki mode without firing histogram or aggregations and disables Live Tail & System Logs', async () => {

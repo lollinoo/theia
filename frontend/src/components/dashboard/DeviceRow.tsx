@@ -7,7 +7,11 @@ import type { ResolvedTheme } from '../../contexts/ThemeContext';
 import { adaptAreaColor } from '../../contexts/ThemeContext';
 import type { Area, Device } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
-import type { MonitoringAccess, MonitoringDrilldownInput } from '../monitoring/drilldown';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+} from '../monitoring/drilldown';
 import { AreaTag, StatusBadge } from '../ui';
 import type { RuntimeDeviceRow } from './runtimeDeviceRows';
 
@@ -94,6 +98,17 @@ export const DeviceRow = memo(function DeviceRow({
     onDeletePermanently?.(row.device);
   }, [onDeletePermanently, row.device]);
 
+  const handleOpenDashboard = useCallback(() => {
+    onOpenMonitoring?.({
+      tab: 'dashboards',
+      dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
+      deviceId: row.device.id,
+      hostname: row.device.hostname,
+      ip: row.device.ip,
+      vendor: row.device.vendor,
+    });
+  }, [onOpenMonitoring, row.device]);
+
   const handleViewMetrics = useCallback(() => {
     onOpenMonitoring?.({
       tab: 'metrics',
@@ -177,7 +192,14 @@ export const DeviceRow = memo(function DeviceRow({
               <IconAction icon="history" title="Backup History" onClick={handleBackupHistory} />
               <IconAction icon="description" title="View Config" onClick={handleViewConfig} />
               {onOpenMonitoring && (monitoringAccess?.metrics ?? true) && (
-                <IconAction icon="speed" title="View Metrics" onClick={handleViewMetrics} />
+                <>
+                  <IconAction
+                    icon="grid_4x4"
+                    title="Open Dashboard"
+                    onClick={handleOpenDashboard}
+                  />
+                  <IconAction icon="speed" title="View Metrics" onClick={handleViewMetrics} />
+                </>
               )}
               {onOpenMonitoring && (monitoringAccess?.logs ?? true) && (
                 <IconAction icon="description" title="View Logs" onClick={handleViewLogs} />

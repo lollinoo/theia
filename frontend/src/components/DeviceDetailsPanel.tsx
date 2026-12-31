@@ -7,7 +7,11 @@ import type { DeviceAddressReachabilityResult } from '../api/client';
 import type { Device } from '../types/api';
 import { type DeviceMetricsDTO, formatUptime } from '../types/metrics';
 import { MaterialIcon } from './MaterialIcon';
-import type { MonitoringAccess, MonitoringDrilldownInput } from './monitoring/drilldown';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+} from './monitoring/drilldown';
 import {
   DeviceHistoryPreview,
   DeviceRecentLogsPreview,
@@ -409,6 +413,25 @@ export function DeviceDetailsPanel({
             </div>
             {(canOpenMetrics || canOpenLogs) && onOpenMonitoring && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
+                {canOpenMetrics && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    leftIcon={<MaterialIcon name="grid_4x4" size={14} />}
+                    onClick={() =>
+                      onOpenMonitoring({
+                        tab: 'dashboards',
+                        dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
+                        deviceId: device.id,
+                        hostname: device.hostname,
+                        ip: device.ip,
+                        vendor: device.vendor,
+                      })
+                    }
+                  >
+                    Open Dashboard
+                  </Button>
+                )}
                 {canOpenMetrics && (
                   <Button
                     size="xs"

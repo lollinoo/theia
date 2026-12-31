@@ -155,4 +155,25 @@ describe('GrafanaDashboardProfileManager', () => {
       });
     });
   });
+
+  it('renders the legacy external Grafana fallback notice without altering profile management workflows', async () => {
+    render(<GrafanaDashboardProfileManager />);
+
+    expect(await screen.findByText('RouterBoard shared')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Optional legacy external Grafana fallback\. Native monitoring lives under Monitoring → Dashboards\./,
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /new/i }));
+    expect(screen.getByRole('button', { name: 'Create Profile' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByText('RouterBoard shared')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Optional legacy external Grafana fallback\. Native monitoring lives under Monitoring → Dashboards\./,
+      ),
+    ).toBeInTheDocument();
+  });
 });

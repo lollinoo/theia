@@ -19,7 +19,11 @@ import { adaptAreaColor, useTheme } from '../contexts/ThemeContext';
 import type { Area, Device } from '../types/api';
 import { validateRequired } from '../utils/validation';
 import { MaterialIcon } from './MaterialIcon';
-import type { MonitoringAccess, MonitoringDrilldownInput } from './monitoring/drilldown';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+} from './monitoring/drilldown';
 import { StatusGlyph } from './ui';
 
 const defaultAreaColor = '#00E676';
@@ -721,6 +725,23 @@ export const AreaManager = memo(function AreaManager({
                       aria-label={`Open area ${area.name}`}
                     >
                       <MaterialIcon name="hub" size={16} />
+                    </button>
+                  )}
+                  {onOpenMonitoring && (monitoringAccess?.metrics ?? true) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenMonitoring({
+                          tab: 'dashboards',
+                          dashboardUid: BUILTIN_DASHBOARD_UIDS.FLEET_OVERVIEW,
+                          areaId: area.id,
+                        });
+                      }}
+                      className={areaActionButtonClass}
+                      title="Open Dashboard"
+                      aria-label={`Open dashboard for area ${area.name}`}
+                    >
+                      <MaterialIcon name="grid_4x4" size={16} />
                     </button>
                   )}
                   {onOpenMonitoring && (monitoringAccess?.metrics ?? true) && (

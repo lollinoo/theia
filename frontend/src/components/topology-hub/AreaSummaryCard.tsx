@@ -7,7 +7,11 @@ import { memo } from 'react';
 import { adaptAreaColor, useTheme } from '../../contexts/ThemeContext';
 import type { Area } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
-import type { MonitoringAccess, MonitoringDrilldownInput } from '../monitoring/drilldown';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+} from '../monitoring/drilldown';
 import { Button, StatusBadge } from '../ui';
 import type { TopologyHubAreaModel } from './topologyHubModel';
 
@@ -99,6 +103,23 @@ export const AreaSummaryCard = memo(function AreaSummaryCard({
         </Button>
         {(canOpenMetrics || canOpenLogs) && onOpenMonitoring && (
           <div className="flex items-center gap-0.5">
+            {canOpenMetrics && (
+              <button
+                type="button"
+                aria-label={`Open dashboard for area ${area.name}`}
+                title="Open Dashboard"
+                onClick={() =>
+                  onOpenMonitoring({
+                    tab: 'dashboards',
+                    dashboardUid: BUILTIN_DASHBOARD_UIDS.FLEET_OVERVIEW,
+                    areaId: area.id,
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              >
+                <MaterialIcon name="grid_4x4" size={16} />
+              </button>
+            )}
             {canOpenMetrics && (
               <button
                 type="button"
