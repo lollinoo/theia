@@ -1824,3 +1824,372 @@ func assertFloatPtrEqual(t *testing.T, got *float64, want float64, field string)
 		t.Fatalf("%s = %v, want %v", field, *got, want)
 	}
 }
+
+func TestStore_DeepClonesVoltageAndSensors(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore()
+	id := uuid.New()
+	now := time.Date(2026, 4, 26, 9, 0, 0, 0, time.UTC)
+	voltage := 24.3
+	sensors := []domain.DeviceSensor{
+		{Name: "voltage", Unit: "volts", Value: 24.3},
+		{Name: "fan1-speed", Unit: "rpm", Value: 3100},
+	}
+
+	s.Update(StateUpdate{
+		DeviceID:        id,
+		VolatilityClass: domain.VolatilityClassPerformance,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:     id,
+			VoltageVolts: &voltage,
+			Sensors:      sensors,
+			CollectedAt:  now,
+		},
+		PollSuccess:      true,
+		ExpectedInterval: 30 * time.Second,
+		Timestamp:        now,
+	})
+
+	// Mutating caller input must not corrupt stored state.
+	voltage = 1.0
+	sensors[0].Value = 1.0
+
+	checkIntact := func(label string, ds DeviceState) {
+		t.Helper()
+		assertFloatPtrEqual(t, ds.Metrics.VoltageVolts, 24.3, label+" VoltageVolts")
+		if len(ds.Metrics.Sensors) != 2 {
+			t.Fatalf("%s Sensors len = %d, want 2", label, len(ds.Metrics.Sensors))
+		}
+		if ds.Metrics.Sensors[0] != (domain.DeviceSensor{Name: "voltage", Unit: "volts", Value: 24.3}) {
+			t.Fatalf("%s Sensors[0] = %#v, want unmodified voltage sensor", label, ds.Metrics.Sensors[0])
+		}
+	}
+
+	snap := s.Snapshot()[id]
+	checkIntact("Snapshot", snap)
+	*snap.Metrics.VoltageVolts = 99.0
+	snap.Metrics.Sensors[0].Value = 99.0
+
+	snapFor := s.SnapshotFor([]uuid.UUID{id})[id]
+	checkIntact("SnapshotFor", snapFor)
+	*snapFor.Metrics.VoltageVolts = 88.0
+	snapFor.Metrics.Sensors[0].Value = 88.0
+
+	got, ok := s.GetDevice(id)
+	if !ok {
+		t.Fatal("device missing from GetDevice")
+	}
+	checkIntact("GetDevice", got)
+	*got.Metrics.VoltageVolts = 77.0
+	got.Metrics.Sensors[0].Value = 77.0
+
+	final, ok := s.GetDevice(id)
+	if !ok {
+		t.Fatal("device missing from final GetDevice")
+	}
+	checkIntact("Final", final)
+}
+
+func TestStoreUpdate_VoltageAndSensorsMergePrecedenceAcrossClasses(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore()
+	id := uuid.New()
+	t0 := time.Date(2026, 4, 26, 10, 0, 0, 0, time.UTC)
+
+	staticVoltage := 24.0
+	staticSensors := []domain.DeviceSensor{{Name: "psu1-voltage", Unit: "volts", Value: 24.0}}
+	s.Update(StateUpdate{
+		DeviceID:        id,
+		VolatilityClass: domain.VolatilityClassStatic,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:     id,
+			VoltageVolts: &staticVoltage,
+			Sensors:      staticSensors,
+			CollectedAt:  t0,
+		},
+		PollSuccess:      true,
+		ExpectedInterval: 5 * time.Minute,
+		Timestamp:        t0,
+	})
+
+	// Performance update without voltage/sensors preserves static values.
+	cpu := 30.0
+	s.Update(StateUpdate{
+		DeviceID:        id,
+		VolatilityClass: domain.VolatilityClassPerformance,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:    id,
+			CPUPercent:  &cpu,
+			CollectedAt: t0.Add(10 * time.Second),
+		},
+		PollSuccess:      true,
+		ExpectedInterval: 30 * time.Second,
+		Timestamp:        t0.Add(10 * time.Second),
+	})
+	ds, _ := s.GetDevice(id)
+	assertFloatPtrEqual(t, ds.Metrics.VoltageVolts, 24.0, "after partial perf VoltageVolts")
+	if len(ds.Metrics.Sensors) != 1 || ds.Metrics.Sensors[0].Value != 24.0 {
+		t.Fatalf("after partial perf Sensors = %#v, want static sensor preserved", ds.Metrics.Sensors)
+	}
+
+	// Performance update with new voltage/sensors overwrites static values.
+	perfVoltage := 48.2
+	perfSensors := []domain.DeviceSensor{
+		{Name: "voltage", Unit: "volts", Value: 48.2},
+		{Name: "power-consumption", Unit: "watts", Value: 35.5},
+	}
+	s.Update(StateUpdate{
+		DeviceID:        id,
+		VolatilityClass: domain.VolatilityClassPerformance,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:     id,
+			VoltageVolts: &perfVoltage,
+			Sensors:      perfSensors,
+			CollectedAt:  t0.Add(20 * time.Second),
+		},
+		PollSuccess:      true,
+		ExpectedInterval: 30 * time.Second,
+		Timestamp:        t0.Add(20 * time.Second),
+	})
+	ds, _ = s.GetDevice(id)
+	assertFloatPtrEqual(t, ds.Metrics.VoltageVolts, 48.2, "after full perf VoltageVolts")
+	if len(ds.Metrics.Sensors) != 2 || ds.Metrics.Sensors[1].Name != "power-consumption" {
+		t.Fatalf("after full perf Sensors = %#v, want overwritten perf sensors", ds.Metrics.Sensors)
+	}
+
+	// Static update without voltage/sensors preserves performance values.
+	mem := 55.0
+	s.Update(StateUpdate{
+		DeviceID:        id,
+		VolatilityClass: domain.VolatilityClassStatic,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:    id,
+			MemPercent:  &mem,
+			CollectedAt: t0.Add(30 * time.Second),
+		},
+		PollSuccess:      true,
+		ExpectedInterval: 5 * time.Minute,
+		Timestamp:        t0.Add(30 * time.Second),
+	})
+
+	// Operational and Essential updates preserve voltage/sensors too.
+	uptime := 900.0
+	s.Update(StateUpdate{
+		DeviceID:        id,
+		VolatilityClass: domain.VolatilityClassOperational,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:    id,
+			UptimeSecs:  &uptime,
+			CollectedAt: t0.Add(40 * time.Second),
+		},
+		PollSuccess:      true,
+		ExpectedInterval: time.Minute,
+		Timestamp:        t0.Add(40 * time.Second),
+	})
+	uptime2 := 910.0
+	s.Update(StateUpdate{
+		DeviceID:         id,
+		ExpectedInterval: 10 * time.Second,
+		Timestamp:        t0.Add(50 * time.Second),
+		PollSuccess:      true,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:    id,
+			UptimeSecs:  &uptime2,
+			CollectedAt: t0.Add(50 * time.Second),
+		},
+		Essential: &EssentialUpdate{
+			PollStatus:       polling.PollStatusPartial,
+			NetworkReachable: polling.TriStateTrue,
+			SNMPReachable:    polling.TriStateTrue,
+			Uptime:           polling.FieldStateOK,
+			CPU:              polling.FieldStateMissing,
+			Memory:           polling.FieldStateMissing,
+		},
+	})
+
+	// Failed static/perf updates preserve voltage/sensors.
+	s.Update(StateUpdate{
+		DeviceID:         id,
+		VolatilityClass:  domain.VolatilityClassPerformance,
+		PollSuccess:      false,
+		ExpectedInterval: 30 * time.Second,
+		Timestamp:        t0.Add(60 * time.Second),
+	})
+	s.Update(StateUpdate{
+		DeviceID:         id,
+		VolatilityClass:  domain.VolatilityClassStatic,
+		PollSuccess:      false,
+		ExpectedInterval: 5 * time.Minute,
+		Timestamp:        t0.Add(70 * time.Second),
+	})
+
+	ds, _ = s.GetDevice(id)
+	assertFloatPtrEqual(t, ds.Metrics.VoltageVolts, 48.2, "final VoltageVolts")
+	if len(ds.Metrics.Sensors) != 2 || ds.Metrics.Sensors[0].Value != 48.2 || ds.Metrics.Sensors[1].Name != "power-consumption" {
+		t.Fatalf("final Sensors = %#v, want perf sensors preserved", ds.Metrics.Sensors)
+	}
+}
+
+func TestDeviceMetricsEqual_VoltageAndSensorsSensitivity(t *testing.T) {
+	t.Parallel()
+
+	v1 := 24.0
+	v1Copy := 24.0
+	v2 := 24.5
+
+	tests := []struct {
+		name string
+		a    domain.DeviceMetrics
+		b    domain.DeviceMetrics
+		want bool
+	}{
+		{
+			name: "equal voltage pointers and nil vs empty sensors",
+			a:    domain.DeviceMetrics{VoltageVolts: &v1, Sensors: nil},
+			b:    domain.DeviceMetrics{VoltageVolts: &v1Copy, Sensors: []domain.DeviceSensor{}},
+			want: true,
+		},
+		{
+			name: "voltage nil vs non-nil",
+			a:    domain.DeviceMetrics{VoltageVolts: nil},
+			b:    domain.DeviceMetrics{VoltageVolts: &v1},
+			want: false,
+		},
+		{
+			name: "voltage value differs",
+			a:    domain.DeviceMetrics{VoltageVolts: &v1},
+			b:    domain.DeviceMetrics{VoltageVolts: &v2},
+			want: false,
+		},
+		{
+			name: "sensor value differs",
+			a:    domain.DeviceMetrics{Sensors: []domain.DeviceSensor{{Name: "fan1", Unit: "rpm", Value: 3000}}},
+			b:    domain.DeviceMetrics{Sensors: []domain.DeviceSensor{{Name: "fan1", Unit: "rpm", Value: 3100}}},
+			want: false,
+		},
+		{
+			name: "sensor unit differs",
+			a:    domain.DeviceMetrics{Sensors: []domain.DeviceSensor{{Name: "s1", Unit: "volts", Value: 12}}},
+			b:    domain.DeviceMetrics{Sensors: []domain.DeviceSensor{{Name: "s1", Unit: "amps", Value: 12}}},
+			want: false,
+		},
+		{
+			name: "sensor name differs",
+			a:    domain.DeviceMetrics{Sensors: []domain.DeviceSensor{{Name: "s1", Unit: "volts", Value: 12}}},
+			b:    domain.DeviceMetrics{Sensors: []domain.DeviceSensor{{Name: "s2", Unit: "volts", Value: 12}}},
+			want: false,
+		},
+		{
+			name: "sensor length differs",
+			a:    domain.DeviceMetrics{Sensors: []domain.DeviceSensor{{Name: "s1", Unit: "volts", Value: 12}}},
+			b:    domain.DeviceMetrics{Sensors: []domain.DeviceSensor{{Name: "s1", Unit: "volts", Value: 12}, {Name: "s2", Unit: "rpm", Value: 1000}}},
+			want: false,
+		},
+		{
+			name: "identical sensors slice copy",
+			a:    domain.DeviceMetrics{Sensors: []domain.DeviceSensor{{Name: "s1", Unit: "volts", Value: 12}}},
+			b:    domain.DeviceMetrics{Sensors: []domain.DeviceSensor{{Name: "s1", Unit: "volts", Value: 12}}},
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := deviceMetricsEqual(tt.a, tt.b); got != tt.want {
+				t.Fatalf("deviceMetricsEqual() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestChanges_VoltageAndSensorsDiffTriggersEmitOnlyOnSemanticChange(t *testing.T) {
+	s := NewStore()
+	id := uuid.New()
+	t1 := time.Unix(1_700_000_000, 0)
+	v1 := 24.0
+	v2 := 24.5
+
+	s.Update(StateUpdate{
+		DeviceID:        id,
+		VolatilityClass: domain.VolatilityClassPerformance,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:     id,
+			VoltageVolts: &v1,
+			Sensors:      []domain.DeviceSensor{{Name: "voltage", Unit: "volts", Value: 24.0}},
+			CollectedAt:  t1,
+		},
+		PollSuccess:      true,
+		ExpectedInterval: 30 * time.Second,
+		Timestamp:        t1,
+	})
+	<-s.Changes()
+
+	// Identical values with new timestamp must not emit.
+	v1Copy := 24.0
+	s.Update(StateUpdate{
+		DeviceID:        id,
+		VolatilityClass: domain.VolatilityClassPerformance,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:     id,
+			VoltageVolts: &v1Copy,
+			Sensors:      []domain.DeviceSensor{{Name: "voltage", Unit: "volts", Value: 24.0}},
+			CollectedAt:  t1.Add(30 * time.Second),
+		},
+		PollSuccess:      true,
+		ExpectedInterval: 30 * time.Second,
+		Timestamp:        t1.Add(30 * time.Second),
+	})
+	select {
+	case batch := <-s.Changes():
+		t.Fatalf("identical voltage/sensor update unexpectedly emitted: %v", batch)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Voltage change must emit.
+	s.Update(StateUpdate{
+		DeviceID:        id,
+		VolatilityClass: domain.VolatilityClassPerformance,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:     id,
+			VoltageVolts: &v2,
+			Sensors:      []domain.DeviceSensor{{Name: "voltage", Unit: "volts", Value: 24.0}},
+			CollectedAt:  t1.Add(60 * time.Second),
+		},
+		PollSuccess:      true,
+		ExpectedInterval: 30 * time.Second,
+		Timestamp:        t1.Add(60 * time.Second),
+	})
+	select {
+	case batch := <-s.Changes():
+		if len(batch) != 1 || batch[0] != id {
+			t.Fatalf("voltage change batch = %v, want [%s]", batch, id)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("voltage change did not emit")
+	}
+
+	// Sensor change alone must emit.
+	s.Update(StateUpdate{
+		DeviceID:        id,
+		VolatilityClass: domain.VolatilityClassPerformance,
+		Metrics: &domain.DeviceMetrics{
+			DeviceID:     id,
+			VoltageVolts: &v2,
+			Sensors:      []domain.DeviceSensor{{Name: "voltage", Unit: "volts", Value: 24.5}},
+			CollectedAt:  t1.Add(90 * time.Second),
+		},
+		PollSuccess:      true,
+		ExpectedInterval: 30 * time.Second,
+		Timestamp:        t1.Add(90 * time.Second),
+	})
+	select {
+	case batch := <-s.Changes():
+		if len(batch) != 1 || batch[0] != id {
+			t.Fatalf("sensor change batch = %v, want [%s]", batch, id)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("sensor change did not emit")
+	}
+}

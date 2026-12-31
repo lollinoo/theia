@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -125,6 +126,9 @@ type createDeviceRequest struct {
 	MetricsSource            string                 `json:"metrics_source,omitempty"`
 	PrometheusLabelName      string                 `json:"prometheus_label_name,omitempty"`
 	PrometheusLabelValue     string                 `json:"prometheus_label_value,omitempty"`
+	DynamicInterfacesEnabled *bool                  `json:"dynamic_interfaces_enabled,omitempty"`
+	DynamicInterfaceRegex    string                 `json:"dynamic_interface_regex,omitempty"`
+	MaxInterfaceSeries       int                    `json:"max_interface_series,omitempty"`
 	TopologyDiscoveryMode    string                 `json:"topology_discovery_mode,omitempty"`
 	AreaIDs                  []string               `json:"area_ids,omitempty"`
 	SkipPrimaryMapMembership bool                   `json:"skip_primary_map_membership,omitempty"`
@@ -176,23 +180,27 @@ func (o *optionalJSONField[T]) UnmarshalJSON(data []byte) error {
 type optionalPollIntervalOverride = optionalJSONField[int]
 type optionalProbePortsOverride = optionalJSONField[[]int]
 type optionalNullableString = optionalJSONField[string]
+type optionalNullableBool = optionalJSONField[bool]
 
 type updateDeviceRequest struct {
-	Hostname              *string                      `json:"hostname,omitempty"`
-	IP                    *string                      `json:"ip,omitempty"`
-	Addresses             *[]deviceAddressRequest      `json:"addresses,omitempty"`
-	ProbePorts            optionalProbePortsOverride   `json:"probe_ports"`
-	Notes                 optionalNullableString       `json:"notes"`
-	Tags                  *map[string]string           `json:"tags,omitempty"`
-	SNMP                  *snmpCredsRequest            `json:"snmp,omitempty"`
-	Vendor                *string                      `json:"vendor,omitempty"`
-	MetricsSource         *string                      `json:"metrics_source,omitempty"`
-	PrometheusLabelName   *string                      `json:"prometheus_label_name,omitempty"`
-	PrometheusLabelValue  *string                      `json:"prometheus_label_value,omitempty"`
-	TopologyDiscoveryMode *string                      `json:"topology_discovery_mode,omitempty"`
-	PollingEnabled        *bool                        `json:"polling_enabled,omitempty"`
-	PollIntervalOverride  optionalPollIntervalOverride `json:"poll_interval_override"`
-	AreaIDs               *[]string                    `json:"area_ids,omitempty"`
+	Hostname                 *string                      `json:"hostname,omitempty"`
+	IP                       *string                      `json:"ip,omitempty"`
+	Addresses                *[]deviceAddressRequest      `json:"addresses,omitempty"`
+	ProbePorts               optionalProbePortsOverride   `json:"probe_ports"`
+	Notes                    optionalNullableString       `json:"notes"`
+	Tags                     *map[string]string           `json:"tags,omitempty"`
+	SNMP                     *snmpCredsRequest            `json:"snmp,omitempty"`
+	Vendor                   *string                      `json:"vendor,omitempty"`
+	MetricsSource            *string                      `json:"metrics_source,omitempty"`
+	PrometheusLabelName      *string                      `json:"prometheus_label_name,omitempty"`
+	PrometheusLabelValue     *string                      `json:"prometheus_label_value,omitempty"`
+	DynamicInterfacesEnabled optionalNullableBool         `json:"dynamic_interfaces_enabled"`
+	DynamicInterfaceRegex    *string                      `json:"dynamic_interface_regex,omitempty"`
+	MaxInterfaceSeries       *int                         `json:"max_interface_series,omitempty"`
+	TopologyDiscoveryMode    *string                      `json:"topology_discovery_mode,omitempty"`
+	PollingEnabled           *bool                        `json:"polling_enabled,omitempty"`
+	PollIntervalOverride     optionalPollIntervalOverride `json:"poll_interval_override"`
+	AreaIDs                  *[]string                    `json:"area_ids,omitempty"`
 }
 
 type batchAddRequest struct {
@@ -217,6 +225,9 @@ type validatedCreateDeviceRequest struct {
 	MetricsSource            domain.MetricsSource
 	PrometheusLabelName      string
 	PrometheusLabelValue     string
+	DynamicInterfacesEnabled *bool
+	DynamicInterfaceRegex    string
+	MaxInterfaceSeries       int
 	TopologyDiscoveryMode    domain.TopologyDiscoveryMode
 	AreaIDs                  []uuid.UUID
 	Notes                    *string
@@ -237,10 +248,25 @@ func (h *DeviceHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	device, err := h.svc.AddDeviceWithAddresses(r.Context(), validated.IP, validated.Hostname,
-		validated.DeviceType,
-		validated.SNMPCredentials, validated.Tags, validated.Vendor, validated.MetricsSource,
-		validated.PrometheusLabelName, validated.PrometheusLabelValue, validated.TopologyDiscoveryMode, validated.AreaIDs, validated.ProbePorts, validated.Addresses, validated.Notes)
+	device, err := h.svc.AddDeviceWithInput(r.Context(), service.DeviceDraftInput{
+		IP:                       validated.IP,
+		Hostname:                 validated.Hostname,
+		DeviceType:               validated.DeviceType,
+		SNMPCredentials:          validated.SNMPCredentials,
+		Tags:                     validated.Tags,
+		Vendor:                   validated.Vendor,
+		MetricsSource:            validated.MetricsSource,
+		PrometheusLabelName:      validated.PrometheusLabelName,
+		PrometheusLabelValue:     validated.PrometheusLabelValue,
+		DynamicInterfacesEnabled: validated.DynamicInterfacesEnabled,
+		DynamicInterfaceRegex:    validated.DynamicInterfaceRegex,
+		MaxInterfaceSeries:       validated.MaxInterfaceSeries,
+		TopologyDiscoveryMode:    validated.TopologyDiscoveryMode,
+		AreaIDs:                  validated.AreaIDs,
+		ProbePorts:               validated.ProbePorts,
+		Addresses:                validated.Addresses,
+		Notes:                    validated.Notes,
+	})
 	if err != nil {
 		if isDeviceIPConflict(err) {
 			writeError(w, http.StatusConflict, duplicateDeviceAddressMessage(validated.IP))
@@ -467,13 +493,33 @@ func (h *DeviceHandler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var dynamicRegexUpdate *string
+	if req.DynamicInterfaceRegex != nil {
+		validatedRegex, err := validateDynamicInterfaceRegex(*req.DynamicInterfaceRegex)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		dynamicRegexUpdate = &validatedRegex
+	}
+	if req.MaxInterfaceSeries != nil {
+		if err := validateMaxInterfaceSeries(*req.MaxInterfaceSeries); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 
 	update := service.DeviceUpdate{
-		Hostname:   req.Hostname,
-		IP:         req.IP,
-		Addresses:  addressesUpdate,
-		ProbePorts: probePortsUpdate,
-		Tags:       req.Tags,
+		Hostname:              req.Hostname,
+		IP:                    req.IP,
+		Addresses:             addressesUpdate,
+		ProbePorts:            probePortsUpdate,
+		Tags:                  req.Tags,
+		DynamicInterfaceRegex: dynamicRegexUpdate,
+		MaxInterfaceSeries:    req.MaxInterfaceSeries,
+	}
+	if req.DynamicInterfacesEnabled.Set {
+		update.DynamicInterfacesEnabled = &req.DynamicInterfacesEnabled.Value
 	}
 	if req.Notes.Set {
 		update.Notes = &req.Notes.Value
@@ -666,6 +712,13 @@ func validateCreateDeviceRequest(req createDeviceRequest) (validatedCreateDevice
 	if err != nil {
 		return validatedCreateDeviceRequest{}, err
 	}
+	dynamicRegex, err := validateDynamicInterfaceRegex(req.DynamicInterfaceRegex)
+	if err != nil {
+		return validatedCreateDeviceRequest{}, err
+	}
+	if err := validateMaxInterfaceSeries(req.MaxInterfaceSeries); err != nil {
+		return validatedCreateDeviceRequest{}, err
+	}
 
 	if deviceType == domain.DeviceTypeVirtual {
 		if req.Tags == nil {
@@ -694,6 +747,9 @@ func validateCreateDeviceRequest(req createDeviceRequest) (validatedCreateDevice
 			SNMPCredentials:          domain.SNMPCredentials{},
 			Tags:                     req.Tags,
 			MetricsSource:            domain.MetricsSourceNone,
+			DynamicInterfacesEnabled: req.DynamicInterfacesEnabled,
+			DynamicInterfaceRegex:    dynamicRegex,
+			MaxInterfaceSeries:       req.MaxInterfaceSeries,
 			AreaIDs:                  areaIDs,
 			Notes:                    req.Notes,
 			Virtual:                  true,
@@ -772,6 +828,9 @@ func validateCreateDeviceRequest(req createDeviceRequest) (validatedCreateDevice
 		MetricsSource:            domain.MetricsSource(req.MetricsSource),
 		PrometheusLabelName:      req.PrometheusLabelName,
 		PrometheusLabelValue:     req.PrometheusLabelValue,
+		DynamicInterfacesEnabled: req.DynamicInterfacesEnabled,
+		DynamicInterfaceRegex:    dynamicRegex,
+		MaxInterfaceSeries:       req.MaxInterfaceSeries,
 		TopologyDiscoveryMode:    domain.TopologyDiscoveryMode(req.TopologyDiscoveryMode),
 		AreaIDs:                  areaIDs,
 		Notes:                    req.Notes,
@@ -914,10 +973,25 @@ func (h *DeviceHandler) HandleBatchAdd(w http.ResponseWriter, r *http.Request) {
 			failures = append(failures, batchAddFailure{IP: d.IP, Reason: err.Error()})
 			continue
 		}
-		device, err := h.svc.AddDeviceWithAddresses(r.Context(), validated.IP, validated.Hostname,
-			validated.DeviceType,
-			validated.SNMPCredentials, validated.Tags, validated.Vendor, validated.MetricsSource,
-			validated.PrometheusLabelName, validated.PrometheusLabelValue, validated.TopologyDiscoveryMode, validated.AreaIDs, validated.ProbePorts, validated.Addresses, validated.Notes)
+		device, err := h.svc.AddDeviceWithInput(r.Context(), service.DeviceDraftInput{
+			IP:                       validated.IP,
+			Hostname:                 validated.Hostname,
+			DeviceType:               validated.DeviceType,
+			SNMPCredentials:          validated.SNMPCredentials,
+			Tags:                     validated.Tags,
+			Vendor:                   validated.Vendor,
+			MetricsSource:            validated.MetricsSource,
+			PrometheusLabelName:      validated.PrometheusLabelName,
+			PrometheusLabelValue:     validated.PrometheusLabelValue,
+			DynamicInterfacesEnabled: validated.DynamicInterfacesEnabled,
+			DynamicInterfaceRegex:    validated.DynamicInterfaceRegex,
+			MaxInterfaceSeries:       validated.MaxInterfaceSeries,
+			TopologyDiscoveryMode:    validated.TopologyDiscoveryMode,
+			AreaIDs:                  validated.AreaIDs,
+			ProbePorts:               validated.ProbePorts,
+			Addresses:                validated.Addresses,
+			Notes:                    validated.Notes,
+		})
 		if err != nil {
 			failures = append(failures, batchAddFailure{IP: d.IP, Reason: err.Error()})
 			continue
@@ -966,6 +1040,9 @@ func (h *DeviceHandler) deviceToResource(d *domain.Device) jsonAPIResource {
 		"metrics_source":                    string(d.MetricsSource),
 		"prometheus_label_name":             d.PrometheusLabelName,
 		"prometheus_label_value":            d.PrometheusLabelValue,
+		"dynamic_interfaces_enabled":        d.DynamicInterfacesEnabled,
+		"dynamic_interface_regex":           d.DynamicInterfaceRegex,
+		"max_interface_series":              d.MaxInterfaceSeries,
 		"topology_discovery_mode":           string(d.TopologyDiscoveryMode),
 		"effective_topology_discovery_mode": string(d.EffectiveTopologyDiscoveryMode),
 		"topology_bootstrap_state":          string(d.TopologyBootstrapState),
@@ -1149,6 +1226,26 @@ func derefString(value *string) string {
 		return ""
 	}
 	return *value
+}
+
+func validateDynamicInterfaceRegex(pattern string) (string, error) {
+	trimmed := strings.TrimSpace(pattern)
+	if len(trimmed) > 256 {
+		return "", errors.New("dynamic_interface_regex too long (max 256 characters)")
+	}
+	if trimmed != "" {
+		if _, err := regexp.Compile(trimmed); err != nil {
+			return "", fmt.Errorf("invalid dynamic_interface_regex: %w", err)
+		}
+	}
+	return trimmed, nil
+}
+
+func validateMaxInterfaceSeries(value int) error {
+	if value < 0 || value > domain.HardMaxInterfaceSeries {
+		return fmt.Errorf("max_interface_series must be between 0 and %d", domain.HardMaxInterfaceSeries)
+	}
+	return nil
 }
 
 // isValidIPOrHostname returns true if s is a valid IPv4/IPv6 address or RFC 1123 hostname.

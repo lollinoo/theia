@@ -44,12 +44,16 @@ func (r *SNMPProfileRepo) Create(profile *domain.SNMPProfile) error {
 	}
 
 	_, err = r.db.Exec(
-		`INSERT INTO snmp_profiles (id, name, description, credentials_json, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO snmp_profiles (id, name, description, credentials_json,
+			dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		profile.ID.String(),
 		profile.Name,
 		profile.Description,
 		string(credsJSON),
+		profile.DynamicInterfacesEnabled,
+		profile.DynamicInterfaceRegex,
+		profile.MaxInterfaceSeries,
 		now,
 		now,
 	)
@@ -59,7 +63,8 @@ func (r *SNMPProfileRepo) Create(profile *domain.SNMPProfile) error {
 // GetByID returns a profile by its UUID.
 func (r *SNMPProfileRepo) GetByID(id uuid.UUID) (*domain.SNMPProfile, error) {
 	row := r.db.QueryRow(
-		`SELECT id, name, description, credentials_json, created_at, updated_at
+		`SELECT id, name, description, credentials_json,
+			dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series, created_at, updated_at
 		 FROM snmp_profiles WHERE id = ?`,
 		id.String(),
 	)
@@ -69,7 +74,8 @@ func (r *SNMPProfileRepo) GetByID(id uuid.UUID) (*domain.SNMPProfile, error) {
 // GetAll returns all profiles ordered by name.
 func (r *SNMPProfileRepo) GetAll() ([]domain.SNMPProfile, error) {
 	rows, err := r.db.Query(
-		`SELECT id, name, description, credentials_json, created_at, updated_at
+		`SELECT id, name, description, credentials_json,
+			dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series, created_at, updated_at
 		 FROM snmp_profiles ORDER BY name ASC`,
 	)
 	if err != nil {
@@ -103,10 +109,14 @@ func (r *SNMPProfileRepo) Update(profile *domain.SNMPProfile) error {
 	}
 
 	res, err := r.db.Exec(
-		`UPDATE snmp_profiles SET name=?, description=?, credentials_json=?, updated_at=? WHERE id=?`,
+		`UPDATE snmp_profiles SET name=?, description=?, credentials_json=?,
+			dynamic_interfaces_enabled=?, dynamic_interface_regex=?, max_interface_series=?, updated_at=? WHERE id=?`,
 		profile.Name,
 		profile.Description,
 		string(credsJSON),
+		profile.DynamicInterfacesEnabled,
+		profile.DynamicInterfaceRegex,
+		profile.MaxInterfaceSeries,
 		profile.UpdatedAt,
 		profile.ID.String(),
 	)
@@ -142,7 +152,11 @@ type profileScanner interface {
 func scanProfile(row *sql.Row, keyring *crypto.Keyring) (*domain.SNMPProfile, error) {
 	var idStr, credsJSON string
 	var p domain.SNMPProfile
-	if err := row.Scan(&idStr, &p.Name, &p.Description, &credsJSON, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	if err := row.Scan(
+		&idStr, &p.Name, &p.Description, &credsJSON,
+		&p.DynamicInterfacesEnabled, &p.DynamicInterfaceRegex, &p.MaxInterfaceSeries,
+		&p.CreatedAt, &p.UpdatedAt,
+	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("snmp profile not found")
 		}
@@ -165,7 +179,11 @@ func scanProfile(row *sql.Row, keyring *crypto.Keyring) (*domain.SNMPProfile, er
 func scanProfileRow(rows *sql.Rows, keyring *crypto.Keyring) (*domain.SNMPProfile, error) {
 	var idStr, credsJSON string
 	var p domain.SNMPProfile
-	if err := rows.Scan(&idStr, &p.Name, &p.Description, &credsJSON, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	if err := rows.Scan(
+		&idStr, &p.Name, &p.Description, &credsJSON,
+		&p.DynamicInterfacesEnabled, &p.DynamicInterfaceRegex, &p.MaxInterfaceSeries,
+		&p.CreatedAt, &p.UpdatedAt,
+	); err != nil {
 		return nil, err
 	}
 	id, err := uuid.Parse(idStr)

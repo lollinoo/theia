@@ -104,6 +104,7 @@ snmp:
   static: {}
   operational:
     sys_uptime_oid: ".1.3.6.1.2.1.1.3.0"
+    hr_system_uptime_oid: ".1.3.6.1.2.1.25.1.1.0"
     if_oper_status_oid: ".1.3.6.1.2.1.2.2.1.8"
   performance:
     cpu_oid: ".1.3.6.1.2.1.25.3.2.1.5"
@@ -111,6 +112,15 @@ snmp:
     memory_total_oid: ".1.3.6.1.2.1.25.2.3.1.5"
     temperature_oid: ".1.3.6.1.2.1.99.1.1.1.4"
     temperature_scale: 1.0
+    voltage_oid: ".1.3.6.1.4.1.14988.1.1.3.8.0"
+    voltage_scale: 0.1
+    gauge_table_name_oid: ".1.3.6.1.4.1.14988.1.1.3.100.1.2"
+    gauge_table_value_oid: ".1.3.6.1.4.1.14988.1.1.3.100.1.3"
+    gauge_table_unit_oid: ".1.3.6.1.4.1.14988.1.1.3.100.1.4"
+    interface_stats_name_oid: ".1.3.6.1.4.1.14988.1.1.14.1.1.2"
+    interface_stats_rx_fcs_error_oid: ".1.3.6.1.4.1.14988.1.1.14.1.1.45"
+    interface_stats_tx_fcs_error_oid: ".1.3.6.1.4.1.14988.1.1.14.1.1.87"
+    interface_stats_link_downs_oid: ".1.3.6.1.4.1.14988.1.1.14.1.1.90"
 `
 		var cfg VendorConfig
 		if err := yaml.Unmarshal([]byte(raw), &cfg); err != nil {
@@ -123,6 +133,9 @@ snmp:
 		// Operational group
 		if cfg.SNMP.Operational.SysUpTimeOID != ".1.3.6.1.2.1.1.3.0" {
 			t.Errorf("expected sysUpTime OID, got %q", cfg.SNMP.Operational.SysUpTimeOID)
+		}
+		if cfg.SNMP.Operational.HrSystemUptimeOID != ".1.3.6.1.2.1.25.1.1.0" {
+			t.Errorf("expected hrSystemUptime OID, got %q", cfg.SNMP.Operational.HrSystemUptimeOID)
 		}
 		if cfg.SNMP.Operational.IfOperStatusOID != ".1.3.6.1.2.1.2.2.1.8" {
 			t.Errorf("expected ifOperStatus OID, got %q", cfg.SNMP.Operational.IfOperStatusOID)
@@ -143,6 +156,23 @@ snmp:
 		}
 		if cfg.SNMP.Performance.TemperatureScale != 1.0 {
 			t.Errorf("expected temperature scale 1.0, got %f", cfg.SNMP.Performance.TemperatureScale)
+		}
+		if cfg.SNMP.Performance.VoltageOID != ".1.3.6.1.4.1.14988.1.1.3.8.0" {
+			t.Errorf("expected voltage OID, got %q", cfg.SNMP.Performance.VoltageOID)
+		}
+		if cfg.SNMP.Performance.VoltageScale != 0.1 {
+			t.Errorf("expected voltage scale 0.1, got %f", cfg.SNMP.Performance.VoltageScale)
+		}
+		if cfg.SNMP.Performance.GaugeTableNameOID != ".1.3.6.1.4.1.14988.1.1.3.100.1.2" ||
+			cfg.SNMP.Performance.GaugeTableValueOID != ".1.3.6.1.4.1.14988.1.1.3.100.1.3" ||
+			cfg.SNMP.Performance.GaugeTableUnitOID != ".1.3.6.1.4.1.14988.1.1.3.100.1.4" {
+			t.Errorf("unexpected gauge table OIDs: %+v", cfg.SNMP.Performance)
+		}
+		if cfg.SNMP.Performance.InterfaceStatsNameOID != ".1.3.6.1.4.1.14988.1.1.14.1.1.2" ||
+			cfg.SNMP.Performance.InterfaceStatsRxFCSErrorOID != ".1.3.6.1.4.1.14988.1.1.14.1.1.45" ||
+			cfg.SNMP.Performance.InterfaceStatsTxFCSErrorOID != ".1.3.6.1.4.1.14988.1.1.14.1.1.87" ||
+			cfg.SNMP.Performance.InterfaceStatsLinkDownsOID != ".1.3.6.1.4.1.14988.1.1.14.1.1.90" {
+			t.Errorf("unexpected interface stats OIDs: %+v", cfg.SNMP.Performance)
 		}
 	})
 

@@ -460,8 +460,8 @@ func TestRunMigrationsRepairsEarlyDeviceImportTopologyRunSchema(t *testing.T) {
 	}
 	var version int
 	var dirty bool
-	if err := db.QueryRow(`SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil || version != 29 || dirty {
-		t.Fatalf("migration replay left version=%d dirty=%v error=%v", version, dirty, err)
+	if err := db.QueryRow(`SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil || version != SupportedSchemaVersion() || dirty {
+		t.Fatalf("migration replay left version=%d want=%d dirty=%v error=%v", version, SupportedSchemaVersion(), dirty, err)
 	}
 	if count := importTestCount(t, db, `SELECT COUNT(*) FROM backup_file_deletions`); count != 0 {
 		t.Fatal("replayed cleanup queue is not empty")

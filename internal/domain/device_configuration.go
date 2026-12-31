@@ -5,6 +5,8 @@ package domain
 type DeviceConfigurationFields struct {
 	Hostname, IP, Addresses, ProbePorts, Notes, Tags, SNMPCredentials bool
 	Vendor, MetricsSource, PrometheusLabelName, PrometheusLabelValue  bool
+	DynamicInterfacesEnabled, DynamicInterfaceRegex                   bool
+	MaxInterfaceSeries                                                bool
 	TopologyDiscoveryMode, TopologyBootstrapState                     bool
 	PollingEnabled, PollIntervalOverride, AreaIDs, Status             bool
 }

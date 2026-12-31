@@ -85,6 +85,10 @@ type OperationalOIDs struct {
 	// of a second). Used for reachability checks.
 	SysUpTimeOID string `yaml:"sys_uptime_oid" json:"sys_uptime_oid"`
 
+	// HrSystemUptimeOID is the HOST-RESOURCES-MIB hrSystemUptime scalar OID
+	// (preferred over sysUpTime because it tracks OS uptime, not SNMP daemon uptime).
+	HrSystemUptimeOID string `yaml:"hr_system_uptime_oid" json:"hr_system_uptime_oid"`
+
 	// IfOperStatusOID is the column OID for ifOperStatus. Bulk-walked
 	// to enumerate per-interface link state.
 	IfOperStatusOID string `yaml:"if_oper_status_oid" json:"if_oper_status_oid"`
@@ -94,11 +98,20 @@ type OperationalOIDs struct {
 // schedule. CPU, memory, and temperature were originally flat fields
 // on SNMPConfig; D-10 moved them into this nested group.
 type PerformanceOIDs struct {
-	CPUOID           string  `yaml:"cpu_oid" json:"cpu_oid"`
-	MemoryUsedOID    string  `yaml:"memory_used_oid" json:"memory_used_oid"`
-	MemoryTotalOID   string  `yaml:"memory_total_oid" json:"memory_total_oid"`
-	TemperatureOID   string  `yaml:"temperature_oid" json:"temperature_oid"`
-	TemperatureScale float64 `yaml:"temperature_scale" json:"temperature_scale"`
+	CPUOID                      string  `yaml:"cpu_oid" json:"cpu_oid"`
+	MemoryUsedOID               string  `yaml:"memory_used_oid" json:"memory_used_oid"`
+	MemoryTotalOID              string  `yaml:"memory_total_oid" json:"memory_total_oid"`
+	TemperatureOID              string  `yaml:"temperature_oid" json:"temperature_oid"`
+	TemperatureScale            float64 `yaml:"temperature_scale" json:"temperature_scale"`
+	VoltageOID                  string  `yaml:"voltage_oid" json:"voltage_oid"`
+	VoltageScale                float64 `yaml:"voltage_scale" json:"voltage_scale"`
+	GaugeTableNameOID           string  `yaml:"gauge_table_name_oid" json:"gauge_table_name_oid"`
+	GaugeTableValueOID          string  `yaml:"gauge_table_value_oid" json:"gauge_table_value_oid"`
+	GaugeTableUnitOID           string  `yaml:"gauge_table_unit_oid" json:"gauge_table_unit_oid"`
+	InterfaceStatsNameOID       string  `yaml:"interface_stats_name_oid" json:"interface_stats_name_oid"`
+	InterfaceStatsLinkDownsOID  string  `yaml:"interface_stats_link_downs_oid" json:"interface_stats_link_downs_oid"`
+	InterfaceStatsRxFCSErrorOID string  `yaml:"interface_stats_rx_fcs_error_oid" json:"interface_stats_rx_fcs_error_oid"`
+	InterfaceStatsTxFCSErrorOID string  `yaml:"interface_stats_tx_fcs_error_oid" json:"interface_stats_tx_fcs_error_oid"`
 }
 
 // BackupConfig describes how to back up a device's configuration.

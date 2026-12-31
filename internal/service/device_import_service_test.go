@@ -1031,6 +1031,91 @@ func assertDeviceImportAudit(
 	}
 }
 
+func TestDeviceImportServiceCommitPropagatesSNMPProfileInterfaceGuardrails(t *testing.T) {
+	tests := []struct {
+		name              string
+		mode              DeviceImportMode
+		profileEnabled    bool
+		profileRegex      string
+		profileMaxSeries  int
+		wantEnabledNil    bool
+		wantEnabledVal    bool
+		wantRegex         string
+		wantMaxSeries     int
+	}{
+		{
+			name:             "snmp mode propagates non-default profile guardrails",
+			mode:             DeviceImportModeSNMP,
+			profileEnabled:   true,
+			profileRegex:     "  ^(<.*>|pppoe-.*)$  ",
+			profileMaxSeries: 128,
+			wantEnabledNil:   false,
+			wantEnabledVal:   true,
+			wantRegex:        "^(<.*>|pppoe-.*)$",
+			wantMaxSeries:    128,
+		},
+		{
+			name:             "prometheus fallback mode propagates non-default profile guardrails",
+			mode:             DeviceImportModePrometheusFallback,
+			profileEnabled:   true,
+			profileRegex:     "^l2tp-.*$",
+			profileMaxSeries: 64,
+			wantEnabledNil:   false,
+			wantEnabledVal:   true,
+			wantRegex:        "^l2tp-.*$",
+			wantMaxSeries:    64,
+		},
+		{
+			name:             "default profile guardrails stay unset to inherit global defaults",
+			mode:             DeviceImportModeSNMP,
+			profileEnabled:   false,
+			profileRegex:     "   ",
+			profileMaxSeries: 0,
+			wantEnabledNil:   true,
+			wantRegex:        "",
+			wantMaxSeries:    0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newDeviceImportServiceHarness(t)
+			h.profiles.profile.DynamicInterfacesEnabled = tt.profileEnabled
+			h.profiles.profile.DynamicInterfaceRegex = tt.profileRegex
+			h.profiles.profile.MaxInterfaceSeries = tt.profileMaxSeries
+
+			uploaded := []byte("- targets: [\"192.0.2.55\"]\n")
+			request := h.request(tt.mode, uploaded)
+			request.SNMPProfileID = &h.profileID
+			request.ExpectedFileDigest = deviceImportDigest(uploaded)
+
+			result, err := h.importer.Commit(context.Background(), request)
+			if err != nil {
+				t.Fatalf("Commit() error = %v", err)
+			}
+			if result.Summary.Created != 1 || len(h.store.created) != 1 {
+				t.Fatalf("created = %d (summary=%+v), want 1", len(h.store.created), result.Summary)
+			}
+			created := h.store.created[0]
+			if tt.wantEnabledNil {
+				if created.DynamicInterfacesEnabled != nil {
+					t.Fatalf("DynamicInterfacesEnabled = %v, want nil", *created.DynamicInterfacesEnabled)
+				}
+			} else {
+				if created.DynamicInterfacesEnabled == nil || *created.DynamicInterfacesEnabled != tt.wantEnabledVal {
+					t.Fatalf("DynamicInterfacesEnabled = %v, want %t", created.DynamicInterfacesEnabled, tt.wantEnabledVal)
+				}
+			}
+			if created.DynamicInterfaceRegex != tt.wantRegex {
+				t.Fatalf("DynamicInterfaceRegex = %q, want %q", created.DynamicInterfaceRegex, tt.wantRegex)
+			}
+			if created.MaxInterfaceSeries != tt.wantMaxSeries {
+				t.Fatalf("MaxInterfaceSeries = %d, want %d", created.MaxInterfaceSeries, tt.wantMaxSeries)
+			}
+		})
+	}
+}
+
 type deviceImportServiceHarness struct {
 	importer           *DeviceImportService
 	store              *fakeDeviceImportStore

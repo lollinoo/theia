@@ -1,6 +1,8 @@
 package postgres
 
 import (
+	"database/sql/driver"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -92,5 +94,138 @@ func TestDeviceConfigurationNormalizationUsesCurrentVirtualAddress(t *testing.T)
 	}
 	if status != "up" {
 		t.Fatalf("stale normalization overwrote live status: %s", status)
+	}
+}
+
+func TestDeviceConfigurationQueryAndScanAlignment_DynamicPolicy(t *testing.T) {
+	deviceID := uuid.New()
+	var rowEnabled any = false
+	handler := &stubSQLHandler{
+		query: func(query string, _ []driver.Value) (stubSQLRowsData, error) {
+			switch {
+			case strings.Contains(query, "FROM devices"):
+				return stubSQLRowsData{
+					columns: stubDeviceColumns,
+					values:  [][]driver.Value{stubDeviceRow(deviceID, rowEnabled, "^ovpn-.*", 128)},
+				}, nil
+			case strings.Contains(query, "FROM device_addresses"):
+				return stubSQLRowsData{columns: []string{"id", "device_id", "address", "label", "role", "is_primary", "priority", "probe_ports", "created_at", "updated_at"}}, nil
+			case strings.Contains(query, "FROM device_areas"):
+				return stubSQLRowsData{columns: []string{"area_id"}}, nil
+			default:
+				return stubSQLRowsData{}, nil
+			}
+		},
+	}
+	repo := NewDeviceRepo(newStubSQLDB(t, handler), testKeyring, nil)
+
+	patch, err := repo.GetDeviceForUpdate(deviceID)
+	if err != nil {
+		t.Fatalf("GetDeviceForUpdate: %v", err)
+	}
+	if patch.DynamicInterfacesEnabled == nil || *patch.DynamicInterfacesEnabled || patch.DynamicInterfaceRegex != "^ovpn-.*" || patch.MaxInterfaceSeries != 128 {
+		t.Fatalf("GetDeviceForUpdate policy mismatch: %+v", patch)
+	}
+	selCall, ok := findRecordedCall(handler.calls, "FROM devices")
+	if !ok {
+		t.Fatal("missing GetDeviceForUpdate SELECT")
+	}
+	for _, col := range []string{"dynamic_interfaces_enabled", "dynamic_interface_regex", "max_interface_series"} {
+		if !strings.Contains(selCall.query, col) {
+			t.Fatalf("GetDeviceForUpdate SELECT missing %s: %s", col, selCall.query)
+		}
+	}
+
+	// Clearing via explicit field flags passes NULL for enabled and empty/0 for regex/max.
+	handler.calls = nil
+	patch.DynamicInterfacesEnabled = nil
+	patch.DynamicInterfaceRegex = ""
+	patch.MaxInterfaceSeries = 0
+	if err := repo.UpdateConfiguration(patch, domain.DeviceConfigurationFields{
+		DynamicInterfacesEnabled: true,
+		DynamicInterfaceRegex:    true,
+		MaxInterfaceSeries:       true,
+	}); err != nil {
+		t.Fatalf("UpdateConfiguration(clear): %v", err)
+	}
+	updCall, ok := findRecordedCall(handler.calls, "UPDATE devices SET")
+	if !ok {
+		t.Fatal("missing UPDATE devices call")
+	}
+	if got := countMaxPlaceholder(updCall.query); got != len(updCall.args) {
+		t.Fatalf("UPDATE placeholders = %d, args = %d", got, len(updCall.args))
+	}
+	if updCall.args[1] != nil || updCall.args[2] != "" || updCall.args[3] != int64(0) {
+		t.Fatalf("UpdateConfiguration clear args = %#v, want [now nil \"\" 0 id]", updCall.args)
+	}
+
+	// Updating unrelated fields must NOT touch dynamic policy columns.
+	handler.calls = nil
+	patch.Hostname = "renamed"
+	if err := repo.UpdateConfiguration(patch, domain.DeviceConfigurationFields{Hostname: true}); err != nil {
+		t.Fatalf("UpdateConfiguration(hostname): %v", err)
+	}
+	hostCall, ok := findRecordedCall(handler.calls, "UPDATE devices SET")
+	if !ok {
+		t.Fatal("missing hostname UPDATE call")
+	}
+	for _, col := range []string{"dynamic_interfaces_enabled", "dynamic_interface_regex", "max_interface_series"} {
+		if strings.Contains(hostCall.query, col) {
+			t.Fatalf("unrelated UpdateConfiguration unexpectedly set %s: %s", col, hostCall.query)
+		}
+	}
+
+	// NULL dynamic_interfaces_enabled scans back as nil (inherit).
+	rowEnabled = nil
+	patchNil, err := repo.GetDeviceForUpdate(deviceID)
+	if err != nil {
+		t.Fatalf("GetDeviceForUpdate(nil): %v", err)
+	}
+	if patchNil.DynamicInterfacesEnabled != nil {
+		t.Fatalf("expected nil DynamicInterfacesEnabled for NULL column, got %v", *patchNil.DynamicInterfacesEnabled)
+	}
+}
+
+func TestDeviceConfiguration_DynamicInterfacePolicyRoundTrip(t *testing.T) {
+	db := setupTestDB(t)
+	repo := NewDeviceRepo(db, testKeyring, nil)
+	device := &domain.Device{ID: uuid.New(), IP: "192.0.2.55", Hostname: "cfg-policy", Tags: map[string]string{}}
+	if err := repo.Create(device); err != nil {
+		t.Fatal(err)
+	}
+
+	patch, err := repo.GetDeviceForUpdate(device.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	patch.DynamicInterfacesEnabled = &enabled
+	patch.DynamicInterfaceRegex = "^sstp-.*"
+	patch.MaxInterfaceSeries = 64
+	if err := repo.UpdateConfiguration(patch, domain.DeviceConfigurationFields{
+		DynamicInterfacesEnabled: true,
+		DynamicInterfaceRegex:    true,
+		MaxInterfaceSeries:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetDeviceForUpdate(device.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.DynamicInterfacesEnabled == nil || !*got.DynamicInterfacesEnabled || got.DynamicInterfaceRegex != "^sstp-.*" || got.MaxInterfaceSeries != 64 {
+		t.Fatalf("policy after set = %+v", got)
+	}
+
+	got.DynamicInterfacesEnabled = nil
+	if err := repo.UpdateConfiguration(got, domain.DeviceConfigurationFields{DynamicInterfacesEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := repo.GetDeviceForUpdate(device.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.DynamicInterfacesEnabled != nil || cleared.DynamicInterfaceRegex != "^sstp-.*" || cleared.MaxInterfaceSeries != 64 {
+		t.Fatalf("policy after clear = %+v", cleared)
 	}
 }

@@ -43,8 +43,11 @@ const (
 	SettingBridgeSecret = "bridge_secret"
 	// SettingBridgePort holds the TCP port the WinBox bridge listens on.
 	// Defaults to "1337" to match the bridge's default ListenPort.
-	SettingBridgePort        = "bridge_port"
-	SettingNetworkProbePorts = "network_probe_ports"
+	SettingBridgePort                         = "bridge_port"
+	SettingNetworkProbePorts                  = "network_probe_ports"
+	SettingMonitoringDynamicInterfacesEnabled = "monitoring_dynamic_interfaces_enabled"
+	SettingMonitoringDynamicInterfaceRegex    = "monitoring_dynamic_interface_regex"
+	SettingMonitoringMaxInterfaceSeries       = "monitoring_max_interface_series"
 )
 
 // SettingPollingPersistenceBatchMS identifies the obsolete stored persistence batching key.
@@ -80,8 +83,11 @@ func DefaultSettings() map[string]string {
 		SettingInstanceBackupRetentionCount:  "5",
 		SettingDeviceBackupIntervalHours:     "0",
 		SettingDeviceBackupRetentionCount:    "5",
-		SettingBridgePort:                    "1337",
-		SettingNetworkProbePorts:             FormatProbePortsCSV(DefaultNetworkProbePorts),
+		SettingBridgePort:                         "1337",
+		SettingNetworkProbePorts:                  FormatProbePortsCSV(DefaultNetworkProbePorts),
+		SettingMonitoringDynamicInterfacesEnabled: "false",
+		SettingMonitoringDynamicInterfaceRegex:    DefaultDynamicInterfaceRegex,
+		SettingMonitoringMaxInterfaceSeries:       "256",
 	}
 }
 

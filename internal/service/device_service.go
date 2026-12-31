@@ -42,39 +42,45 @@ type runtimeResetter interface {
 
 // DeviceUpdate holds optional fields for partial device updates.
 type DeviceUpdate struct {
-	Hostname              *string
-	IP                    *string
-	Addresses             *[]domain.DeviceAddress
-	ProbePorts            *[]int
-	Notes                 **string
-	Tags                  *map[string]string
-	SNMPCredentials       *domain.SNMPCredentials
-	Vendor                *string
-	MetricsSource         *domain.MetricsSource
-	PrometheusLabelName   *string
-	PrometheusLabelValue  *string
-	TopologyDiscoveryMode *domain.TopologyDiscoveryMode
-	PollingEnabled        *bool
-	PollIntervalOverride  **int        // nil=not set, *nil=clear, **value=set
-	AreaIDs               *[]uuid.UUID // nil=not set, non-nil=replace all area assignments
+	Hostname                 *string
+	IP                       *string
+	Addresses                *[]domain.DeviceAddress
+	ProbePorts               *[]int
+	Notes                    **string
+	Tags                     *map[string]string
+	SNMPCredentials          *domain.SNMPCredentials
+	Vendor                   *string
+	MetricsSource            *domain.MetricsSource
+	PrometheusLabelName      *string
+	PrometheusLabelValue     *string
+	DynamicInterfacesEnabled **bool  // nil=not set, *nil=clear (inherit), **value=set
+	DynamicInterfaceRegex    *string // nil=not set, ""=clear (inherit)
+	MaxInterfaceSeries       *int    // nil=not set, 0=clear (inherit)
+	TopologyDiscoveryMode    *domain.TopologyDiscoveryMode
+	PollingEnabled           *bool
+	PollIntervalOverride     **int        // nil=not set, *nil=clear, **value=set
+	AreaIDs                  *[]uuid.UUID // nil=not set, non-nil=replace all area assignments
 }
 
 // DeviceDraftInput holds the named inputs used to construct a normalized device draft.
 type DeviceDraftInput struct {
-	IP                    string
-	Hostname              string
-	DeviceType            domain.DeviceType
-	SNMPCredentials       domain.SNMPCredentials
-	Tags                  map[string]string
-	Vendor                string
-	MetricsSource         domain.MetricsSource
-	PrometheusLabelName   string
-	PrometheusLabelValue  string
-	TopologyDiscoveryMode domain.TopologyDiscoveryMode
-	AreaIDs               []uuid.UUID
-	ProbePorts            []int
-	Addresses             []domain.DeviceAddress
-	Notes                 *string
+	IP                       string
+	Hostname                 string
+	DeviceType               domain.DeviceType
+	SNMPCredentials          domain.SNMPCredentials
+	Tags                     map[string]string
+	Vendor                   string
+	MetricsSource            domain.MetricsSource
+	PrometheusLabelName      string
+	PrometheusLabelValue     string
+	DynamicInterfacesEnabled *bool
+	DynamicInterfaceRegex    string
+	MaxInterfaceSeries       int
+	TopologyDiscoveryMode    domain.TopologyDiscoveryMode
+	AreaIDs                  []uuid.UUID
+	ProbePorts               []int
+	Addresses                []domain.DeviceAddress
+	Notes                    *string
 }
 
 // DeviceService orchestrates device management, combining SNMP discovery
@@ -349,28 +355,37 @@ func (s *DeviceService) BuildDeviceDraft(input DeviceDraftInput) (*domain.Device
 		return nil, err
 	}
 
+	var dynamicInterfacesEnabled *bool
+	if input.DynamicInterfacesEnabled != nil {
+		v := *input.DynamicInterfacesEnabled
+		dynamicInterfacesEnabled = &v
+	}
+
 	device := &domain.Device{
-		ID:                     uuid.New(),
-		Hostname:               input.Hostname,
-		IP:                     input.IP,
-		Notes:                  domain.NormalizeDeviceNotes(input.Notes),
-		SNMPCredentials:        input.SNMPCredentials,
-		DeviceType:             deviceType,
-		PollClass:              domain.ClassifyPollClass(deviceType),
-		PollIntervalOverride:   pollIntervalOverride,
-		PollingEnabled:         &pollingEnabled,
-		Status:                 initialStatus,
-		Vendor:                 input.Vendor,
-		Managed:                true,
-		Tags:                   tags,
-		MetricsSource:          metricsSource,
-		PrometheusLabelName:    prometheusLabelName,
-		PrometheusLabelValue:   prometheusLabelValue,
-		TopologyDiscoveryMode:  input.TopologyDiscoveryMode,
-		TopologyBootstrapState: domain.TopologyBootstrapStateIdle,
-		AreaIDs:                input.AreaIDs,
-		ProbePorts:             normalizedProbePorts,
-		Addresses:              append([]domain.DeviceAddress(nil), input.Addresses...),
+		ID:                       uuid.New(),
+		Hostname:                 input.Hostname,
+		IP:                       input.IP,
+		Notes:                    domain.NormalizeDeviceNotes(input.Notes),
+		SNMPCredentials:          input.SNMPCredentials,
+		DeviceType:               deviceType,
+		PollClass:                domain.ClassifyPollClass(deviceType),
+		PollIntervalOverride:     pollIntervalOverride,
+		PollingEnabled:           &pollingEnabled,
+		Status:                   initialStatus,
+		Vendor:                   input.Vendor,
+		Managed:                  true,
+		Tags:                     tags,
+		MetricsSource:            metricsSource,
+		PrometheusLabelName:      prometheusLabelName,
+		PrometheusLabelValue:     prometheusLabelValue,
+		DynamicInterfacesEnabled: dynamicInterfacesEnabled,
+		DynamicInterfaceRegex:    strings.TrimSpace(input.DynamicInterfaceRegex),
+		MaxInterfaceSeries:       input.MaxInterfaceSeries,
+		TopologyDiscoveryMode:    input.TopologyDiscoveryMode,
+		TopologyBootstrapState:   domain.TopologyBootstrapStateIdle,
+		AreaIDs:                  input.AreaIDs,
+		ProbePorts:               normalizedProbePorts,
+		Addresses:                append([]domain.DeviceAddress(nil), input.Addresses...),
 	}
 	domain.NormalizeDeviceAddresses(device)
 	device.TopologyDiscoveryMode = domain.NormalizeTopologyDiscoveryMode(device.TopologyDiscoveryMode, domain.TopologyDiscoveryModeInherit)
@@ -421,6 +436,11 @@ func (s *DeviceService) AddDeviceWithAddresses(
 	notes ...*string,
 ) (*domain.Device, error) {
 	return s.mutation.AddDevice(ctx, ip, hostname, deviceType, creds, tags, vendor, metricsSource, prometheusLabelName, prometheusLabelValue, topologyDiscoveryMode, areaIDs, probePorts, addresses, notes...)
+}
+
+// AddDeviceWithInput creates a device from a structured DeviceDraftInput.
+func (s *DeviceService) AddDeviceWithInput(ctx context.Context, input DeviceDraftInput) (*domain.Device, error) {
+	return s.mutation.AddDeviceWithInput(ctx, input)
 }
 
 // updateDeviceStatus persists runtime state without saving a stale device aggregate.

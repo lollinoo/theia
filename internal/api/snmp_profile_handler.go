@@ -26,18 +26,24 @@ func NewSNMPProfileHandler(repo domain.SNMPProfileRepository) *SNMPProfileHandle
 // --- request/response types ---
 
 type snmpProfileRequest struct {
-	Name        string           `json:"name"`
-	Description string           `json:"description"`
-	SNMP        snmpCredsRequest `json:"snmp"`
+	Name                     string           `json:"name"`
+	Description              string           `json:"description"`
+	SNMP                     snmpCredsRequest `json:"snmp"`
+	DynamicInterfacesEnabled bool             `json:"dynamic_interfaces_enabled"`
+	DynamicInterfaceRegex    string           `json:"dynamic_interface_regex"`
+	MaxInterfaceSeries       int              `json:"max_interface_series"`
 }
 
 type snmpProfileResponse struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	SNMP        snmpCredsResponse `json:"snmp"`
-	CreatedAt   string            `json:"created_at"`
-	UpdatedAt   string            `json:"updated_at"`
+	ID                       string            `json:"id"`
+	Name                     string            `json:"name"`
+	Description              string            `json:"description"`
+	SNMP                     snmpCredsResponse `json:"snmp"`
+	DynamicInterfacesEnabled bool              `json:"dynamic_interfaces_enabled"`
+	DynamicInterfaceRegex    string            `json:"dynamic_interface_regex"`
+	MaxInterfaceSeries       int               `json:"max_interface_series"`
+	CreatedAt                string            `json:"created_at"`
+	UpdatedAt                string            `json:"updated_at"`
 }
 
 type snmpCredsResponse struct {
@@ -93,11 +99,23 @@ func (h *SNMPProfileHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	dynamicRegex, err := validateDynamicInterfaceRegex(req.DynamicInterfaceRegex)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateMaxInterfaceSeries(req.MaxInterfaceSeries); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	profile := &domain.SNMPProfile{
-		Name:        strings.TrimSpace(req.Name),
-		Description: strings.TrimSpace(req.Description),
-		Credentials: creds,
+		Name:                     strings.TrimSpace(req.Name),
+		Description:              strings.TrimSpace(req.Description),
+		Credentials:              creds,
+		DynamicInterfacesEnabled: req.DynamicInterfacesEnabled,
+		DynamicInterfaceRegex:    dynamicRegex,
+		MaxInterfaceSeries:       req.MaxInterfaceSeries,
 	}
 	if err := h.repo.Create(profile); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -173,11 +191,23 @@ func (h *SNMPProfileHandler) HandleUpdate(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	dynamicRegex, err := validateDynamicInterfaceRegex(req.DynamicInterfaceRegex)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateMaxInterfaceSeries(req.MaxInterfaceSeries); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	preserveSNMPProfileSecrets(&creds, profile.Credentials, req.SNMP)
 
 	profile.Name = strings.TrimSpace(req.Name)
 	profile.Description = strings.TrimSpace(req.Description)
 	profile.Credentials = creds
+	profile.DynamicInterfacesEnabled = req.DynamicInterfacesEnabled
+	profile.DynamicInterfaceRegex = dynamicRegex
+	profile.MaxInterfaceSeries = req.MaxInterfaceSeries
 
 	if err := h.repo.Update(profile); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -266,11 +296,14 @@ func (h *SNMPProfileHandler) HandleDelete(w http.ResponseWriter, r *http.Request
 
 func profileToResponse(p *domain.SNMPProfile) snmpProfileResponse {
 	resp := snmpProfileResponse{
-		ID:          p.ID.String(),
-		Name:        p.Name,
-		Description: p.Description,
-		CreatedAt:   p.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
-		UpdatedAt:   p.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		ID:                       p.ID.String(),
+		Name:                     p.Name,
+		Description:              p.Description,
+		DynamicInterfacesEnabled: p.DynamicInterfacesEnabled,
+		DynamicInterfaceRegex:    p.DynamicInterfaceRegex,
+		MaxInterfaceSeries:       p.MaxInterfaceSeries,
+		CreatedAt:                p.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		UpdatedAt:                p.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
 	}
 
 	resp.SNMP.Version = string(p.Credentials.Version)

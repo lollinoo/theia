@@ -3,6 +3,8 @@ package snmp
 // This file exercises discovery behavior so refactors preserve the documented contract.
 
 import (
+	"math"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -1632,5 +1634,546 @@ func BenchmarkDiscoverInterfacesStreamingLargeTable(b *testing.B) {
 		if len(interfaces) != 5000 {
 			b.Fatalf("interfaces = %d, want 5000", len(interfaces))
 		}
+	}
+}
+
+func TestPollDeviceHealthMetricsDetailed_RouterOSV6ScalarsAndAbsentValues(t *testing.T) {
+	t.Parallel()
+
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	mikrotikOIDs := registry.ResolvePerformanceOIDs("mikrotik")
+
+	tests := []struct {
+		name        string
+		tempPDU     gosnmp.SnmpPDU
+		voltagePDU  gosnmp.SnmpPDU
+		wantTemp    *float64
+		wantVoltage *float64
+	}{
+		{
+			name:        "sub-zero temperature and positive voltage",
+			tempPDU:     gosnmp.SnmpPDU{Name: mikrotikOIDs.TemperatureOID, Type: gosnmp.Integer, Value: -155},
+			voltagePDU:  gosnmp.SnmpPDU{Name: mikrotikOIDs.VoltageOID, Type: gosnmp.Integer, Value: 243},
+			wantTemp:    float64Ptr(-15.5),
+			wantVoltage: float64Ptr(24.3),
+		},
+		{
+			name:        "zero celsius preserved while zero voltage skipped",
+			tempPDU:     gosnmp.SnmpPDU{Name: mikrotikOIDs.TemperatureOID, Type: gosnmp.Integer, Value: 0},
+			voltagePDU:  gosnmp.SnmpPDU{Name: mikrotikOIDs.VoltageOID, Type: gosnmp.Integer, Value: 0},
+			wantTemp:    float64Ptr(0.0),
+			wantVoltage: nil,
+		},
+		{
+			name:        "absent scalar PDUs ignored",
+			tempPDU:     gosnmp.SnmpPDU{Name: mikrotikOIDs.TemperatureOID, Type: gosnmp.NoSuchObject, Value: nil},
+			voltagePDU:  gosnmp.SnmpPDU{Name: mikrotikOIDs.VoltageOID, Type: gosnmp.NoSuchInstance, Value: nil},
+			wantTemp:    nil,
+			wantVoltage: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var walked []string
+			client := &MockClient{
+				GetFunc: func(oids []string) ([]gosnmp.SnmpPDU, error) {
+					var pdus []gosnmp.SnmpPDU
+					for _, oid := range oids {
+						switch oid {
+						case mikrotikOIDs.TemperatureOID:
+							pdus = append(pdus, tt.tempPDU)
+						case mikrotikOIDs.VoltageOID:
+							pdus = append(pdus, tt.voltagePDU)
+						}
+					}
+					return pdus, nil
+				},
+				BulkWalkFunc: func(rootOid string) ([]gosnmp.SnmpPDU, error) {
+					walked = append(walked, rootOid)
+					return nil, nil
+				},
+			}
+
+			got := PollDeviceHealthMetricsDetailed(client, mikrotikOIDs)
+			assertOptionalFloatEqual(t, got.TempCelsius, tt.wantTemp, "TempCelsius")
+			assertOptionalFloatEqual(t, got.VoltageVolts, tt.wantVoltage, "VoltageVolts")
+			// When both v6 scalars succeed, v7 mtxrGaugeTable must not be walked.
+			if tt.wantTemp != nil && tt.wantVoltage != nil {
+				if walkedRoot(walked, mikrotikOIDs.GaugeTableNameOID) {
+					t.Fatalf("unexpected mtxrGaugeTable walk when v6 scalars succeeded: %v", walked)
+				}
+			}
+		})
+	}
+}
+
+func TestPollDeviceHealthMetricsDetailed_RouterOSV7GaugeTableAllUnitsAndVoltagePreference(t *testing.T) {
+	t.Parallel()
+
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	mikrotikOIDs := registry.ResolvePerformanceOIDs("mikrotik")
+
+	client := &MockClient{
+		GetFunc: func(oids []string) ([]gosnmp.SnmpPDU, error) {
+			// Simulate RouterOS v7 returning NoSuchObject for legacy v6 scalars.
+			var pdus []gosnmp.SnmpPDU
+			for _, oid := range oids {
+				pdus = append(pdus, gosnmp.SnmpPDU{Name: oid, Type: gosnmp.NoSuchObject})
+			}
+			return pdus, nil
+		},
+		BulkWalkFunc: func(rootOid string) ([]gosnmp.SnmpPDU, error) {
+			switch rootOid {
+			case mikrotikOIDs.GaugeTableNameOID:
+				return []gosnmp.SnmpPDU{
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".1", Type: gosnmp.OctetString, Value: []byte("cpu-temperature")},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".2", Type: gosnmp.OctetString, Value: []byte("fan1-speed")},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".3", Type: gosnmp.OctetString, Value: []byte("psu2-voltage")},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".4", Type: gosnmp.OctetString, Value: []byte("voltage")},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".5", Type: gosnmp.OctetString, Value: []byte("psu1-voltage")},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".6", Type: gosnmp.OctetString, Value: []byte("current")},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".7", Type: gosnmp.OctetString, Value: []byte("power-consumption")},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".8", Type: gosnmp.OctetString, Value: []byte("psu1-state")},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".9", Type: gosnmp.OctetString, Value: []byte("unknown-unit")},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".10", Type: gosnmp.NoSuchObject, Value: nil},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".11", Type: gosnmp.OctetString, Value: []byte("board-temperature")},
+				}, nil
+			case mikrotikOIDs.GaugeTableValueOID:
+				return []gosnmp.SnmpPDU{
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".1", Type: gosnmp.Integer, Value: 48},
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".2", Type: gosnmp.Integer, Value: 3200},
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".3", Type: gosnmp.Integer, Value: 0},
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".4", Type: gosnmp.Integer, Value: 243},
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".5", Type: gosnmp.Integer, Value: 481},
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".6", Type: gosnmp.Integer, Value: 15},
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".7", Type: gosnmp.Integer, Value: 365},
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".8", Type: gosnmp.Integer, Value: 1},
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".9", Type: gosnmp.Integer, Value: 99},
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".11", Type: gosnmp.Integer, Value: -5},
+				}, nil
+			case mikrotikOIDs.GaugeTableUnitOID:
+				return []gosnmp.SnmpPDU{
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".1", Type: gosnmp.Integer, Value: 1},  // celsius
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".2", Type: gosnmp.Integer, Value: 2},  // rpm
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".3", Type: gosnmp.Integer, Value: 3},  // dV
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".4", Type: gosnmp.Integer, Value: 3},  // dV
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".5", Type: gosnmp.Integer, Value: 3},  // dV
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".6", Type: gosnmp.Integer, Value: 4},  // dA
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".7", Type: gosnmp.Integer, Value: 5},  // dW
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".8", Type: gosnmp.Integer, Value: 6},  // status
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".9", Type: gosnmp.Integer, Value: 99}, // unknown
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".11", Type: gosnmp.Integer, Value: 1}, // celsius
+				}, nil
+			default:
+				return nil, nil
+			}
+		},
+	}
+
+	got := PollDeviceHealthMetricsDetailed(client, mikrotikOIDs)
+
+	wantSensors := []domain.DeviceSensor{
+		{Name: "cpu-temperature", Unit: "celsius", Value: 48},
+		{Name: "fan1-speed", Unit: "rpm", Value: 3200},
+		{Name: "psu2-voltage", Unit: "volts", Value: 0},
+		{Name: "voltage", Unit: "volts", Value: 24.3},
+		{Name: "psu1-voltage", Unit: "volts", Value: 48.1},
+		{Name: "current", Unit: "amps", Value: 1.5},
+		{Name: "power-consumption", Unit: "watts", Value: 36.5},
+		{Name: "psu1-state", Unit: "status", Value: 1},
+		{Name: "board-temperature", Unit: "celsius", Value: -5},
+	}
+	if len(got.Sensors) != len(wantSensors) {
+		t.Fatalf("Sensors len = %d, want %d: %#v", len(got.Sensors), len(wantSensors), got.Sensors)
+	}
+	for i, want := range wantSensors {
+		if got.Sensors[i].Name != want.Name || got.Sensors[i].Unit != want.Unit || math.Abs(got.Sensors[i].Value-want.Value) > 1e-9 {
+			t.Fatalf("Sensors[%d] = %#v, want %#v", i, got.Sensors[i], want)
+		}
+	}
+	assertOptionalFloatEqual(t, got.TempCelsius, float64Ptr(48), "TempCelsius")
+	// Named "voltage" (24.3V) must win over psu2-voltage=0 and even higher psu1-voltage (48.1V).
+	assertOptionalFloatEqual(t, got.VoltageVolts, float64Ptr(24.3), "VoltageVolts")
+}
+
+func TestPollDeviceHealthMetricsDetailed_GaugeTableEarlyExitWhenNameWalkEmpty(t *testing.T) {
+	t.Parallel()
+
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	mikrotikOIDs := registry.ResolvePerformanceOIDs("mikrotik")
+
+	var walked []string
+	client := &MockClient{
+		BulkWalkFunc: func(rootOid string) ([]gosnmp.SnmpPDU, error) {
+			walked = append(walked, rootOid)
+			return nil, nil
+		},
+	}
+
+	got := PollDeviceHealthMetricsDetailed(client, mikrotikOIDs)
+	if len(got.Sensors) != 0 {
+		t.Fatalf("Sensors = %#v, want empty", got.Sensors)
+	}
+	if !walkedRoot(walked, mikrotikOIDs.GaugeTableNameOID) {
+		t.Fatalf("expected gauge table name walk, got %v", walked)
+	}
+	for _, root := range []string{mikrotikOIDs.GaugeTableValueOID, mikrotikOIDs.GaugeTableUnitOID} {
+		if walkedRoot(walked, root) {
+			t.Fatalf("expected early exit without walking %s, got %v", root, walked)
+		}
+	}
+}
+
+func TestPreferredVoltageSensor_FallbackIgnoresZero(t *testing.T) {
+	t.Parallel()
+
+	got := preferredVoltageSensor([]domain.DeviceSensor{
+		{Name: "psu2-voltage", Unit: "volts", Value: 0},
+		{Name: "psu1-voltage", Unit: "volts", Value: 12.1},
+		{Name: "aux-voltage", Unit: "volts", Value: 24.5},
+	})
+	assertOptionalFloatEqual(t, got, float64Ptr(24.5), "preferredVoltageSensor")
+
+	onlyZero := preferredVoltageSensor([]domain.DeviceSensor{
+		{Name: "voltage", Unit: "volts", Value: 0},
+	})
+	assertOptionalFloatEqual(t, onlyZero, nil, "preferredVoltageSensor(onlyZero)")
+}
+
+func TestPollDeviceHealthMetricsDetailed_EntitySensorSignedNegativeFallback(t *testing.T) {
+	t.Parallel()
+
+	client := &MockClient{
+		BulkWalkFunc: func(rootOid string) ([]gosnmp.SnmpPDU, error) {
+			switch rootOid {
+			case OidEntPhySensorType:
+				return []gosnmp.SnmpPDU{
+					{Name: OidEntPhySensorType + ".1", Type: gosnmp.Integer, Value: 8}, // celsius
+					{Name: OidEntPhySensorType + ".2", Type: gosnmp.Integer, Value: 8}, // celsius
+					{Name: OidEntPhySensorType + ".3", Type: gosnmp.Integer, Value: 7}, // rpm (ignored)
+				}, nil
+			case OidEntPhySensorValue:
+				return []gosnmp.SnmpPDU{
+					{Name: OidEntPhySensorValue + ".1", Type: gosnmp.Integer, Value: -22},
+					{Name: OidEntPhySensorValue + ".2", Type: gosnmp.Integer, Value: -12},
+					{Name: OidEntPhySensorValue + ".3", Type: gosnmp.Integer, Value: 5000},
+				}, nil
+			default:
+				return nil, nil
+			}
+		},
+	}
+
+	got := PollDeviceHealthMetricsDetailed(client, vendor.PerformanceOIDs{})
+	assertOptionalFloatEqual(t, got.TempCelsius, float64Ptr(-12), "TempCelsius")
+}
+
+func TestPollVendorInterfaceStats_ParsesCountersAndEarlyExitsWhenNameEmpty(t *testing.T) {
+	t.Parallel()
+
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	mikrotikOIDs := registry.ResolvePerformanceOIDs("mikrotik")
+
+	t.Run("parses link downs and rx/tx FCS errors", func(t *testing.T) {
+		client := &MockClient{
+			BulkWalkFunc: func(rootOid string) ([]gosnmp.SnmpPDU, error) {
+				switch rootOid {
+				case mikrotikOIDs.InterfaceStatsNameOID:
+					return []gosnmp.SnmpPDU{
+						{Name: mikrotikOIDs.InterfaceStatsNameOID + ".1", Type: gosnmp.OctetString, Value: []byte("ether1")},
+						{Name: mikrotikOIDs.InterfaceStatsNameOID + ".2", Type: gosnmp.OctetString, Value: []byte("ether2")},
+						{Name: mikrotikOIDs.InterfaceStatsNameOID + ".3", Type: gosnmp.NoSuchObject, Value: nil},
+					}, nil
+				case mikrotikOIDs.InterfaceStatsLinkDownsOID:
+					return []gosnmp.SnmpPDU{
+						{Name: mikrotikOIDs.InterfaceStatsLinkDownsOID + ".1", Type: gosnmp.Counter32, Value: uint32(7)},
+					}, nil
+				case mikrotikOIDs.InterfaceStatsRxFCSErrorOID:
+					return []gosnmp.SnmpPDU{
+						{Name: mikrotikOIDs.InterfaceStatsRxFCSErrorOID + ".1", Type: gosnmp.Counter64, Value: uint64(11)},
+					}, nil
+				case mikrotikOIDs.InterfaceStatsTxFCSErrorOID:
+					return []gosnmp.SnmpPDU{
+						{Name: mikrotikOIDs.InterfaceStatsTxFCSErrorOID + ".1", Type: gosnmp.Counter64, Value: uint64(3)},
+					}, nil
+				default:
+					return nil, nil
+				}
+			},
+		}
+
+		got := PollVendorInterfaceStats(client, mikrotikOIDs)
+		if len(got) != 1 {
+			t.Fatalf("stats len = %d, want 1 (ether2 has no stats, .3 absent): %#v", len(got), got)
+		}
+		if got[0].IfName != "ether1" {
+			t.Fatalf("IfName = %q, want ether1", got[0].IfName)
+		}
+		assertOptionalUint64Equal(t, got[0].LinkDowns, 7, "LinkDowns")
+		assertOptionalUint64Equal(t, got[0].RxFCSError, 11, "RxFCSError")
+		assertOptionalUint64Equal(t, got[0].TxFCSError, 3, "TxFCSError")
+	})
+
+	t.Run("early exit when name walk empty", func(t *testing.T) {
+		var walked []string
+		client := &MockClient{
+			BulkWalkFunc: func(rootOid string) ([]gosnmp.SnmpPDU, error) {
+				walked = append(walked, rootOid)
+				return nil, nil
+			},
+		}
+
+		got := PollVendorInterfaceStats(client, mikrotikOIDs)
+		if got != nil {
+			t.Fatalf("stats = %#v, want nil", got)
+		}
+		if !slices.Equal(walked, []string{mikrotikOIDs.InterfaceStatsNameOID}) {
+			t.Fatalf("walked = %v, want only name column %s", walked, mikrotikOIDs.InterfaceStatsNameOID)
+		}
+	})
+}
+
+func TestPollUptimeSecs_PrefersHrSystemUptimeAndHandlesSNMPv1NoSuchName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("prefers hrSystemUptime from single batched GET", func(t *testing.T) {
+		var batches [][]string
+		client := &MockClient{
+			GetFunc: func(oids []string) ([]gosnmp.SnmpPDU, error) {
+				batches = append(batches, append([]string(nil), oids...))
+				return []gosnmp.SnmpPDU{
+					{Name: "1.3.6.1.2.1.25.1.1.0", Type: gosnmp.TimeTicks, Value: uint32(50000)},
+					{Name: OidSysUpTime, Type: gosnmp.TimeTicks, Value: uint32(12000)},
+				}, nil
+			},
+		}
+
+		got, err := pollUptimeSecs(client, OidHrSystemUptime, OidSysUpTime)
+		if err != nil {
+			t.Fatalf("pollUptimeSecs() error = %v", err)
+		}
+		if len(batches) != 1 || !slices.Equal(batches[0], []string{OidHrSystemUptime, OidSysUpTime}) {
+			t.Fatalf("Get batches = %v, want single [%s %s] batch", batches, OidHrSystemUptime, OidSysUpTime)
+		}
+		assertOptionalFloatEqual(t, got, float64Ptr(500), "uptimeSecs")
+	})
+
+	t.Run("falls back to sysUpTime when hrSystemUptime absent", func(t *testing.T) {
+		client := &MockClient{
+			GetFunc: func(oids []string) ([]gosnmp.SnmpPDU, error) {
+				return []gosnmp.SnmpPDU{
+					{Name: OidHrSystemUptime, Type: gosnmp.NoSuchObject},
+					{Name: OidSysUpTime, Type: gosnmp.TimeTicks, Value: uint32(12300)},
+				}, nil
+			},
+		}
+
+		got, err := pollUptimeSecs(client, OidHrSystemUptime, OidSysUpTime)
+		if err != nil {
+			t.Fatalf("pollUptimeSecs() error = %v", err)
+		}
+		assertOptionalFloatEqual(t, got, float64Ptr(123), "uptimeSecs")
+	})
+
+	t.Run("retries sysUpTime alone on SNMPv1 noSuchName", func(t *testing.T) {
+		var batches [][]string
+		client := &MockClient{
+			GetFunc: func(oids []string) ([]gosnmp.SnmpPDU, error) {
+				batches = append(batches, append([]string(nil), oids...))
+				if len(oids) == 2 {
+					return nil, assertiveError("SNMPv1 error: noSuchName")
+				}
+				return []gosnmp.SnmpPDU{
+					{Name: OidSysUpTime, Type: gosnmp.TimeTicks, Value: uint32(4500)},
+				}, nil
+			},
+		}
+
+		got, err := pollUptimeSecs(client, OidHrSystemUptime, OidSysUpTime)
+		if err != nil {
+			t.Fatalf("pollUptimeSecs() error = %v", err)
+		}
+		if len(batches) != 2 || !slices.Equal(batches[1], []string{OidSysUpTime}) {
+			t.Fatalf("Get batches = %v, want fallback retry [%s]", batches, OidSysUpTime)
+		}
+		assertOptionalFloatEqual(t, got, float64Ptr(45), "uptimeSecs")
+	})
+
+	t.Run("does not retry on timeout", func(t *testing.T) {
+		var batches [][]string
+		client := &MockClient{
+			GetFunc: func(oids []string) ([]gosnmp.SnmpPDU, error) {
+				batches = append(batches, append([]string(nil), oids...))
+				return nil, assertiveError("request timeout")
+			},
+		}
+
+		got, err := pollUptimeSecs(client, OidHrSystemUptime, OidSysUpTime)
+		if err == nil {
+			t.Fatal("expected timeout error")
+		}
+		if got != nil {
+			t.Fatalf("uptimeSecs = %v, want nil", *got)
+		}
+		if len(batches) != 1 {
+			t.Fatalf("Get batches = %v, want no retry on timeout", batches)
+		}
+	})
+}
+
+func TestPollOperationalStatusDetailedWithInterfaces_PreservesRFC2863Codes(t *testing.T) {
+	t.Parallel()
+
+	client := &MockClient{
+		GetFunc: func(oids []string) ([]gosnmp.SnmpPDU, error) {
+			return []gosnmp.SnmpPDU{
+				{Name: OidSysUpTime, Type: gosnmp.TimeTicks, Value: uint32(1000)},
+			}, nil
+		},
+		BulkWalkFunc: func(rootOid string) ([]gosnmp.SnmpPDU, error) {
+			if rootOid != OidIfOperStatus {
+				return nil, nil
+			}
+			return []gosnmp.SnmpPDU{
+				{Name: OidIfOperStatus + ".1", Type: gosnmp.Integer, Value: 1},
+				{Name: OidIfOperStatus + ".2", Type: gosnmp.Integer, Value: 2},
+				{Name: OidIfOperStatus + ".3", Type: gosnmp.Integer, Value: 3},
+				{Name: OidIfOperStatus + ".4", Type: gosnmp.Integer, Value: 4},
+				{Name: OidIfOperStatus + ".5", Type: gosnmp.Integer, Value: 5},
+				{Name: OidIfOperStatus + ".6", Type: gosnmp.Integer, Value: 6},
+				{Name: OidIfOperStatus + ".7", Type: gosnmp.Integer, Value: 7},
+				{Name: OidIfOperStatus + ".8", Type: gosnmp.Integer, Value: 99},
+			}, nil
+		},
+	}
+
+	interfaces := []domain.Interface{
+		{IfIndex: 1, IfName: "if1"},
+		{IfIndex: 2, IfName: "if2"},
+		{IfIndex: 3, IfName: "if3"},
+		{IfIndex: 4, IfName: "if4"},
+		{IfIndex: 5, IfName: "if5"},
+		{IfIndex: 6, IfName: "if6"},
+		{IfIndex: 7, IfName: "if7"},
+		{IfIndex: 8, IfName: "if8"},
+	}
+
+	uptime, detailed, err := PollOperationalStatusDetailedWithInterfaces(client, vendor.OperationalOIDs{}, interfaces)
+	if err != nil {
+		t.Fatalf("PollOperationalStatusDetailedWithInterfaces() error = %v", err)
+	}
+	assertOptionalFloatEqual(t, uptime, float64Ptr(10), "uptime")
+
+	want := map[string]InterfaceOperStatus{
+		"if1": {Status: "up", Code: 1},
+		"if2": {Status: "down", Code: 2},
+		"if3": {Status: "testing", Code: 3},
+		"if4": {Status: "unknown", Code: 4},
+		"if5": {Status: "unknown", Code: 5},
+		"if6": {Status: "unknown", Code: 6},
+		"if7": {Status: "unknown", Code: 7},
+		"if8": {Status: "unknown", Code: 0},
+	}
+	for name, wantEntry := range want {
+		if got := detailed[name]; got != wantEntry {
+			t.Errorf("detailed[%s] = %+v, want %+v", name, got, wantEntry)
+		}
+	}
+
+	_, legacy, err := PollOperationalStatusWithInterfaces(client, vendor.OperationalOIDs{}, interfaces)
+	if err != nil {
+		t.Fatalf("PollOperationalStatusWithInterfaces() error = %v", err)
+	}
+	for name, wantEntry := range want {
+		if got := legacy[name]; got != wantEntry.Status {
+			t.Errorf("legacy[%s] = %q, want %q", name, got, wantEntry.Status)
+		}
+	}
+}
+
+func TestDiscoverInterfaces_PopulatesIfTypeAndIgnoresInvalidValues(t *testing.T) {
+	t.Parallel()
+
+	client := &MockClient{
+		BulkWalkFunc: func(rootOid string) ([]gosnmp.SnmpPDU, error) {
+			switch rootOid {
+			case OidIfDescr:
+				return []gosnmp.SnmpPDU{
+					{Name: OidIfDescr + ".1", Type: gosnmp.OctetString, Value: []byte("ether1")},
+					{Name: OidIfDescr + ".2", Type: gosnmp.OctetString, Value: []byte("bonding1")},
+					{Name: OidIfDescr + ".3", Type: gosnmp.OctetString, Value: []byte("unknown0")},
+				}, nil
+			case OidIfType:
+				return []gosnmp.SnmpPDU{
+					{Name: OidIfType + ".1", Type: gosnmp.Integer, Value: 6},
+					{Name: OidIfType + ".2", Type: gosnmp.Integer, Value: 161},
+					{Name: OidIfType + ".3", Type: gosnmp.Integer, Value: 0},
+					{Name: OidIfType + ".4", Type: gosnmp.NoSuchObject, Value: nil},
+				}, nil
+			default:
+				return nil, nil
+			}
+		},
+	}
+
+	interfaces := discoverInterfaces(client)
+	byIdx := make(map[int]domain.Interface, len(interfaces))
+	for _, iface := range interfaces {
+		byIdx[iface.IfIndex] = iface
+	}
+	if len(byIdx) != 3 {
+		t.Fatalf("interfaces = %#v, want 3 valid interfaces (index 4 absent)", byIdx)
+	}
+	if byIdx[1].IfType != 6 {
+		t.Fatalf("if1 IfType = %d, want 6", byIdx[1].IfType)
+	}
+	if byIdx[2].IfType != 161 {
+		t.Fatalf("if2 IfType = %d, want 161", byIdx[2].IfType)
+	}
+	if byIdx[3].IfType != 0 {
+		t.Fatalf("if3 IfType = %d, want 0", byIdx[3].IfType)
+	}
+}
+
+func float64Ptr(v float64) *float64 {
+	return &v
+}
+
+func assertOptionalFloatEqual(t *testing.T, got, want *float64, field string) {
+	t.Helper()
+	if want == nil {
+		if got != nil {
+			t.Fatalf("%s = %v, want nil", field, *got)
+		}
+		return
+	}
+	if got == nil {
+		t.Fatalf("%s = nil, want %v", field, *want)
+	}
+	if math.Abs(*got-*want) > 1e-9 {
+		t.Fatalf("%s = %v, want %v", field, *got, *want)
+	}
+}
+
+func assertOptionalUint64Equal(t *testing.T, got *uint64, want uint64, field string) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("%s = nil, want %d", field, want)
+	}
+	if *got != want {
+		t.Fatalf("%s = %d, want %d", field, *got, want)
 	}
 }

@@ -163,8 +163,9 @@ func (r *DeviceRepo) createOnceWithAppend(
 			sys_name, sys_name_lookup, sys_descr, sys_object_id, hardware_model, os_version, vendor, managed, tags_json,
 			created_at, updated_at, metrics_source, prometheus_label_name, prometheus_label_value,
 			poll_class, poll_interval_override, polling_enabled, notes,
-			probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result,
+			dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		device.ID.String(), device.Hostname, device.IP, string(credsJSON),
 		string(device.DeviceType), string(device.Status),
 		device.SysName, normalizeDeviceSysNameLookup(device.SysName), device.SysDescr,
@@ -173,6 +174,7 @@ func (r *DeviceRepo) createOnceWithAppend(
 		string(device.MetricsSource), device.PrometheusLabelName, device.PrometheusLabelValue,
 		string(pollClass), device.PollIntervalOverride, boolToDBInt(domain.DevicePollingEnabled(*device)), nullableStringValue(device.Notes),
 		domain.FormatProbePortsCSV(device.ProbePorts), string(topologyMode), string(bootstrapState), nullableTimeValue(device.LastTopologyDiscoveryAt), device.LastTopologyDiscoveryResult,
+		nullableBoolValue(device.DynamicInterfacesEnabled), device.DynamicInterfaceRegex, device.MaxInterfaceSeries,
 	)
 	if err != nil {
 		return fmt.Errorf("inserting device: %w", err)
@@ -209,11 +211,11 @@ func (r *DeviceRepo) createOnceWithAppend(
 		}
 
 		_, err = tx.Exec(
-			`INSERT INTO interfaces (id, device_id, if_index, if_name, if_descr, speed,
+			`INSERT INTO interfaces (id, device_id, if_index, if_name, if_descr, if_type, speed,
 				admin_status, oper_status, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			iface.ID.String(), iface.DeviceID.String(), iface.IfIndex,
-			iface.IfName, iface.IfDescr, iface.Speed,
+			iface.IfName, iface.IfDescr, iface.IfType, iface.Speed,
 			iface.AdminStatus, iface.OperStatus, iface.CreatedAt, iface.UpdatedAt,
 		)
 		if err != nil {
@@ -249,7 +251,8 @@ func (r *DeviceRepo) GetByIDContext(ctx context.Context, id uuid.UUID) (*domain.
 				sys_name, sys_descr, sys_object_id, hardware_model, os_version, vendor, managed, tags_json,
 				created_at, updated_at, metrics_source, prometheus_label_name, prometheus_label_value,
 				poll_class, poll_interval_override, polling_enabled, notes,
-				probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result
+				probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result,
+				dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series
 			FROM devices WHERE id = ?`, id.String(),
 		),
 	)
@@ -288,7 +291,8 @@ func (r *DeviceRepo) GetByIP(ip string) (*domain.Device, error) {
 				sys_name, sys_descr, sys_object_id, hardware_model, os_version, vendor, managed, tags_json,
 				created_at, updated_at, metrics_source, prometheus_label_name, prometheus_label_value,
 				poll_class, poll_interval_override, polling_enabled, notes,
-				probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result
+				probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result,
+				dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series
 			FROM devices WHERE ip = ?`, ip,
 		),
 	)
@@ -448,7 +452,8 @@ func (r *DeviceRepo) GetBySysName(sysName string) (*domain.Device, error) {
 				sys_name, sys_descr, sys_object_id, hardware_model, os_version, vendor, managed, tags_json,
 				created_at, updated_at, metrics_source, prometheus_label_name, prometheus_label_value,
 				poll_class, poll_interval_override, polling_enabled, notes,
-				probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result
+				probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result,
+				dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series
 			FROM devices
 			WHERE sys_name_lookup = ? AND sys_name_lookup != ''
 			ORDER BY updated_at DESC, created_at DESC
@@ -495,7 +500,8 @@ func (r *DeviceRepo) GetAll() ([]domain.Device, error) {
 			sys_name, sys_descr, sys_object_id, hardware_model, os_version, vendor, managed, tags_json,
 			created_at, updated_at, metrics_source, prometheus_label_name, prometheus_label_value,
 			poll_class, poll_interval_override, polling_enabled, notes,
-			probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result
+			probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result,
+			dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series
 		FROM devices ORDER BY hostname`,
 	)
 	if err != nil {
@@ -562,7 +568,8 @@ func (r *DeviceRepo) GetOrphans() ([]domain.Device, error) {
 			sys_name, sys_descr, sys_object_id, hardware_model, os_version, vendor, managed, tags_json,
 			created_at, updated_at, metrics_source, prometheus_label_name, prometheus_label_value,
 			poll_class, poll_interval_override, polling_enabled, notes,
-			probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result
+			probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result,
+			dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series
 		FROM devices d
 		WHERE NOT EXISTS (
 			SELECT 1
@@ -612,7 +619,8 @@ func (r *DeviceRepo) GetByIDs(ids []uuid.UUID) ([]domain.Device, error) {
 			sys_name, sys_descr, sys_object_id, hardware_model, os_version, vendor, managed, tags_json,
 			created_at, updated_at, metrics_source, prometheus_label_name, prometheus_label_value,
 			poll_class, poll_interval_override, polling_enabled, notes,
-			probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result
+			probe_ports, topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result,
+			dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series
 		FROM devices
 		WHERE id IN (`+strings.Join(placeholders, ", ")+`)
 		ORDER BY hostname`,
@@ -659,7 +667,8 @@ func (r *DeviceRepo) GetByIDsForTopology(ids []uuid.UUID) ([]domain.Device, erro
 			sys_name, sys_descr, sys_object_id, hardware_model, os_version, vendor, managed, tags_json,
 			created_at, updated_at, metrics_source, prometheus_label_name, prometheus_label_value,
 			poll_class, poll_interval_override, polling_enabled, notes,
-			topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result
+			topology_discovery_mode, topology_bootstrap_state, last_topology_discovery_at, last_topology_discovery_result,
+			dynamic_interfaces_enabled, dynamic_interface_regex, max_interface_series
 		FROM devices
 		WHERE id IN (`+strings.Join(placeholders, ", ")+`)
 		ORDER BY hostname`,
@@ -856,7 +865,8 @@ func (r *DeviceRepo) updateOnce(device *domain.Device) error {
 			vendor=?, managed=?, tags_json=?, updated_at=?,
 			metrics_source=?, prometheus_label_name=?, prometheus_label_value=?,
 			poll_class=?, poll_interval_override=?, polling_enabled=?, notes=?,
-			probe_ports=?, topology_discovery_mode=?, topology_bootstrap_state=?, last_topology_discovery_at=?, last_topology_discovery_result=?
+			probe_ports=?, topology_discovery_mode=?, topology_bootstrap_state=?, last_topology_discovery_at=?, last_topology_discovery_result=?,
+			dynamic_interfaces_enabled=?, dynamic_interface_regex=?, max_interface_series=?
 		WHERE id = ?`,
 		device.Hostname, device.IP, string(credsJSON),
 		string(device.DeviceType), string(device.Status),
@@ -866,6 +876,7 @@ func (r *DeviceRepo) updateOnce(device *domain.Device) error {
 		string(device.MetricsSource), device.PrometheusLabelName, device.PrometheusLabelValue,
 		string(pollClass), device.PollIntervalOverride, boolToDBInt(domain.DevicePollingEnabled(*device)), nullableStringValue(device.Notes),
 		domain.FormatProbePortsCSV(device.ProbePorts), string(topologyMode), string(bootstrapState), nullableTimeValue(device.LastTopologyDiscoveryAt), device.LastTopologyDiscoveryResult,
+		nullableBoolValue(device.DynamicInterfacesEnabled), device.DynamicInterfaceRegex, device.MaxInterfaceSeries,
 		device.ID.String(),
 	)
 	if err != nil {
@@ -951,6 +962,13 @@ func nullableTimeValue(value *time.Time) any {
 	return *value
 }
 
+func nullableBoolValue(value *bool) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
 // scanDevice scans a single device row from a *sql.Row or *sql.Rows.
 func (r *DeviceRepo) scanDevice(row rowScanner) (*domain.Device, error) {
 	var d domain.Device
@@ -964,6 +982,7 @@ func (r *DeviceRepo) scanDevice(row rowScanner) (*domain.Device, error) {
 	var probePortsCSV string
 	var topologyMode, bootstrapState, lastTopologyResult string
 	var lastTopologyAt sql.NullTime
+	var dynamicInterfacesEnabled sql.NullBool
 
 	err := row.Scan(
 		&idStr, &d.Hostname, &d.IP, &credsJSON, &deviceType, &status,
@@ -972,6 +991,7 @@ func (r *DeviceRepo) scanDevice(row rowScanner) (*domain.Device, error) {
 		&metricsSource, &prometheusLabelName, &prometheusLabelValue,
 		&pollClass, &pollIntervalOverride, &pollingEnabled, &notes,
 		&probePortsCSV, &topologyMode, &bootstrapState, &lastTopologyAt, &lastTopologyResult,
+		&dynamicInterfacesEnabled, &d.DynamicInterfaceRegex, &d.MaxInterfaceSeries,
 	)
 	if err != nil {
 		return nil, err
@@ -990,6 +1010,10 @@ func (r *DeviceRepo) scanDevice(row rowScanner) (*domain.Device, error) {
 	d.TopologyDiscoveryMode = domain.TopologyDiscoveryMode(topologyMode)
 	d.TopologyBootstrapState = domain.TopologyBootstrapState(bootstrapState)
 	d.LastTopologyDiscoveryResult = lastTopologyResult
+	if dynamicInterfacesEnabled.Valid {
+		v := dynamicInterfacesEnabled.Bool
+		d.DynamicInterfacesEnabled = &v
+	}
 	if pollIntervalOverride.Valid {
 		v := int(pollIntervalOverride.Int64)
 		d.PollIntervalOverride = &v
@@ -1038,6 +1062,7 @@ func (r *DeviceRepo) scanDeviceTopologyRow(rows *sql.Rows) (*domain.Device, erro
 	var notes sql.NullString
 	var topologyMode, bootstrapState, lastTopologyResult string
 	var lastTopologyAt sql.NullTime
+	var dynamicInterfacesEnabled sql.NullBool
 
 	err := rows.Scan(
 		&idStr, &d.Hostname, &d.IP, &deviceType, &status,
@@ -1046,6 +1071,7 @@ func (r *DeviceRepo) scanDeviceTopologyRow(rows *sql.Rows) (*domain.Device, erro
 		&metricsSource, &prometheusLabelName, &prometheusLabelValue,
 		&pollClass, &pollIntervalOverride, &pollingEnabled, &notes,
 		&topologyMode, &bootstrapState, &lastTopologyAt, &lastTopologyResult,
+		&dynamicInterfacesEnabled, &d.DynamicInterfaceRegex, &d.MaxInterfaceSeries,
 	)
 	if err != nil {
 		return nil, err
@@ -1064,6 +1090,10 @@ func (r *DeviceRepo) scanDeviceTopologyRow(rows *sql.Rows) (*domain.Device, erro
 	d.TopologyDiscoveryMode = domain.TopologyDiscoveryMode(topologyMode)
 	d.TopologyBootstrapState = domain.TopologyBootstrapState(bootstrapState)
 	d.LastTopologyDiscoveryResult = lastTopologyResult
+	if dynamicInterfacesEnabled.Valid {
+		v := dynamicInterfacesEnabled.Bool
+		d.DynamicInterfacesEnabled = &v
+	}
 	if pollIntervalOverride.Valid {
 		v := int(pollIntervalOverride.Int64)
 		d.PollIntervalOverride = &v
@@ -1188,11 +1218,11 @@ func replaceInterfacesTx(tx *Tx, deviceID uuid.UUID, interfaces []domain.Interfa
 		}
 
 		_, err := tx.Exec(
-			`INSERT INTO interfaces (id, device_id, if_index, if_name, if_descr, speed,
+			`INSERT INTO interfaces (id, device_id, if_index, if_name, if_descr, if_type, speed,
 				admin_status, oper_status, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			iface.ID.String(), iface.DeviceID.String(), iface.IfIndex,
-			iface.IfName, iface.IfDescr, iface.Speed,
+			iface.IfName, iface.IfDescr, iface.IfType, iface.Speed,
 			iface.AdminStatus, iface.OperStatus, iface.CreatedAt, iface.UpdatedAt,
 		)
 		if err != nil {
@@ -1358,7 +1388,7 @@ func (r *DeviceRepo) loadAllAreaIDs() (map[uuid.UUID][]uuid.UUID, error) {
 // loadAllInterfaces fetches all interfaces in a single query (avoids N+1).
 func (r *DeviceRepo) loadAllInterfaces() ([]domain.Interface, error) {
 	rows, err := r.db.Query(
-		`SELECT id, device_id, if_index, if_name, if_descr, speed,
+		`SELECT id, device_id, if_index, if_name, if_descr, if_type, speed,
 			admin_status, oper_status, created_at, updated_at
 		FROM interfaces ORDER BY device_id, if_index`,
 	)
@@ -1374,7 +1404,7 @@ func (r *DeviceRepo) loadAllInterfaces() ([]domain.Interface, error) {
 
 		err := rows.Scan(
 			&idStr, &deviceIDStr, &iface.IfIndex, &iface.IfName,
-			&iface.IfDescr, &iface.Speed, &iface.AdminStatus,
+			&iface.IfDescr, &iface.IfType, &iface.Speed, &iface.AdminStatus,
 			&iface.OperStatus, &iface.CreatedAt, &iface.UpdatedAt,
 		)
 		if err != nil {
@@ -1439,7 +1469,7 @@ func (r *DeviceRepo) loadInterfacesForDeviceIDs(deviceIDs []uuid.UUID) (map[uuid
 	}
 
 	rows, err := r.db.Query(
-		`SELECT id, device_id, if_index, if_name, if_descr, speed,
+		`SELECT id, device_id, if_index, if_name, if_descr, if_type, speed,
 			admin_status, oper_status, created_at, updated_at
 		FROM interfaces
 		WHERE device_id IN (`+strings.Join(placeholders, ", ")+`)
@@ -1457,7 +1487,7 @@ func (r *DeviceRepo) loadInterfacesForDeviceIDs(deviceIDs []uuid.UUID) (map[uuid
 		var idStr, deviceIDStr string
 		if err := rows.Scan(
 			&idStr, &deviceIDStr, &iface.IfIndex, &iface.IfName,
-			&iface.IfDescr, &iface.Speed, &iface.AdminStatus,
+			&iface.IfDescr, &iface.IfType, &iface.Speed, &iface.AdminStatus,
 			&iface.OperStatus, &iface.CreatedAt, &iface.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scanning selected interface: %w", err)
@@ -1479,7 +1509,7 @@ func (r *DeviceRepo) loadInterfaces(deviceID uuid.UUID) ([]domain.Interface, err
 // loadInterfacesContext carries caller cancellation across this repository operation.
 func (r *DeviceRepo) loadInterfacesContext(ctx context.Context, deviceID uuid.UUID) ([]domain.Interface, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, device_id, if_index, if_name, if_descr, speed,
+		`SELECT id, device_id, if_index, if_name, if_descr, if_type, speed,
 			admin_status, oper_status, created_at, updated_at
 		FROM interfaces WHERE device_id = ? ORDER BY if_index`,
 		deviceID.String(),
@@ -1496,7 +1526,7 @@ func (r *DeviceRepo) loadInterfacesContext(ctx context.Context, deviceID uuid.UU
 
 		err := rows.Scan(
 			&idStr, &deviceIDStr, &iface.IfIndex, &iface.IfName,
-			&iface.IfDescr, &iface.Speed, &iface.AdminStatus,
+			&iface.IfDescr, &iface.IfType, &iface.Speed, &iface.AdminStatus,
 			&iface.OperStatus, &iface.CreatedAt, &iface.UpdatedAt,
 		)
 		if err != nil {

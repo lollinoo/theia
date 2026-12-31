@@ -72,11 +72,15 @@ var validSettingKeys = map[string]bool{
 	domain.SettingDeviceBackupRetentionCount:          true,
 	domain.SettingBridgePort:                          true,
 	domain.SettingNetworkProbePorts:                   true,
+	domain.SettingMonitoringDynamicInterfacesEnabled:  true,
+	domain.SettingMonitoringDynamicInterfaceRegex:     true,
+	domain.SettingMonitoringMaxInterfaceSeries:        true,
 }
 
 // boolSettings lists keys that must parse as valid booleans.
 var boolSettings = map[string]bool{
-	domain.SettingPollingForceOverCapacity: true,
+	domain.SettingPollingForceOverCapacity:           true,
+	domain.SettingMonitoringDynamicInterfacesEnabled: true,
 }
 
 // urlSettings lists keys that must be valid http/https URLs (or empty to clear).
@@ -156,6 +160,13 @@ func validateSetting(key, value string) (string, error) {
 			return "", fmt.Errorf("%s must be one of: 0, 6, 12, 24, 48, 168", key)
 		}
 		normalized = trimmed
+	}
+	if key == domain.SettingMonitoringDynamicInterfaceRegex {
+		validated, err := validateDynamicInterfaceRegex(value)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", key, err)
+		}
+		normalized = validated
 	}
 	return normalized, nil
 }
@@ -300,6 +311,10 @@ func debugSettingAffects(key string) string {
 		return "backup"
 	case domain.SettingBridgePort:
 		return "bridge"
+	case domain.SettingMonitoringDynamicInterfacesEnabled,
+		domain.SettingMonitoringDynamicInterfaceRegex,
+		domain.SettingMonitoringMaxInterfaceSeries:
+		return "monitoring"
 	case domain.SettingPollingInterval,
 		domain.SettingSNMPWorkerPoolSize,
 		domain.SettingSNMPWorkerPoolPerformance,

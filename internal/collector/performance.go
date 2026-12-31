@@ -38,8 +38,10 @@ type CounterWalkCooldownPolicy interface {
 // PerformancePollOptions carries runtime policies that are intentionally kept
 // outside the stateless performance collector.
 type PerformancePollOptions struct {
-	ExpectedInterval time.Duration
-	CounterCooldown  CounterWalkCooldownPolicy
+	ExpectedInterval      time.Duration
+	CounterCooldown       CounterWalkCooldownPolicy
+	CollectDeviceHealth   bool
+	CollectInterfaceStats bool
 }
 
 // PerformanceCollector polls SNMP performance metrics and raw interface
@@ -126,17 +128,23 @@ func (c *PerformanceCollector) PollWithOptions(ctx context.Context, device domai
 		result.Err = err
 		return result
 	}
+	vendorName := strings.TrimSpace(device.Vendor)
+	if vendorName == "" {
+		vendorName = "default"
+	}
+	perfOIDs := c.registry.ResolvePerformanceOIDs(vendorName)
 	instrumentedClient := instrumentedSNMPBulkWalkClient{
 		delegate:           client,
 		collector:          "performance",
-		bulkWalkOperations: performanceBulkWalkOperations(),
+		getOperations:      deviceHealthGetOperations(perfOIDs),
+		bulkWalkOperations: mergeBulkWalkOperations(performanceBulkWalkOperations(), deviceHealthBulkWalkOperations(perfOIDs)),
 		deviceLabels:       deviceLabels,
 	}
 
 	hasInterfaceCounters := hasCachedInterfaceIndexes(device.Interfaces)
 	counterWalkSkipped := false
 	if hasInterfaceCounters {
-		speedByName, speedByDescr := indexInterfaceSpeeds(device.Interfaces)
+		ifaceByIndex, speedByName, speedByDescr := indexInterfaceMetadata(device.Interfaces)
 		counters, skipped, counterErr := c.pollInterfaceCountersWithOptions(instrumentedClient, device, options, deviceLabels, collectedAt)
 		counterWalkSkipped = skipped
 		if counterErr != nil {
@@ -144,14 +152,39 @@ func (c *PerformanceCollector) PollWithOptions(ctx context.Context, device domai
 		}
 		result.Counters = make([]InterfaceCounterSnapshot, 0, len(counters))
 		for _, counter := range counters {
+			meta := ifaceByIndex[counter.IfIndex]
+			speedBps := meta.Speed
+			if speedBps == 0 {
+				speedBps = lookupInterfaceSpeed(counter.IfName, speedByName, speedByDescr)
+			}
 			result.Counters = append(result.Counters, InterfaceCounterSnapshot{
+				IfIndex:   counter.IfIndex,
 				IfName:    counter.IfName,
+				IfDescr:   meta.IfDescr,
+				IfType:    meta.IfType,
 				InOctets:  counter.InOctets,
 				OutOctets: counter.OutOctets,
-				SpeedBps:  lookupInterfaceSpeed(counter.IfName, speedByName, speedByDescr),
+				SpeedBps:  speedBps,
 			})
 		}
 	}
+
+	if options.CollectInterfaceStats && result.Err == nil && len(result.Counters) > 0 && ctx.Err() == nil {
+		statsClient := newPerformanceOptionalClient(instrumentedClient, device.ID, perfOIDs, options, deviceLabels, collectedAt, time.Now(), staticOptionalHealthBudget(timeout))
+		vendorStats := snmp.PollVendorInterfaceStats(statsClient, perfOIDs)
+		joinVendorInterfaceStats(result.Counters, vendorStats)
+	}
+
+	if options.CollectDeviceHealth && result.Err == nil && ctx.Err() == nil {
+		healthClient := newPerformanceOptionalClient(instrumentedClient, device.ID, perfOIDs, options, deviceLabels, collectedAt, time.Now(), staticOptionalHealthBudget(timeout))
+		health := snmp.PollDeviceHealthMetricsDetailed(healthClient, perfOIDs)
+		result.Metrics.CPUPercent = cloneFloat64Ptr(health.CPUPercent)
+		result.Metrics.MemPercent = cloneFloat64Ptr(health.MemPercent)
+		result.Metrics.TempCelsius = cloneFloat64Ptr(health.TempCelsius)
+		result.Metrics.VoltageVolts = cloneFloat64Ptr(health.VoltageVolts)
+		result.Metrics.Sensors = cloneDeviceSensors(health.Sensors)
+	}
+
 	sort.Slice(result.Counters, func(i, j int) bool {
 		return result.Counters[i].IfName < result.Counters[j].IfName
 	})
@@ -315,7 +348,7 @@ func deviceHealthBulkWalkOperations(perfOIDs vendor.PerformanceOIDs) map[string]
 		cpuOID = snmp.OidHrProcessorLoad
 	}
 
-	return map[string]string{
+	ops := map[string]string{
 		cpuOID:                      "cpu_walk",
 		snmp.OidHrStorageType:       "memory_type_walk",
 		snmp.OidHrStorageAllocUnits: "memory_alloc_units_walk",
@@ -323,6 +356,176 @@ func deviceHealthBulkWalkOperations(perfOIDs vendor.PerformanceOIDs) map[string]
 		snmp.OidHrStorageUsed:       "memory_used_walk",
 		snmp.OidEntPhySensorType:    "temperature_sensor_type_walk",
 		snmp.OidEntPhySensorValue:   "temperature_sensor_value_walk",
+	}
+	if oid := strings.TrimSpace(perfOIDs.GaugeTableNameOID); oid != "" {
+		ops[oid] = "gauge_table_name_walk"
+	}
+	if oid := strings.TrimSpace(perfOIDs.GaugeTableValueOID); oid != "" {
+		ops[oid] = "gauge_table_value_walk"
+	}
+	if oid := strings.TrimSpace(perfOIDs.GaugeTableUnitOID); oid != "" {
+		ops[oid] = "gauge_table_unit_walk"
+	}
+	if oid := strings.TrimSpace(perfOIDs.InterfaceStatsNameOID); oid != "" {
+		ops[oid] = "interface_stats_name_walk"
+	}
+	if oid := strings.TrimSpace(perfOIDs.InterfaceStatsLinkDownsOID); oid != "" {
+		ops[oid] = "interface_stats_link_downs_walk"
+	}
+	if oid := strings.TrimSpace(perfOIDs.InterfaceStatsRxFCSErrorOID); oid != "" {
+		ops[oid] = "interface_stats_rx_fcs_error_walk"
+	}
+	if oid := strings.TrimSpace(perfOIDs.InterfaceStatsTxFCSErrorOID); oid != "" {
+		ops[oid] = "interface_stats_tx_fcs_error_walk"
+	}
+	return ops
+}
+
+func deviceHealthGetOperations(perfOIDs vendor.PerformanceOIDs) map[string]string {
+	ops := make(map[string]string, 2)
+	if oid := strings.TrimSpace(perfOIDs.TemperatureOID); oid != "" {
+		ops[oid] = "temperature_probe"
+	}
+	if oid := strings.TrimSpace(perfOIDs.VoltageOID); oid != "" {
+		ops[oid] = "voltage_probe"
+	}
+	return ops
+}
+
+type performanceOptionalClient struct {
+	delegate         snmp.ClientInterface
+	deviceID         uuid.UUID
+	cooldown         CounterWalkCooldownPolicy
+	expectedInterval time.Duration
+	deviceLabels     snmpCollectorDeviceLabels
+	now              time.Time
+	startedAt        time.Time
+	budget           time.Duration
+	getOps           map[string]string
+	walkOps          map[string]string
+}
+
+func newPerformanceOptionalClient(
+	delegate snmp.ClientInterface,
+	deviceID uuid.UUID,
+	perfOIDs vendor.PerformanceOIDs,
+	options PerformancePollOptions,
+	deviceLabels snmpCollectorDeviceLabels,
+	now time.Time,
+	startedAt time.Time,
+	budget time.Duration,
+) performanceOptionalClient {
+	return performanceOptionalClient{
+		delegate:         delegate,
+		deviceID:         deviceID,
+		cooldown:         options.CounterCooldown,
+		expectedInterval: options.ExpectedInterval,
+		deviceLabels:     deviceLabels,
+		now:              now,
+		startedAt:        startedAt,
+		budget:           budget,
+		getOps:           deviceHealthGetOperations(perfOIDs),
+		walkOps:          deviceHealthBulkWalkOperations(perfOIDs),
+	}
+}
+
+func (c performanceOptionalClient) Get(oids []string) ([]gosnmp.SnmpPDU, error) {
+	if len(oids) == 1 {
+		if op := c.cooldownOperationForGet(oids[0]); op != "" {
+			if c.shouldSkip(op) {
+				return nil, nil
+			}
+			pdus, err := c.delegate.Get(oids)
+			c.recordResult(op, err)
+			return pdus, err
+		}
+	}
+	return c.delegate.Get(oids)
+}
+
+func (c performanceOptionalClient) BulkWalk(rootOID string) ([]gosnmp.SnmpPDU, error) {
+	op := c.cooldownOperationForWalk(rootOID)
+	if op == "" {
+		return c.delegate.BulkWalk(rootOID)
+	}
+	if c.shouldSkip(op) {
+		return nil, nil
+	}
+	pdus, err := c.delegate.BulkWalk(rootOID)
+	c.recordResult(op, err)
+	return pdus, err
+}
+
+func (c performanceOptionalClient) BulkWalkEach(rootOID string, visit func(gosnmp.SnmpPDU) error) error {
+	op := c.cooldownOperationForWalk(rootOID)
+	if op == "" {
+		return snmp.VisitBulkWalk(c.delegate, rootOID, visit)
+	}
+	if c.shouldSkip(op) {
+		return nil
+	}
+	var visitErr error
+	err := snmp.VisitBulkWalk(c.delegate, rootOID, func(pdu gosnmp.SnmpPDU) error {
+		if err := visit(pdu); err != nil {
+			visitErr = err
+			return err
+		}
+		return nil
+	})
+	if visitErr == nil {
+		c.recordResult(op, err)
+	}
+	return err
+}
+
+func (c performanceOptionalClient) shouldSkip(op string) bool {
+	if c.budget > 0 && !c.startedAt.IsZero() && !time.Now().Before(c.startedAt.Add(c.budget)) {
+		return true
+	}
+	if c.cooldown != nil && c.cooldown.ShouldSkipCounterWalk(c.deviceID, op, c.now) {
+		observeSNMPCollectorOperation(c.deviceLabels, "performance", op, "skipped_cooldown", 0, snmpCollectorDebugSlowThreshold)
+		c.cooldown.RecordCounterWalkResult(c.deviceID, op, "skipped_cooldown", c.now, c.expectedInterval)
+		return true
+	}
+	return false
+}
+
+func (c performanceOptionalClient) recordResult(op string, err error) {
+	if c.cooldown == nil {
+		return
+	}
+	c.cooldown.RecordCounterWalkResult(c.deviceID, op, classifySNMPCollectorResult(err), c.now, c.expectedInterval)
+}
+
+func (c performanceOptionalClient) cooldownOperationForGet(oid string) string {
+	return c.getOps[strings.TrimSpace(oid)]
+}
+
+func (c performanceOptionalClient) cooldownOperationForWalk(rootOID string) string {
+	return c.walkOps[strings.TrimSpace(rootOID)]
+}
+
+func joinVendorInterfaceStats(counters []InterfaceCounterSnapshot, stats []snmp.InterfaceVendorStats) {
+	if len(counters) == 0 || len(stats) == 0 {
+		return
+	}
+	byName := make(map[string]snmp.InterfaceVendorStats, len(stats))
+	for _, entry := range stats {
+		if name := strings.TrimSpace(entry.IfName); name != "" {
+			byName[name] = entry
+		}
+	}
+	for i := range counters {
+		entry, ok := byName[strings.TrimSpace(counters[i].IfName)]
+		if !ok && counters[i].IfDescr != "" {
+			entry, ok = byName[strings.TrimSpace(counters[i].IfDescr)]
+		}
+		if !ok {
+			continue
+		}
+		counters[i].LinkDowns = cloneUint64Ptr(entry.LinkDowns)
+		counters[i].RxFCSError = cloneUint64Ptr(entry.RxFCSError)
+		counters[i].TxFCSError = cloneUint64Ptr(entry.TxFCSError)
 	}
 }
 
@@ -421,10 +624,19 @@ func firstNonEmptyString(values ...string) string {
 }
 
 func (c instrumentedSNMPBulkWalkClient) getOperation(oids []string) string {
-	if len(oids) != 1 {
+	if len(oids) == 0 || len(c.getOperations) == 0 {
 		return ""
 	}
-	return c.getOperations[strings.TrimSpace(oids[0])]
+	op := c.getOperations[strings.TrimSpace(oids[0])]
+	if op == "" {
+		return ""
+	}
+	for _, oid := range oids[1:] {
+		if c.getOperations[strings.TrimSpace(oid)] != op {
+			return ""
+		}
+	}
+	return op
 }
 
 func (c instrumentedSNMPBulkWalkClient) bulkWalkOperation(rootOID string) string {
@@ -467,17 +679,23 @@ func performanceResultHasNoSNMPData(result PerformanceResult) bool {
 		result.Metrics.MemPercent == nil &&
 		result.Metrics.UptimeSecs == nil &&
 		result.Metrics.TempCelsius == nil &&
+		result.Metrics.VoltageVolts == nil &&
+		len(result.Metrics.Sensors) == 0 &&
 		len(result.Counters) == 0
 }
 
-func indexInterfaceSpeeds(interfaces []domain.Interface) (map[string]int64, map[string]int64) {
+func indexInterfaceMetadata(interfaces []domain.Interface) (map[int]domain.Interface, map[string]int64, map[string]int64) {
+	byIndex := make(map[int]domain.Interface, len(interfaces))
 	byName := make(map[string]int64, len(interfaces))
 	byDescr := make(map[string]int64, len(interfaces))
 	for _, iface := range interfaces {
+		if iface.IfIndex > 0 {
+			byIndex[iface.IfIndex] = iface
+		}
 		byName[iface.IfName] = iface.Speed
 		byDescr[iface.IfDescr] = iface.Speed
 	}
-	return byName, byDescr
+	return byIndex, byName, byDescr
 }
 
 func hasCachedInterfaceIndexes(interfaces []domain.Interface) bool {

@@ -104,10 +104,12 @@ func (c *StaticCollector) Poll(ctx context.Context, device domain.Device, timeou
 
 	perfOIDs := c.registry.ResolvePerformanceOIDs(device.Vendor)
 	instrumentedClient := instrumentedSNMPBulkWalkClient{
-		delegate:  client,
-		collector: "static",
+		delegate:      client,
+		collector:     "static",
+		getOperations: deviceHealthGetOperations(perfOIDs),
 		bulkWalkOperations: mergeBulkWalkOperations(map[string]string{
 			snmp.OidIfDescr:       "if_descr_walk",
+			snmp.OidIfType:        "if_type_walk",
 			snmp.OidIfSpeed:       "if_speed_walk",
 			snmp.OidIfAdminStatus: "if_admin_status_walk",
 			snmp.OidIfOperStatus:  "if_oper_status_walk",
@@ -131,15 +133,18 @@ func (c *StaticCollector) Poll(ctx context.Context, device domain.Device, timeou
 	}
 
 	perfOIDs = c.registry.ResolvePerformanceOIDs(discovery.Vendor)
+	instrumentedClient.getOperations = deviceHealthGetOperations(perfOIDs)
 	instrumentedClient.bulkWalkOperations = mergeBulkWalkOperations(instrumentedClient.bulkWalkOperations, deviceHealthBulkWalkOperations(perfOIDs))
 	healthClient := c.optionalHealthSNMPClient(device, instrumentedClient, perfOIDs, startedAt, timeout)
-	cpuPercent, memPercent, tempCelsius := snmp.PollDeviceHealthMetrics(healthClient, perfOIDs)
+	health := snmp.PollDeviceHealthMetricsDetailed(healthClient, perfOIDs)
 	result.Metrics = domain.DeviceMetrics{
-		DeviceID:    device.ID,
-		CPUPercent:  cloneFloat64Ptr(cpuPercent),
-		MemPercent:  cloneFloat64Ptr(memPercent),
-		TempCelsius: cloneFloat64Ptr(tempCelsius),
-		CollectedAt: collectedAt,
+		DeviceID:     device.ID,
+		CPUPercent:   cloneFloat64Ptr(health.CPUPercent),
+		MemPercent:   cloneFloat64Ptr(health.MemPercent),
+		TempCelsius:  cloneFloat64Ptr(health.TempCelsius),
+		VoltageVolts: cloneFloat64Ptr(health.VoltageVolts),
+		Sensors:      cloneDeviceSensors(health.Sensors),
+		CollectedAt:  collectedAt,
 	}
 
 	result.SysName = discovery.SysName
@@ -187,14 +192,18 @@ func (c *StaticCollector) optionalHealthSNMPClient(device domain.Device, delegat
 		cpuOID = snmp.OidHrProcessorLoad
 	}
 	return optionalStaticHealthClient{
-		delegate:   delegate,
-		state:      state,
-		deviceKey:  device.ID.String(),
-		startedAt:  startedAt,
-		budget:     staticOptionalHealthBudget(timeout),
-		cooldown:   staticOptionalHealthCooldown,
-		cpuOID:     cpuOID,
-		tempScalar: strings.TrimSpace(perfOIDs.TemperatureOID),
+		delegate:      delegate,
+		state:         state,
+		deviceKey:     device.ID.String(),
+		startedAt:     startedAt,
+		budget:        staticOptionalHealthBudget(timeout),
+		cooldown:      staticOptionalHealthCooldown,
+		cpuOID:        cpuOID,
+		tempScalar:    strings.TrimSpace(perfOIDs.TemperatureOID),
+		voltageScalar: strings.TrimSpace(perfOIDs.VoltageOID),
+		gaugeNameOID:  strings.TrimSpace(perfOIDs.GaugeTableNameOID),
+		gaugeValueOID: strings.TrimSpace(perfOIDs.GaugeTableValueOID),
+		gaugeUnitOID:  strings.TrimSpace(perfOIDs.GaugeTableUnitOID),
 	}
 }
 
@@ -317,6 +326,8 @@ func staticInterfaceCooldownOperation(rootOID string) string {
 	switch strings.TrimSpace(rootOID) {
 	case snmp.OidIfDescr:
 		return "if_descr_walk"
+	case snmp.OidIfType:
+		return "if_type_walk"
 	case snmp.OidIfSpeed:
 		return "if_speed_walk"
 	case snmp.OidIfAdminStatus:
@@ -333,14 +344,18 @@ func staticInterfaceCooldownOperation(rootOID string) string {
 }
 
 type optionalStaticHealthClient struct {
-	delegate   snmp.ClientInterface
-	state      *staticHealthWalkState
-	deviceKey  string
-	startedAt  time.Time
-	budget     time.Duration
-	cooldown   time.Duration
-	cpuOID     string
-	tempScalar string
+	delegate      snmp.ClientInterface
+	state         *staticHealthWalkState
+	deviceKey     string
+	startedAt     time.Time
+	budget        time.Duration
+	cooldown      time.Duration
+	cpuOID        string
+	tempScalar    string
+	voltageScalar string
+	gaugeNameOID  string
+	gaugeValueOID string
+	gaugeUnitOID  string
 }
 
 func (c optionalStaticHealthClient) Get(oids []string) ([]gosnmp.SnmpPDU, error) {
@@ -412,20 +427,31 @@ func (c optionalStaticHealthClient) cooldownGroup(group string, now time.Time) {
 }
 
 func (c optionalStaticHealthClient) healthGroupForGet(oid string) string {
-	if strings.TrimSpace(oid) == c.tempScalar && c.tempScalar != "" {
+	trimmed := strings.TrimSpace(oid)
+	switch {
+	case trimmed != "" && trimmed == c.tempScalar:
 		return "temperature"
+	case trimmed != "" && trimmed == c.voltageScalar:
+		return "voltage"
+	default:
+		return ""
 	}
-	return ""
 }
 
 func (c optionalStaticHealthClient) healthGroupForBulkWalk(rootOID string) string {
-	switch strings.TrimSpace(rootOID) {
+	trimmed := strings.TrimSpace(rootOID)
+	if trimmed == "" {
+		return ""
+	}
+	switch trimmed {
 	case c.cpuOID:
 		return "cpu"
 	case snmp.OidHrStorageType, snmp.OidHrStorageAllocUnits, snmp.OidHrStorageSize, snmp.OidHrStorageUsed:
 		return "memory"
 	case snmp.OidEntPhySensorType, snmp.OidEntPhySensorValue:
 		return "temperature"
+	case c.gaugeNameOID, c.gaugeValueOID, c.gaugeUnitOID:
+		return "gauge_table"
 	default:
 		return ""
 	}

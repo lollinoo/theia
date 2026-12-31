@@ -17,7 +17,8 @@ func (r *DeviceRepo) GetDeviceForUpdate(id uuid.UUID) (*domain.Device, error) {
   sys_name,sys_descr,sys_object_id,hardware_model,os_version,vendor,managed,tags_json,
   created_at,updated_at,metrics_source,prometheus_label_name,prometheus_label_value,
   poll_class,poll_interval_override,polling_enabled,notes,probe_ports,
-  topology_discovery_mode,topology_bootstrap_state,last_topology_discovery_at,last_topology_discovery_result
+  topology_discovery_mode,topology_bootstrap_state,last_topology_discovery_at,last_topology_discovery_result,
+  dynamic_interfaces_enabled,dynamic_interface_regex,max_interface_series
   FROM devices WHERE id=?`, id.String()))
 	if err != nil {
 		return nil, err
@@ -53,6 +54,9 @@ func (r *DeviceRepo) UpdateConfiguration(device *domain.Device, fields domain.De
 	add(fields.MetricsSource, "metrics_source", string(device.MetricsSource))
 	add(fields.PrometheusLabelName, "prometheus_label_name", device.PrometheusLabelName)
 	add(fields.PrometheusLabelValue, "prometheus_label_value", device.PrometheusLabelValue)
+	add(fields.DynamicInterfacesEnabled, "dynamic_interfaces_enabled", nullableBoolValue(device.DynamicInterfacesEnabled))
+	add(fields.DynamicInterfaceRegex, "dynamic_interface_regex", device.DynamicInterfaceRegex)
+	add(fields.MaxInterfaceSeries, "max_interface_series", device.MaxInterfaceSeries)
 	add(fields.TopologyDiscoveryMode, "topology_discovery_mode", string(device.TopologyDiscoveryMode))
 	add(fields.TopologyBootstrapState, "topology_bootstrap_state", string(device.TopologyBootstrapState))
 	add(fields.PollingEnabled, "polling_enabled", boolToDBInt(domain.DevicePollingEnabled(*device)))
