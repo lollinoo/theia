@@ -6,10 +6,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lollinoo/theia/internal/domain"
 )
+
+const monitoringDatasourcesSchemaVersion = 32
 
 func (s *InstanceBackupService) collectRequiredCredentialKeyIDs(ctx context.Context) ([]string, error) {
 	if s == nil || s.db == nil || s.keyring == nil {
@@ -41,7 +45,31 @@ func (s *InstanceBackupService) collectSensitiveCredentialValues(ctx context.Con
 		return nil, fmt.Errorf("collecting credential profile key ids: %w", err)
 	}
 	values = append(values, credentialProfileValues...)
+
+	datasourceValues, err := collectStringColumnValues(ctx, s.db, `SELECT encrypted_secret FROM monitoring_datasources WHERE encrypted_secret != ''`)
+	if err != nil {
+		if !isMissingPreV32MonitoringDatasourcesTable(ctx, s.db, err) {
+			return nil, fmt.Errorf("collecting monitoring datasource key ids: %w", err)
+		}
+		datasourceValues = nil
+	}
+	values = append(values, datasourceValues...)
 	return values, nil
+}
+
+// isMissingPreV32MonitoringDatasourcesTable treats PostgreSQL 42P01 (undefined_table)
+// as zero rows only when schema_migrations confirms the database is still pre-v32
+// (e.g. during Maintenance.Resume on an interrupted M2->M3 upgrade).
+func isMissingPreV32MonitoringDatasourcesTable(ctx context.Context, db *sql.DB, queryErr error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(queryErr, &pgErr) || pgErr.Code != "42P01" {
+		return false
+	}
+	var version int
+	if err := db.QueryRowContext(ctx, `SELECT version FROM schema_migrations`).Scan(&version); err != nil {
+		return false
+	}
+	return version < monitoringDatasourcesSchemaVersion
 }
 
 func collectSNMPCredentialJSONValues(ctx context.Context, db *sql.DB, query string) ([]string, error) {
