@@ -1,10 +1,11 @@
 /**
- * Top-level Monitoring workspace shell (Milestone 3).
- * Hosts RBAC-gated tabs for Metrics Explorer (monitoring:read), Log Explorer (logs:read),
- * and Datasources (datasources:manage), shares the fetched datasources registry across tabs,
- * and routes contextual drill-downs and cross-tab Metrics -> Logs jumps via requestId.
+ * Top-level Monitoring workspace shell (Milestone 4).
+ * Hosts RBAC-gated tabs for Dashboards (monitoring:read, lazy-loaded), Metrics Explorer
+ * (monitoring:read), Log Explorer (logs:read), and Datasources (datasources:manage),
+ * shares the fetched datasources registry across tabs, and routes contextual drill-downs
+ * and cross-tab Dashboards/Metrics <-> Logs jumps via monotonic requestId.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAreas, fetchDevices } from '../../api/client';
 import {
   listMonitoringDatasources,
@@ -13,16 +14,21 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import type { Area, CanvasMap, Device } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
-import { Button, EmptyState, type TabOption, Tabs } from '../ui';
+import { Button, EmptyState, Skeleton, type TabOption, Tabs } from '../ui';
 import { DatasourcesPanel } from './DatasourcesPanel';
-import type {
-  MonitoringDrilldownInput,
-  MonitoringDrilldownTarget,
-  MonitoringTab,
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringDrilldownInput,
+  type MonitoringDrilldownTarget,
+  type MonitoringTab,
 } from './drilldown';
 import { LogExplorer } from './LogExplorer';
 import { MetricsExplorer } from './MetricsExplorer';
 import { SyslogSettingsDrawer } from './SyslogSettingsDrawer';
+
+const DashboardsView = lazy(() =>
+  import('./dashboard/DashboardsView').then((m) => ({ default: m.DashboardsView })),
+);
 
 export interface MonitoringWorkspaceProps {
   devices: Device[];
@@ -33,18 +39,30 @@ export interface MonitoringWorkspaceProps {
   initialTarget?: MonitoringDrilldownTarget | null;
 }
 
+function isBlockedSystemDashboardTarget(
+  target: MonitoringDrilldownTarget | null | undefined,
+  canReadSystemMetrics: boolean,
+): boolean {
+  return Boolean(
+    target?.tab === 'dashboards' &&
+      target.dashboardUid === BUILTIN_DASHBOARD_UIDS.THEIA_METRICS &&
+      !canReadSystemMetrics,
+  );
+}
+
 function resolveInitialTab(
   initialTarget: MonitoringDrilldownTarget | null | undefined,
   canReadMetrics: boolean,
   canReadLogs: boolean,
   canManageDatasources: boolean,
 ): MonitoringTab {
+  if (initialTarget?.tab === 'dashboards' && canReadMetrics) return 'dashboards';
   if (initialTarget?.tab === 'metrics' && canReadMetrics) return 'metrics';
   if (initialTarget?.tab === 'logs' && canReadLogs) return 'logs';
-  if (canReadMetrics) return 'metrics';
+  if (canReadMetrics) return 'dashboards';
   if (canReadLogs) return 'logs';
   if (canManageDatasources) return 'datasources';
-  return 'metrics';
+  return 'dashboards';
 }
 
 /** Renders the Monitoring workspace shell with RBAC-gated tabs and fleet/datasource hydration. */
@@ -58,6 +76,7 @@ export function MonitoringWorkspace({
 }: MonitoringWorkspaceProps) {
   const { hasPermission } = useAuth();
   const canReadMetrics = hasPermission('monitoring:read');
+  const canReadSystemMetrics = hasPermission('monitoring:system:read');
   const canReadLogs = hasPermission('logs:read');
   const canManageDatasources = hasPermission('datasources:manage');
   const canReadDevices = hasPermission('devices:read');
@@ -67,8 +86,8 @@ export function MonitoringWorkspace({
   const [activeTab, setActiveTab] = useState<MonitoringTab>(() =>
     resolveInitialTab(initialTarget, canReadMetrics, canReadLogs, canManageDatasources),
   );
-  const [workspaceTarget, setWorkspaceTarget] = useState<MonitoringDrilldownTarget | null>(
-    initialTarget,
+  const [workspaceTarget, setWorkspaceTarget] = useState<MonitoringDrilldownTarget | null>(() =>
+    isBlockedSystemDashboardTarget(initialTarget, canReadSystemMetrics) ? null : initialTarget,
   );
   const lastExternalRequestIdRef = useRef<number | null>(initialTarget?.requestId ?? null);
   const localTargetSeqRef = useRef<number>(0);
@@ -164,6 +183,7 @@ export function MonitoringWorkspace({
   const tabs = useMemo<TabOption<MonitoringTab>[]>(() => {
     const items: TabOption<MonitoringTab>[] = [];
     if (canReadMetrics) {
+      items.push({ id: 'dashboards', label: 'Dashboards' });
       items.push({ id: 'metrics', label: 'Metrics Explorer' });
     }
     if (canReadLogs) {
@@ -182,23 +202,42 @@ export function MonitoringWorkspace({
     }
   }, [activeTab, tabs]);
 
+  // StrictMode-safe unmount reset so double-mount never drops external drill-down targets.
+  useEffect(() => {
+    return () => {
+      lastExternalRequestIdRef.current = null;
+    };
+  }, []);
+
   // React to new external drill-down targets by monotonic requestId.
   useEffect(() => {
     if (!initialTarget) return;
     if (lastExternalRequestIdRef.current === initialTarget.requestId) return;
     lastExternalRequestIdRef.current = initialTarget.requestId;
 
-    if (initialTarget.tab === 'metrics' && canReadMetrics) {
+    if (initialTarget.tab === 'dashboards' && canReadMetrics) {
+      if (isBlockedSystemDashboardTarget(initialTarget, canReadSystemMetrics)) {
+        return;
+      }
+      setWorkspaceTarget(initialTarget);
+      setActiveTab('dashboards');
+    } else if (initialTarget.tab === 'metrics' && canReadMetrics) {
       setWorkspaceTarget(initialTarget);
       setActiveTab('metrics');
     } else if (initialTarget.tab === 'logs' && canReadLogs) {
       setWorkspaceTarget(initialTarget);
       setActiveTab('logs');
     }
-  }, [canReadLogs, canReadMetrics, initialTarget]);
+  }, [canReadLogs, canReadMetrics, canReadSystemMetrics, initialTarget]);
 
-  // Cross-tab jump from Metrics Explorer -> Log Explorer.
-  const handleOpenLogsFromMetrics = useCallback(
+  // Clear any active drill-down target on manual tab switch so returning to a tab never replays it.
+  const handleTabChange = useCallback((nextTab: MonitoringTab) => {
+    setWorkspaceTarget(null);
+    setActiveTab(nextTab);
+  }, []);
+
+  // Cross-tab jump from Dashboards / Metrics Explorer -> Log Explorer.
+  const handleOpenLogs = useCallback(
     (input: MonitoringDrilldownInput) => {
       if (!canReadLogs) return;
       localTargetSeqRef.current -= 1;
@@ -210,6 +249,21 @@ export function MonitoringWorkspace({
       setActiveTab('logs');
     },
     [canReadLogs],
+  );
+
+  // Cross-tab jump from Dashboards -> Metrics Explorer.
+  const handleOpenMetrics = useCallback(
+    (input: MonitoringDrilldownInput) => {
+      if (!canReadMetrics) return;
+      localTargetSeqRef.current -= 1;
+      setWorkspaceTarget({
+        ...input,
+        tab: 'metrics',
+        requestId: localTargetSeqRef.current,
+      });
+      setActiveTab('metrics');
+    },
+    [canReadMetrics],
   );
 
   return (
@@ -224,7 +278,7 @@ export function MonitoringWorkspace({
             <Tabs
               tabs={tabs}
               activeId={activeTab}
-              onChange={setActiveTab}
+              onChange={handleTabChange}
               ariaLabel="Monitoring sections"
               className="border-b-0"
             />
@@ -254,6 +308,27 @@ export function MonitoringWorkspace({
               description="Your role does not include monitoring:read, logs:read, or datasources:manage. Ask an administrator to grant access to Monitoring."
             />
           </div>
+        ) : activeTab === 'dashboards' && canReadMetrics ? (
+          <Suspense
+            fallback={
+              <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 p-4 sm:p-6">
+                <Skeleton className="h-6 w-48" />
+                <Skeleton className="h-40 w-full" />
+              </div>
+            }
+          >
+            <DashboardsView
+              devices={effectiveDevices}
+              areas={effectiveAreas}
+              savedMaps={savedMaps}
+              datasources={datasources}
+              datasourcesLoading={datasourcesLoading}
+              initialTarget={workspaceTarget}
+              canReadLogs={canReadLogs}
+              onOpenMetrics={handleOpenMetrics}
+              onOpenLogs={canReadLogs ? handleOpenLogs : undefined}
+            />
+          </Suspense>
         ) : activeTab === 'metrics' && canReadMetrics ? (
           <MetricsExplorer
             devices={effectiveDevices}
@@ -263,7 +338,7 @@ export function MonitoringWorkspace({
             datasourcesLoading={datasourcesLoading}
             initialTarget={workspaceTarget}
             canReadLogs={canReadLogs}
-            onOpenLogs={canReadLogs ? handleOpenLogsFromMetrics : undefined}
+            onOpenLogs={canReadLogs ? handleOpenLogs : undefined}
           />
         ) : activeTab === 'logs' && canReadLogs ? (
           <LogExplorer

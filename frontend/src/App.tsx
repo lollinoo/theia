@@ -26,10 +26,11 @@ import type { ImportedNodePlacementRequest } from './components/canvas/importedN
 import { resolveDeviceVisualState } from './components/deviceVisualState';
 import { EncryptionKeyOnboardingModal } from './components/EncryptionKeyOnboardingModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import type {
-  MonitoringAccess,
-  MonitoringDrilldownInput,
-  MonitoringDrilldownTarget,
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+  type MonitoringDrilldownTarget,
 } from './components/monitoring/drilldown';
 import NavigationPill, { type FleetHealthSummary } from './components/NavigationPill';
 import type { CreateMapDialogSubmit } from './components/topology-hub/CreateMapDialog';
@@ -195,6 +196,7 @@ function App() {
   const { hasPermission, logout, user } = useAuth();
   const canReadMetrics = hasPermission('monitoring:read');
   const canReadLogs = hasPermission('logs:read');
+  const canReadSystemMetrics = hasPermission('monitoring:system:read');
   const canManageDatasources = hasPermission('datasources:manage');
   const canViewMonitoring = canReadMetrics || canReadLogs || canManageDatasources;
   const monitoringAccess = useMemo<MonitoringAccess>(
@@ -324,14 +326,24 @@ function App() {
 
   const handleOpenMonitoring = useCallback(
     (input: MonitoringDrilldownInput) => {
-      if ((input.tab === 'metrics' && !canReadMetrics) || (input.tab === 'logs' && !canReadLogs)) {
+      if (input.tab === 'dashboards') {
+        if (!canReadMetrics) {
+          return;
+        }
+        if (input.dashboardUid === BUILTIN_DASHBOARD_UIDS.THEIA_METRICS && !canReadSystemMetrics) {
+          return;
+        }
+      } else if (
+        (input.tab === 'metrics' && !canReadMetrics) ||
+        (input.tab === 'logs' && !canReadLogs)
+      ) {
         return;
       }
       const requestId = ++monitoringRequestSeqRef.current;
       setMonitoringTarget({ ...input, requestId });
       setActiveView('monitoring');
     },
-    [canReadLogs, canReadMetrics],
+    [canReadLogs, canReadMetrics, canReadSystemMetrics],
   );
   const onOpenMonitoring = canReadMetrics || canReadLogs ? handleOpenMonitoring : undefined;
 
@@ -928,7 +940,11 @@ function App() {
           >
             <ErrorBoundary label="Admin" resetKey={activeView}>
               <Suspense fallback={<ViewLoadingFallback label="Admin" />}>
-                <AdminDashboard visible={activeView === 'admin'} onOpenMap={handleOpenMap} />
+                <AdminDashboard
+                  visible={activeView === 'admin'}
+                  onOpenMap={handleOpenMap}
+                  {...(onOpenMonitoring ? { onOpenMonitoring } : {})}
+                />
               </Suspense>
             </ErrorBoundary>
           </div>

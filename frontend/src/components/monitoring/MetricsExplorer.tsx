@@ -508,12 +508,18 @@ export function MetricsExplorer({
       return;
     }
 
+    const hasExplicitQuery = Boolean(initialTarget.query?.trim());
+
     if (initialTarget.areaId && !initialTarget.deviceId) {
       const areaMatches = devices
         .filter((d) => d.device_type !== 'virtual' && d.area_ids?.includes(initialTarget.areaId!))
         .map((d) => d.id);
       if (areaMatches.length === 0) {
-        applyEmptyScope(buildScopeLabel());
+        if (hasExplicitQuery) {
+          applyResolvedDrilldown([]);
+        } else {
+          applyEmptyScope(buildScopeLabel());
+        }
         return;
       }
       applyResolvedDrilldown(areaMatches);
@@ -543,7 +549,11 @@ export function MetricsExplorer({
             .filter((d) => d.device_type !== 'virtual')
             .map((d) => d.id);
           if (mapDeviceIds.length === 0) {
-            applyEmptyScope(mapLabel);
+            if (hasExplicitQuery) {
+              applyResolvedDrilldown([]);
+            } else {
+              applyEmptyScope(mapLabel);
+            }
             return;
           }
           applyResolvedDrilldown(mapDeviceIds);

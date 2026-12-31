@@ -89,6 +89,10 @@ vi.mock('../../api/monitoringLogs', async () => {
   };
 });
 
+vi.mock('./dashboard/DashboardsView', () => ({
+  DashboardsView: () => <div data-testid="mock-dashboards-view">Dashboards View</div>,
+}));
+
 import { LogExplorer } from './LogExplorer';
 import { LogStreamTable } from './LogStreamTable';
 import { LogVolumePanels } from './LogVolumePanels';
@@ -429,14 +433,18 @@ describe('Monitoring UI components', () => {
         />,
       );
 
-      // Metrics Explorer is first when monitoring:read is granted.
-      expect(screen.getByRole('tab', { name: 'Metrics Explorer' })).toHaveAttribute(
+      // Dashboards is first and selected by default when monitoring:read is granted.
+      expect(screen.getByRole('tab', { name: 'Dashboards' })).toHaveAttribute(
         'aria-selected',
         'true',
       );
+      expect(screen.getByRole('tab', { name: 'Metrics Explorer' })).toBeInTheDocument();
       expect(screen.getByRole('tab', { name: 'Log Explorer' })).toBeInTheDocument();
       expect(screen.queryByRole('tab', { name: 'Datasources' })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Syslog Settings' })).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-dashboards-view')).toBeInTheDocument();
+      });
 
       await waitFor(() => {
         expect(mockFetchDevices).toHaveBeenCalledTimes(1);
@@ -469,7 +477,7 @@ describe('Monitoring UI components', () => {
       expect(screen.getByTestId('syslog-settings-drawer')).toHaveAttribute('aria-hidden', 'false');
     });
 
-    it('renders Metrics Explorer when user has monitoring:read without logs:read', async () => {
+    it('defaults to Dashboards and switches to Metrics Explorer when user has monitoring:read without logs:read', async () => {
       currentPermissions = ['monitoring:read'];
       render(
         <MonitoringWorkspace
@@ -481,11 +489,20 @@ describe('Monitoring UI components', () => {
         />,
       );
 
-      expect(screen.getByRole('tab', { name: 'Metrics Explorer' })).toHaveAttribute(
+      expect(screen.getByRole('tab', { name: 'Dashboards' })).toHaveAttribute(
         'aria-selected',
         'true',
       );
       expect(screen.queryByRole('tab', { name: 'Log Explorer' })).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-dashboards-view')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Metrics Explorer' }));
+      expect(screen.getByRole('tab', { name: 'Metrics Explorer' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
       expect(screen.getByRole('button', { name: 'Run Query' })).toBeInTheDocument();
       await waitFor(() => {
         expect(mockListMonitoringDatasources).toHaveBeenCalledTimes(1);

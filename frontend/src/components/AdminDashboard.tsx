@@ -37,6 +37,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import type { ImportedNodePlacementRequest } from './canvas/importedNodePlacementRequest';
 import { DeviceImportPanel } from './DeviceImportPanel';
 import { MaterialIcon } from './MaterialIcon';
+import { BUILTIN_DASHBOARD_UIDS, type MonitoringDrilldownInput } from './monitoring/drilldown';
 import { SettingsPanel } from './SettingsPanel';
 import { Button, InlineNotice, PageHeader, Sheet } from './ui';
 
@@ -224,10 +225,15 @@ function updateStatsForStatusTransition(
 interface AdminDashboardProps {
   visible?: boolean;
   onOpenMap?: (map: CanvasMap, placementRequest?: ImportedNodePlacementRequest) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
 }
 
 /** Renders the AdminDashboard component within the UI component boundary. */
-export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProps = {}) {
+export function AdminDashboard({
+  visible = true,
+  onOpenMap,
+  onOpenMonitoring,
+}: AdminDashboardProps = {}) {
   const { hasPermission } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [dashboard, setDashboard] = useState<AdminDashboardResponse>(emptyDashboard);
@@ -295,6 +301,10 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
     hasPermission('devices:create') &&
     hasPermission('topology:read') &&
     hasPermission('topology:update');
+  const canOpenTheiaMetrics =
+    Boolean(onOpenMonitoring) &&
+    hasPermission('monitoring:read') &&
+    hasPermission('monitoring:system:read');
 
   const visibleTabs = useMemo(() => {
     const nextTabs: Array<{ id: AdminTab; label: string }> = [overviewTab];
@@ -1020,6 +1030,37 @@ export function AdminDashboard({ visible = true, onOpenMap }: AdminDashboardProp
                       />
                     </div>
                   </Sheet>
+                  {canOpenTheiaMetrics && onOpenMonitoring && (
+                    <Sheet padded>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-outline bg-surface-container text-primary">
+                            <MaterialIcon name="speed" size={18} />
+                          </div>
+                          <div className="min-w-0">
+                            <h3 className="text-sm font-semibold text-on-bg">Theia Metrics</h3>
+                            <p className="text-xs text-on-bg-secondary">
+                              Inspect backend runtime, SNMP polling throughput, database pools, and
+                              remote write health.
+                            </p>
+                          </div>
+                        </div>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          leftIcon={<MaterialIcon name="open_in_new" size={15} />}
+                          onClick={() =>
+                            onOpenMonitoring({
+                              tab: 'dashboards',
+                              dashboardUid: BUILTIN_DASHBOARD_UIDS.THEIA_METRICS,
+                            })
+                          }
+                        >
+                          Open Theia Metrics
+                        </Button>
+                      </div>
+                    </Sheet>
+                  )}
                   <AuditTable
                     logs={dashboard.recent_audit_logs}
                     usersById={usersById}

@@ -3,7 +3,18 @@
  * shared across MonitoringWorkspace, MetricsExplorer, LogExplorer, and topology surfaces.
  */
 
-export type MonitoringTab = 'metrics' | 'logs' | 'datasources';
+/** Canonical built-in monitoring dashboard preset UIDs (Milestone 4). */
+export const BUILTIN_DASHBOARD_UIDS = {
+  DEVICE_OPERATIONS: 'builtin-device-operations',
+  DEVICE_LOGS: 'builtin-device-logs',
+  THEIA_METRICS: 'builtin-theia-metrics',
+  FLEET_OVERVIEW: 'builtin-fleet-overview',
+} as const;
+
+export type BuiltinDashboardUid =
+  (typeof BUILTIN_DASHBOARD_UIDS)[keyof typeof BUILTIN_DASHBOARD_UIDS];
+
+export type MonitoringTab = 'dashboards' | 'metrics' | 'logs' | 'datasources';
 
 export interface MonitoringAccess {
   metrics: boolean;
@@ -11,7 +22,8 @@ export interface MonitoringAccess {
 }
 
 export interface MonitoringDrilldownInput {
-  tab: 'metrics' | 'logs';
+  tab: 'dashboards' | 'metrics' | 'logs';
+  dashboardUid?: string;
   deviceId?: string;
   deviceIds?: string[];
   hostname?: string;

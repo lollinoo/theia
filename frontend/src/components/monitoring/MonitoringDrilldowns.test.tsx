@@ -85,6 +85,52 @@ vi.mock('../../api/monitoringLogs', async () => {
   };
 });
 
+vi.mock('./dashboard/DashboardsView', () => ({
+  DashboardsView: ({
+    initialTarget,
+    onOpenLogs,
+    onOpenMetrics,
+  }: {
+    initialTarget?: { dashboardUid?: string; requestId?: number } | null;
+    onOpenLogs?: (target: { tab: 'logs'; deviceId?: string; start?: string; end?: string }) => void;
+    onOpenMetrics?: (target: { tab: 'metrics'; query?: string; deviceId?: string }) => void;
+  }) => (
+    <div data-testid="mock-dashboards-view" data-target-uid={initialTarget?.dashboardUid ?? ''}>
+      <span>Dashboards View</span>
+      <span data-testid="mock-dashboards-target">{initialTarget?.dashboardUid ?? 'catalog'}</span>
+      {onOpenLogs && (
+        <button
+          type="button"
+          onClick={() =>
+            onOpenLogs({
+              tab: 'logs',
+              deviceId: DEV_1_ID,
+              start: '2026-12-31T00:15:00.000Z',
+              end: '2026-12-31T00:45:00.000Z',
+            })
+          }
+        >
+          Jump Dashboard Logs
+        </button>
+      )}
+      {onOpenMetrics && (
+        <button
+          type="button"
+          onClick={() =>
+            onOpenMetrics({
+              tab: 'metrics',
+              query: 'up{job="theia-backend"}',
+              deviceId: DEV_1_ID,
+            })
+          }
+        >
+          Jump Dashboard Metrics
+        </button>
+      )}
+    </div>
+  ),
+}));
+
 import { AreaManager } from '../AreaManager';
 import { CanvasContextMenus } from '../canvas/CanvasContextMenus';
 import { DeviceDetailsPanel } from '../DeviceDetailsPanel';
@@ -94,6 +140,7 @@ import { LinkDetailsPanel } from '../LinkDetailsPanel';
 import { AreaSummaryCard } from '../topology-hub/AreaSummaryCard';
 import { MapSummaryCard } from '../topology-hub/MapSummaryCard';
 import { LogExplorer } from './LogExplorer';
+import { MetricsExplorer } from './MetricsExplorer';
 import { MonitoringWorkspace } from './MonitoringWorkspace';
 
 const DEV_1_ID = '11111111-1111-4111-8111-111111111111';
@@ -865,9 +912,144 @@ describe('Monitoring drill-downs, Loki mode, and workspace navigation', () => {
         savedMaps={[sampleMap]}
         selectedAreaId={null}
         selectedMapId="map-1"
+        initialTarget={{ tab: 'metrics', requestId: 99 }}
       />,
     );
 
+    expect(screen.getByRole('tab', { name: 'Metrics Explorer' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     expect(screen.queryByText('Metrics datasource is not configured')).not.toBeInTheDocument();
+  });
+
+  it('defaults to Dashboards and routes cross-tab jumps to Log Explorer and Metrics Explorer', async () => {
+    render(
+      <MonitoringWorkspace
+        devices={[realDevice]}
+        areas={[sampleArea]}
+        savedMaps={[sampleMap]}
+        selectedAreaId={null}
+        selectedMapId="map-1"
+      />,
+    );
+
+    expect(screen.getByRole('tab', { name: 'Dashboards' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-dashboards-view')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jump Dashboard Logs' }));
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'Log Explorer' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      expect(mockQueryMonitoringLogs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          device_ids: [DEV_1_ID],
+          start: '2026-12-31T00:15:00.000Z',
+          end: '2026-12-31T00:45:00.000Z',
+        }),
+        expect.any(Object),
+      );
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Dashboards' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-dashboards-view')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jump Dashboard Metrics' }));
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'Metrics Explorer' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      expect(mockQueryMonitoringMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: 'up{job="theia-backend"}',
+        }),
+        expect.any(Object),
+      );
+    });
+  });
+
+  it('clears workspaceTarget on manual tab switch so returning to a tab never replays stale drill-downs', async () => {
+    render(
+      <MonitoringWorkspace
+        devices={[realDevice]}
+        areas={[sampleArea]}
+        savedMaps={[sampleMap]}
+        selectedAreaId={null}
+        selectedMapId="map-1"
+        initialTarget={{
+          tab: 'dashboards',
+          dashboardUid: 'builtin-device-operations',
+          deviceId: DEV_1_ID,
+          requestId: 42,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-dashboards-target')).toHaveTextContent(
+        'builtin-device-operations',
+      );
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Metrics Explorer' }));
+    expect(screen.getByRole('tab', { name: 'Metrics Explorer' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Dashboards' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-dashboards-target')).toHaveTextContent('catalog');
+    });
+  });
+
+  it('executes explicit initialTarget.query in MetricsExplorer even when areaId has 0 non-virtual devices', async () => {
+    const areaQuery = 'theia_area_availability_percent{area_id="area-1"}';
+    render(
+      <MetricsExplorer
+        devices={[]}
+        areas={[sampleArea]}
+        savedMaps={[sampleMap]}
+        datasources={[vmDatasource]}
+        datasourcesLoading={false}
+        canReadLogs={true}
+        initialTarget={{
+          tab: 'metrics',
+          areaId: 'area-1',
+          query: areaQuery,
+          start: '2026-12-31T00:00:00.000Z',
+          end: '2026-12-31T01:00:00.000Z',
+          requestId: 55,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockQueryMonitoringMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: areaQuery,
+          query_type: 'range',
+          start: '2026-12-31T00:00:00.000Z',
+          end: '2026-12-31T01:00:00.000Z',
+        }),
+        expect.any(Object),
+      );
+    });
+    expect(screen.queryByText(/No monitorable devices found/)).not.toBeInTheDocument();
+
+    // Clicking a device quick template must remain guarded by activeScope.deviceIds = [].
+    const callsBeforeTemplate = mockQueryMonitoringMetrics.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Device CPU' }));
+    expect(mockQueryMonitoringMetrics).toHaveBeenCalledTimes(callsBeforeTemplate);
   });
 });

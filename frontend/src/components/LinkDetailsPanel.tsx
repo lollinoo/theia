@@ -2,14 +2,20 @@
  * Renders link details panel UI behavior for the Theia frontend.
  * Keeps this component's state and interaction boundary explicit for maintainers.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { deleteLink, fetchDeviceInterfaces, updateLink } from '../api/client';
 import type { Device, DeviceInterface, InterfaceInfo, Link } from '../types/api';
 import { InterfaceSelect } from './LinkInterfaceSelect';
 import { formatBandwidth } from './linkSemantics';
 import { MaterialIcon } from './MaterialIcon';
 import type { MonitoringAccess, MonitoringDrilldownInput } from './monitoring/drilldown';
-import { Badge, Button, InlineNotice, Sheet, SpecRow } from './ui';
+import {
+  LinkHistoryPreview,
+  LinkRecentLogsPreview,
+} from './monitoring/InspectorMonitoringPreviews';
+import { Badge, Button, InlineNotice, Sheet, SpecRow, type TabOption, Tabs } from './ui';
+
+type InspectorTab = 'overview' | 'history' | 'logs';
 
 interface LinkDetailsPanelProps {
   link: Link;
@@ -104,7 +110,22 @@ export function LinkDetailsPanel({
   const canOpenLogs = Boolean(
     onOpenMonitoring && drilldownDeviceId && (monitoringAccess?.logs ?? true),
   );
+  const tabs = useMemo<TabOption<InspectorTab>[]>(() => {
+    const next: TabOption<InspectorTab>[] = [{ id: 'overview', label: 'Overview' }];
+    if (canOpenMetrics) next.push({ id: 'history', label: 'History' });
+    if (canOpenLogs) next.push({ id: 'logs', label: 'Recent Logs' });
+    return next;
+  }, [canOpenLogs, canOpenMetrics]);
 
+  const [tabState, setTabState] = useState<{ id: string; tab: InspectorTab }>({
+    id: link.id,
+    tab: 'overview',
+  });
+  const rawActiveTab: InspectorTab = tabState.id === link.id ? tabState.tab : 'overview';
+  const activeTab: InspectorTab = tabs.some((tab) => tab.id === rawActiveTab)
+    ? rawActiveTab
+    : 'overview';
+  const handleTabChange = (tab: InspectorTab) => setTabState({ id: link.id, tab });
   const [editing, setEditing] = useState(false);
   const [sourceIfName, setSourceIfName] = useState(link.source_if_name);
   const [targetIfName, setTargetIfName] = useState(link.target_if_name);
@@ -211,6 +232,7 @@ export function LinkDetailsPanel({
 
   // Reset edit state only when switching to a different link (keep drafts alive across WS port updates).
   useEffect(() => {
+    setTabState((prev) => (prev.id === link.id ? prev : { id: link.id, tab: 'overview' }));
     savingRef.current = false;
     deletingRef.current = false;
     setEditing(false);
@@ -322,251 +344,283 @@ export function LinkDetailsPanel({
   );
 
   return (
-    <div className="space-y-4">
-      {/* Link summary */}
-      <Sheet padded className="space-y-3">
-        <div className="space-y-1">
-          <p className="truncate text-sm font-semibold text-on-bg">
-            {sourceDeviceLabel}
-            <span className="font-mono text-xs font-normal text-on-bg-secondary">
-              :{sourceSummaryIfName}
-            </span>
-          </p>
-          <p className="px-1 font-mono text-[11px] text-on-bg-muted" aria-hidden="true">
-            ↕
-          </p>
-          <p className="truncate text-sm font-semibold text-on-bg">
-            {targetDeviceLabel}
-            <span className="font-mono text-xs font-normal text-on-bg-secondary">
-              :{targetSummaryIfName}
-            </span>
-          </p>
-        </div>
-        <div className="flex items-center justify-between gap-2 border-t border-outline pt-2.5">
-          <Badge tone={protocolBadgeTone} mono>
-            {link.discovery_protocol || 'manual'}
-          </Badge>
-          <span className="font-mono text-[11px] theia-tabular text-on-bg-muted">
-            ID {link.id.slice(0, 8)}
-          </span>
-        </div>
-        {(canOpenMetrics || canOpenLogs) && drilldownDeviceId && onOpenMonitoring && (
-          <div className="flex flex-wrap items-center gap-2 border-t border-outline pt-2.5">
-            {canOpenMetrics && (
-              <Button
-                size="xs"
-                variant="secondary"
-                leftIcon={<MaterialIcon name="speed" size={14} />}
-                onClick={() =>
-                  onOpenMonitoring({
-                    tab: 'metrics',
-                    deviceId: drilldownDeviceId,
-                    hostname: drilldownDevice?.hostname,
-                    ip: drilldownDevice?.ip,
-                    vendor: drilldownDevice?.vendor,
-                    interfaceName: drilldownInterfaceName,
-                  })
-                }
-              >
-                View Metrics
-              </Button>
-            )}
-            {canOpenLogs && (
-              <Button
-                size="xs"
-                variant="secondary"
-                leftIcon={<MaterialIcon name="description" size={14} />}
-                onClick={() =>
-                  onOpenMonitoring({
-                    tab: 'logs',
-                    deviceId: drilldownDeviceId,
-                    hostname: drilldownDevice?.hostname,
-                    ip: drilldownDevice?.ip,
-                    vendor: drilldownDevice?.vendor,
-                    interfaceName: drilldownInterfaceName,
-                  })
-                }
-              >
-                View Logs
-              </Button>
-            )}
-          </div>
-        )}
-      </Sheet>
-
-      {readOnly ? (
-        <div className="space-y-3">
-          <Sheet padded className="space-y-2">
-            <h3 className="text-xs font-semibold text-on-bg">Source Endpoint</h3>
-            <p className="text-sm font-medium text-on-bg">{sourceDeviceLabel}</p>
-            <div className="pt-1">
-              <SpecRow label="Port" value={sourceSummaryIfName} mono />
-              <SpecRow label="Status" value={sourceStatusLabel} mono />
-              <SpecRow label="Speed" value={sourceSpeedLabel} mono />
-            </div>
-          </Sheet>
-
-          <Sheet padded className="space-y-2">
-            <h3 className="text-xs font-semibold text-on-bg">Target Endpoint</h3>
-            <p className="text-sm font-medium text-on-bg">{targetDeviceLabel}</p>
-            <div className="pt-1">
-              <SpecRow label="Port" value={targetSummaryIfName} mono />
-              <SpecRow label="Status" value={targetStatusLabel} mono />
-              <SpecRow label="Speed" value={targetSpeedLabel} mono />
-            </div>
-          </Sheet>
-
-          {autoDiscoveryPending ? (
-            pendingDiscoveryNotice
-          ) : (
-            <InlineNotice tone="info">
-              Enter edit mode to change ports or delete this link.
-            </InlineNotice>
-          )}
-        </div>
-      ) : !isEditing ? (
-        /* View mode */
-        <>
-          {autoDiscoveryPending && pendingDiscoveryNotice}
-          <Button variant="secondary" className="w-full" onClick={() => setEditing(true)}>
-            Edit Ports
-          </Button>
-        </>
-      ) : (
-        /* Edit mode */
-        <form
-          onSubmit={(e) => {
-            void handleSave(e);
-          }}
-          className="space-y-4"
-        >
-          {autoDiscoveryPending && pendingDiscoveryNotice}
-          <h3 className="border-b border-outline pb-2 text-xs font-semibold text-on-bg">
-            Edit Port Assignments
-          </h3>
-
-          <div className="space-y-1.5">
-            <p className="text-xs text-on-bg-secondary">
-              Source:{' '}
-              <span className="font-medium text-on-bg">
-                {sourceDevice?.tags?.display_name ||
-                  sourceDevice?.hostname ||
-                  link.source_device_id}
-              </span>
-            </p>
-            {sourceIsVirtual ? (
-              <p className="rounded-md border border-outline-subtle bg-surface-container px-3 py-2 text-xs italic text-on-bg-secondary">
-                (virtual node — no interface)
-              </p>
-            ) : (
-              <InterfaceSelect
-                label="Source Port"
-                interfaces={sourceInterfaces}
-                value={sourceIfName}
-                onChange={setSourceIfName}
-                loading={sourceLoading}
-                error={sourceError}
-              />
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-xs text-on-bg-secondary">
-              Target:{' '}
-              <span className="font-medium text-on-bg">
-                {targetDevice?.tags?.display_name ||
-                  targetDevice?.hostname ||
-                  link.target_device_id}
-              </span>
-            </p>
-            {targetIsVirtual ? (
-              <p className="rounded-md border border-outline-subtle bg-surface-container px-3 py-2 text-xs italic text-on-bg-secondary">
-                (virtual node — no interface)
-              </p>
-            ) : (
-              <InterfaceSelect
-                label="Target Port"
-                interfaces={targetInterfaces}
-                value={targetIfName}
-                onChange={setTargetIfName}
-                loading={targetLoading}
-                error={targetError}
-              />
-            )}
-          </div>
-
-          {saveError && <InlineNotice tone="error">{saveError}</InlineNotice>}
-
-          <div className="flex gap-2 border-t border-outline pt-3">
-            <Button
-              variant="secondary"
-              className="flex-1"
-              onClick={() => {
-                setEditing(false);
-                setSourceIfName(link.source_if_name);
-                setTargetIfName(link.target_if_name);
-                setSaveError(null);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              className="flex-1"
-              loading={saving}
-              disabled={
-                saving ||
-                sourceLoading ||
-                targetLoading ||
-                (!sourceIsVirtual && !sourceIfName) ||
-                (!targetIsVirtual && !targetIfName)
-              }
-            >
-              {saving ? 'Saving...' : 'Save'}
-            </Button>
-          </div>
-        </form>
+    <div>
+      {tabs.length > 1 && (
+        <Tabs
+          tabs={tabs}
+          activeId={activeTab}
+          onChange={handleTabChange}
+          ariaLabel="Link details sections"
+          className="mb-3"
+        />
       )}
 
-      {!readOnly && (
-        <div className="space-y-3 border-t border-outline pt-4">
-          {deleteError && <InlineNotice tone="error">{deleteError}</InlineNotice>}
-          {!confirmDelete ? (
-            <Button
-              variant="secondary"
-              className="w-full border-status-down/40 text-status-down hover:bg-status-down/10"
-              onClick={() => {
-                setDeleteError(null);
-                setConfirmDelete(true);
-              }}
-            >
-              Delete Link
-            </Button>
+      {activeTab === 'history' && canOpenMetrics && drilldownDeviceId ? (
+        <LinkHistoryPreview
+          deviceId={drilldownDeviceId}
+          hostname={drilldownDevice?.hostname}
+          ip={drilldownDevice?.ip}
+          vendor={drilldownDevice?.vendor}
+          interfaceName={drilldownInterfaceName}
+          onOpenMonitoring={onOpenMonitoring}
+        />
+      ) : activeTab === 'logs' && canOpenLogs && drilldownDeviceId ? (
+        <LinkRecentLogsPreview
+          deviceId={drilldownDeviceId}
+          hostname={drilldownDevice?.hostname}
+          ip={drilldownDevice?.ip}
+          vendor={drilldownDevice?.vendor}
+          interfaceName={drilldownInterfaceName}
+          onOpenMonitoring={onOpenMonitoring}
+        />
+      ) : (
+        <div className="space-y-4">
+          {/* Link summary */}
+          <Sheet padded className="space-y-3">
+            <div className="space-y-1">
+              <p className="truncate text-sm font-semibold text-on-bg">
+                {sourceDeviceLabel}
+                <span className="font-mono text-xs font-normal text-on-bg-secondary">
+                  :{sourceSummaryIfName}
+                </span>
+              </p>
+              <p className="px-1 font-mono text-[11px] text-on-bg-muted" aria-hidden="true">
+                ↕
+              </p>
+              <p className="truncate text-sm font-semibold text-on-bg">
+                {targetDeviceLabel}
+                <span className="font-mono text-xs font-normal text-on-bg-secondary">
+                  :{targetSummaryIfName}
+                </span>
+              </p>
+            </div>
+            <div className="flex items-center justify-between gap-2 border-t border-outline pt-2.5">
+              <Badge tone={protocolBadgeTone} mono>
+                {link.discovery_protocol || 'manual'}
+              </Badge>
+              <span className="font-mono text-[11px] theia-tabular text-on-bg-muted">
+                ID {link.id.slice(0, 8)}
+              </span>
+            </div>
+            {(canOpenMetrics || canOpenLogs) && drilldownDeviceId && onOpenMonitoring && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-outline pt-2.5">
+                {canOpenMetrics && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    leftIcon={<MaterialIcon name="speed" size={14} />}
+                    onClick={() =>
+                      onOpenMonitoring({
+                        tab: 'metrics',
+                        deviceId: drilldownDeviceId,
+                        hostname: drilldownDevice?.hostname,
+                        ip: drilldownDevice?.ip,
+                        vendor: drilldownDevice?.vendor,
+                        interfaceName: drilldownInterfaceName,
+                      })
+                    }
+                  >
+                    View Metrics
+                  </Button>
+                )}
+                {canOpenLogs && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    leftIcon={<MaterialIcon name="description" size={14} />}
+                    onClick={() =>
+                      onOpenMonitoring({
+                        tab: 'logs',
+                        deviceId: drilldownDeviceId,
+                        hostname: drilldownDevice?.hostname,
+                        ip: drilldownDevice?.ip,
+                        vendor: drilldownDevice?.vendor,
+                        interfaceName: drilldownInterfaceName,
+                      })
+                    }
+                  >
+                    View Logs
+                  </Button>
+                )}
+              </div>
+            )}
+          </Sheet>
+
+          {readOnly ? (
+            <div className="space-y-3">
+              <Sheet padded className="space-y-2">
+                <h3 className="text-xs font-semibold text-on-bg">Source Endpoint</h3>
+                <p className="text-sm font-medium text-on-bg">{sourceDeviceLabel}</p>
+                <div className="pt-1">
+                  <SpecRow label="Port" value={sourceSummaryIfName} mono />
+                  <SpecRow label="Status" value={sourceStatusLabel} mono />
+                  <SpecRow label="Speed" value={sourceSpeedLabel} mono />
+                </div>
+              </Sheet>
+
+              <Sheet padded className="space-y-2">
+                <h3 className="text-xs font-semibold text-on-bg">Target Endpoint</h3>
+                <p className="text-sm font-medium text-on-bg">{targetDeviceLabel}</p>
+                <div className="pt-1">
+                  <SpecRow label="Port" value={targetSummaryIfName} mono />
+                  <SpecRow label="Status" value={targetStatusLabel} mono />
+                  <SpecRow label="Speed" value={targetSpeedLabel} mono />
+                </div>
+              </Sheet>
+
+              {autoDiscoveryPending ? (
+                pendingDiscoveryNotice
+              ) : (
+                <InlineNotice tone="info">
+                  Enter edit mode to change ports or delete this link.
+                </InlineNotice>
+              )}
+            </div>
+          ) : !isEditing ? (
+            /* View mode */
+            <>
+              {autoDiscoveryPending && pendingDiscoveryNotice}
+              <Button variant="secondary" className="w-full" onClick={() => setEditing(true)}>
+                Edit Ports
+              </Button>
+            </>
           ) : (
-            <div className="space-y-3 rounded-lg border border-status-down/45 bg-status-down/10 p-3">
-              <p className="text-xs font-medium text-status-down">Delete this link?</p>
-              <div className="flex gap-2">
+            /* Edit mode */
+            <form
+              onSubmit={(e) => {
+                void handleSave(e);
+              }}
+              className="space-y-4"
+            >
+              {autoDiscoveryPending && pendingDiscoveryNotice}
+              <h3 className="border-b border-outline pb-2 text-xs font-semibold text-on-bg">
+                Edit Port Assignments
+              </h3>
+
+              <div className="space-y-1.5">
+                <p className="text-xs text-on-bg-secondary">
+                  Source:{' '}
+                  <span className="font-medium text-on-bg">
+                    {sourceDevice?.tags?.display_name ||
+                      sourceDevice?.hostname ||
+                      link.source_device_id}
+                  </span>
+                </p>
+                {sourceIsVirtual ? (
+                  <p className="rounded-md border border-outline-subtle bg-surface-container px-3 py-2 text-xs italic text-on-bg-secondary">
+                    (virtual node — no interface)
+                  </p>
+                ) : (
+                  <InterfaceSelect
+                    label="Source Port"
+                    interfaces={sourceInterfaces}
+                    value={sourceIfName}
+                    onChange={setSourceIfName}
+                    loading={sourceLoading}
+                    error={sourceError}
+                  />
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-xs text-on-bg-secondary">
+                  Target:{' '}
+                  <span className="font-medium text-on-bg">
+                    {targetDevice?.tags?.display_name ||
+                      targetDevice?.hostname ||
+                      link.target_device_id}
+                  </span>
+                </p>
+                {targetIsVirtual ? (
+                  <p className="rounded-md border border-outline-subtle bg-surface-container px-3 py-2 text-xs italic text-on-bg-secondary">
+                    (virtual node — no interface)
+                  </p>
+                ) : (
+                  <InterfaceSelect
+                    label="Target Port"
+                    interfaces={targetInterfaces}
+                    value={targetIfName}
+                    onChange={setTargetIfName}
+                    loading={targetLoading}
+                    error={targetError}
+                  />
+                )}
+              </div>
+
+              {saveError && <InlineNotice tone="error">{saveError}</InlineNotice>}
+
+              <div className="flex gap-2 border-t border-outline pt-3">
                 <Button
                   variant="secondary"
-                  size="sm"
                   className="flex-1"
-                  onClick={() => setConfirmDelete(false)}
+                  onClick={() => {
+                    setEditing(false);
+                    setSourceIfName(link.source_if_name);
+                    setTargetIfName(link.target_if_name);
+                    setSaveError(null);
+                  }}
                 >
                   Cancel
                 </Button>
                 <Button
-                  variant="danger"
-                  size="sm"
+                  type="submit"
+                  variant="primary"
                   className="flex-1"
-                  loading={deleting}
-                  onClick={() => {
-                    void handleDelete();
-                  }}
+                  loading={saving}
+                  disabled={
+                    saving ||
+                    sourceLoading ||
+                    targetLoading ||
+                    (!sourceIsVirtual && !sourceIfName) ||
+                    (!targetIsVirtual && !targetIfName)
+                  }
                 >
-                  {deleting ? 'Deleting...' : 'Confirm Delete'}
+                  {saving ? 'Saving...' : 'Save'}
                 </Button>
               </div>
+            </form>
+          )}
+
+          {!readOnly && (
+            <div className="space-y-3 border-t border-outline pt-4">
+              {deleteError && <InlineNotice tone="error">{deleteError}</InlineNotice>}
+              {!confirmDelete ? (
+                <Button
+                  variant="secondary"
+                  className="w-full border-status-down/40 text-status-down hover:bg-status-down/10"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setConfirmDelete(true);
+                  }}
+                >
+                  Delete Link
+                </Button>
+              ) : (
+                <div className="space-y-3 rounded-lg border border-status-down/45 bg-status-down/10 p-3">
+                  <p className="text-xs font-medium text-status-down">Delete this link?</p>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      className="flex-1"
+                      loading={deleting}
+                      onClick={() => {
+                        void handleDelete();
+                      }}
+                    >
+                      {deleting ? 'Deleting...' : 'Confirm Delete'}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -900,4 +900,32 @@ describe('AdminDashboard', () => {
     });
     expect(aliceName).toBeEnabled();
   });
+
+  it('renders Theia Metrics shortcut only with onOpenMonitoring and both monitoring permissions', async () => {
+    const onOpenMonitoring = vi.fn();
+    grantPermissions('admin:dashboard:read', 'monitoring:read', 'monitoring:system:read');
+
+    const { rerender } = render(<AdminDashboard onOpenMonitoring={onOpenMonitoring} />);
+    expect(await screen.findByText('Theia Metrics')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Theia Metrics' }));
+    expect(onOpenMonitoring).toHaveBeenCalledWith({
+      tab: 'dashboards',
+      dashboardUid: 'builtin-theia-metrics',
+    });
+
+    // Missing onOpenMonitoring hides the card even when both permissions are granted.
+    rerender(<AdminDashboard />);
+    expect(screen.queryByText('Theia Metrics')).not.toBeInTheDocument();
+
+    // Missing monitoring:read hides the card.
+    grantPermissions('admin:dashboard:read', 'monitoring:system:read');
+    rerender(<AdminDashboard onOpenMonitoring={onOpenMonitoring} />);
+    expect(screen.queryByText('Theia Metrics')).not.toBeInTheDocument();
+
+    // Missing monitoring:system:read hides the card.
+    grantPermissions('admin:dashboard:read', 'monitoring:read');
+    rerender(<AdminDashboard onOpenMonitoring={onOpenMonitoring} />);
+    expect(screen.queryByText('Theia Metrics')).not.toBeInTheDocument();
+  });
 });
