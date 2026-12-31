@@ -7,6 +7,7 @@
  */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAreas, fetchDevices } from '../../api/client';
+import { ApiHttpError } from '../../api/errors';
 import {
   listMonitoringDatasources,
   type MonitoringDatasource,
@@ -28,6 +29,9 @@ import { SyslogSettingsDrawer } from './SyslogSettingsDrawer';
 
 const DashboardsView = lazy(() =>
   import('./dashboard/DashboardsView').then((m) => ({ default: m.DashboardsView })),
+);
+const AlertsView = lazy(() =>
+  import('./alerts/AlertsView').then((m) => ({ default: m.AlertsView })),
 );
 
 export interface MonitoringWorkspaceProps {
@@ -54,13 +58,17 @@ function resolveInitialTab(
   initialTarget: MonitoringDrilldownTarget | null | undefined,
   canReadMetrics: boolean,
   canReadLogs: boolean,
+  canViewAlerts: boolean,
+  canManageAlerts: boolean,
   canManageDatasources: boolean,
 ): MonitoringTab {
   if (initialTarget?.tab === 'dashboards' && canReadMetrics) return 'dashboards';
   if (initialTarget?.tab === 'metrics' && canReadMetrics) return 'metrics';
   if (initialTarget?.tab === 'logs' && canReadLogs) return 'logs';
+  if (initialTarget?.tab === 'alerts' && canViewAlerts) return 'alerts';
   if (canReadMetrics) return 'dashboards';
   if (canReadLogs) return 'logs';
+  if (canManageAlerts) return 'alerts';
   if (canManageDatasources) return 'datasources';
   return 'dashboards';
 }
@@ -78,13 +86,23 @@ export function MonitoringWorkspace({
   const canReadMetrics = hasPermission('monitoring:read');
   const canReadSystemMetrics = hasPermission('monitoring:system:read');
   const canReadLogs = hasPermission('logs:read');
+  const canManageAlerts = hasPermission('alerts:manage');
   const canManageDatasources = hasPermission('datasources:manage');
+  const canViewAlerts = canReadMetrics || canManageAlerts || canManageDatasources;
   const canReadDevices = hasPermission('devices:read');
   const canReadTopology = hasPermission('topology:read');
-  const hasAnyMonitoringAccess = canReadMetrics || canReadLogs || canManageDatasources;
+  const canQueryDatasources = canReadMetrics || canReadLogs || canManageDatasources;
+  const hasAnyMonitoringAccess = canQueryDatasources || canManageAlerts;
 
   const [activeTab, setActiveTab] = useState<MonitoringTab>(() =>
-    resolveInitialTab(initialTarget, canReadMetrics, canReadLogs, canManageDatasources),
+    resolveInitialTab(
+      initialTarget,
+      canReadMetrics,
+      canReadLogs,
+      canViewAlerts,
+      canManageAlerts,
+      canManageDatasources,
+    ),
   );
   const [workspaceTarget, setWorkspaceTarget] = useState<MonitoringDrilldownTarget | null>(() =>
     isBlockedSystemDashboardTarget(initialTarget, canReadSystemMetrics) ? null : initialTarget,
@@ -98,14 +116,15 @@ export function MonitoringWorkspace({
 
   const [datasources, setDatasources] = useState<MonitoringDatasource[]>([]);
   const [legacyPrometheusUrl, setLegacyPrometheusUrl] = useState<string | undefined>(undefined);
-  const [datasourcesLoading, setDatasourcesLoading] = useState(hasAnyMonitoringAccess);
+  const [datasourcesLoading, setDatasourcesLoading] = useState(canQueryDatasources);
   const [datasourcesError, setDatasourcesError] = useState<string | null>(null);
   const datasourcesAbortRef = useRef<AbortController | null>(null);
 
   const loadDatasources = useCallback(async () => {
-    if (!hasAnyMonitoringAccess) {
+    if (!canQueryDatasources) {
       setDatasources([]);
       setLegacyPrometheusUrl(undefined);
+      setDatasourcesLoading(false);
       return;
     }
     datasourcesAbortRef.current?.abort();
@@ -121,13 +140,19 @@ export function MonitoringWorkspace({
       setLegacyPrometheusUrl(res.legacy_prometheus_url);
     } catch (err: unknown) {
       if (controller.signal.aborted) return;
+      if (err instanceof ApiHttpError && err.status === 403 && !canManageDatasources) {
+        setDatasources([]);
+        setLegacyPrometheusUrl(undefined);
+        setDatasourcesError(null);
+        return;
+      }
       setDatasourcesError(err instanceof Error ? err.message : 'Failed to load datasources');
     } finally {
       if (!controller.signal.aborted) {
         setDatasourcesLoading(false);
       }
     }
-  }, [hasAnyMonitoringAccess]);
+  }, [canManageDatasources, canQueryDatasources]);
 
   // Fetch shared datasources registry once on mount / access change.
   useEffect(() => {
@@ -189,11 +214,14 @@ export function MonitoringWorkspace({
     if (canReadLogs) {
       items.push({ id: 'logs', label: 'Log Explorer' });
     }
+    if (canViewAlerts) {
+      items.push({ id: 'alerts', label: 'Alerts' });
+    }
     if (canManageDatasources) {
       items.push({ id: 'datasources', label: 'Datasources' });
     }
     return items;
-  }, [canManageDatasources, canReadLogs, canReadMetrics]);
+  }, [canManageDatasources, canReadLogs, canReadMetrics, canViewAlerts]);
 
   // Auto-reconcile activeTab when permissions change.
   useEffect(() => {
@@ -227,8 +255,11 @@ export function MonitoringWorkspace({
     } else if (initialTarget.tab === 'logs' && canReadLogs) {
       setWorkspaceTarget(initialTarget);
       setActiveTab('logs');
+    } else if (initialTarget.tab === 'alerts' && canViewAlerts) {
+      setWorkspaceTarget(initialTarget);
+      setActiveTab('alerts');
     }
-  }, [canReadLogs, canReadMetrics, canReadSystemMetrics, initialTarget]);
+  }, [canReadLogs, canReadMetrics, canReadSystemMetrics, canViewAlerts, initialTarget]);
 
   // Clear any active drill-down target on manual tab switch so returning to a tab never replays it.
   const handleTabChange = useCallback((nextTab: MonitoringTab) => {
@@ -305,7 +336,7 @@ export function MonitoringWorkspace({
             <EmptyState
               icon="speed"
               title="Monitoring unavailable"
-              description="Your role does not include monitoring:read, logs:read, or datasources:manage. Ask an administrator to grant access to Monitoring."
+              description="Your role does not include monitoring:read, logs:read, alerts:manage, or datasources:manage. Ask an administrator to grant access to Monitoring."
             />
           </div>
         ) : activeTab === 'dashboards' && canReadMetrics ? (
@@ -350,6 +381,29 @@ export function MonitoringWorkspace({
             initialTarget={workspaceTarget}
             datasources={datasources}
           />
+        ) : activeTab === 'alerts' && canViewAlerts ? (
+          <Suspense
+            fallback={
+              <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 p-4 sm:p-6">
+                <Skeleton className="h-6 w-48" />
+                <Skeleton className="h-40 w-full" />
+              </div>
+            }
+          >
+            <AlertsView
+              devices={effectiveDevices}
+              areas={effectiveAreas}
+              datasources={datasources}
+              datasourcesLoading={datasourcesLoading}
+              canManageAlerts={canManageAlerts}
+              canManageDatasources={canManageDatasources}
+              canReadMetrics={canReadMetrics}
+              canReadLogs={canReadLogs}
+              initialTarget={workspaceTarget}
+              onOpenMetrics={canReadMetrics ? handleOpenMetrics : undefined}
+              onOpenLogs={canReadLogs ? handleOpenLogs : undefined}
+            />
+          </Suspense>
         ) : activeTab === 'datasources' && canManageDatasources ? (
           <DatasourcesPanel
             datasources={datasources}

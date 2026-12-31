@@ -1768,4 +1768,36 @@ describe('App', () => {
       }),
     );
   });
+
+  it('shows Monitoring rail entry and opens MonitoringWorkspace cleanly for alerts:manage-only users', async () => {
+    hasPermissionMock.mockImplementation((permission: string) => permission === 'alerts:manage');
+
+    await renderApp();
+
+    expect(screen.getByRole('button', { name: 'Monitoring' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Admin' })).not.toBeInTheDocument();
+
+    await clickButton('Monitoring');
+
+    const workspace = await screen.findByTestId('monitoring-workspace');
+    expect(workspace).toHaveTextContent('monitoring-target:none');
+    expect(monitoringWorkspacePropsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        initialTarget: null,
+      }),
+    );
+
+    const canvasViewport = screen.getByTestId('canvas').parentElement;
+    expect(canvasViewport).not.toHaveClass('hidden');
+    expect(canvasViewport).toHaveClass('opacity-0');
+    expect(canvasViewport).toHaveClass('theia-opacity-zero');
+    expect(canvasViewport).toHaveAttribute('inert');
+
+    expect(useWebSocketMock).toHaveBeenLastCalledWith('/api/v1/ws', null, {
+      requireRuntimeBootstrap: true,
+      runtimeUpdatesPaused: false,
+      trackConnected: false,
+      trackPollingHealth: false,
+    });
+  });
 });

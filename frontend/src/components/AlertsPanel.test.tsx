@@ -249,4 +249,46 @@ describe('AlertsPanel (COMP-06)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show more (30 remaining)' }));
     expect(container.querySelectorAll('.bg-elevated')).toHaveLength(130);
   });
+
+  it('renders optional Manage Alerts button when onOpenAlertsWorkspace is provided', () => {
+    const onOpenAlertsWorkspace = vi.fn();
+    const { rerender } = render(<AlertsPanel model={mockModel()} />);
+
+    expect(screen.queryByRole('button', { name: /Manage Alerts/ })).not.toBeInTheDocument();
+
+    rerender(<AlertsPanel model={mockModel()} onOpenAlertsWorkspace={onOpenAlertsWorkspace} />);
+    fireEvent.click(screen.getByRole('button', { name: /Manage Alerts/ }));
+
+    expect(onOpenAlertsWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('gates per-device Silence button on onSilenceDevice, canManageAlerts, and deviceId', () => {
+    const onSilenceDevice = vi.fn();
+    const { rerender } = render(
+      <AlertsPanel model={mockModel()} onSilenceDevice={onSilenceDevice} canManageAlerts={false} />,
+    );
+
+    expect(screen.queryByRole('button', { name: /Silence/i })).not.toBeInTheDocument();
+
+    rerender(
+      <AlertsPanel
+        model={mockModel({ firingAlerts: [mockAlert({ deviceId: '' })] })}
+        onSilenceDevice={onSilenceDevice}
+        canManageAlerts
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /Silence/i })).not.toBeInTheDocument();
+
+    rerender(
+      <AlertsPanel
+        model={mockModel({
+          firingAlerts: [mockAlert({ deviceId: 'dev-42', deviceLabel: 'edge-gw-42' })],
+        })}
+        onSilenceDevice={onSilenceDevice}
+        canManageAlerts
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Silence alerts for edge-gw-42' }));
+    expect(onSilenceDevice).toHaveBeenCalledWith('dev-42');
+  });
 });

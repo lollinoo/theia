@@ -1615,7 +1615,9 @@ function areCanvasPropsEqual(prev: CanvasProps, next: CanvasProps): boolean {
     prev.onChromeHiddenChange === next.onChromeHiddenChange &&
     prev.onOpenMonitoring === next.onOpenMonitoring &&
     prev.monitoringAccess?.metrics === next.monitoringAccess?.metrics &&
-    prev.monitoringAccess?.logs === next.monitoringAccess?.logs
+    prev.monitoringAccess?.logs === next.monitoringAccess?.logs &&
+    prev.monitoringAccess?.alerts === next.monitoringAccess?.alerts &&
+    prev.monitoringAccess?.manageAlerts === next.monitoringAccess?.manageAlerts
   );
 }
 

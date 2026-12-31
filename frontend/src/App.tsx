@@ -197,11 +197,19 @@ function App() {
   const canReadMetrics = hasPermission('monitoring:read');
   const canReadLogs = hasPermission('logs:read');
   const canReadSystemMetrics = hasPermission('monitoring:system:read');
+  const canManageAlerts = hasPermission('alerts:manage');
   const canManageDatasources = hasPermission('datasources:manage');
-  const canViewMonitoring = canReadMetrics || canReadLogs || canManageDatasources;
+  const canViewAlerts = canReadMetrics || canManageAlerts || canManageDatasources;
+  const canViewMonitoring =
+    canReadMetrics || canReadLogs || canManageAlerts || canManageDatasources;
   const monitoringAccess = useMemo<MonitoringAccess>(
-    () => ({ metrics: canReadMetrics, logs: canReadLogs }),
-    [canReadLogs, canReadMetrics],
+    () => ({
+      metrics: canReadMetrics,
+      logs: canReadLogs,
+      alerts: canViewAlerts,
+      manageAlerts: canManageAlerts,
+    }),
+    [canManageAlerts, canReadLogs, canReadMetrics, canViewAlerts],
   );
   const canViewAdmin = hasPermission('admin:dashboard:read');
   const canReadSettings = hasPermission('settings:read');
@@ -335,7 +343,8 @@ function App() {
         }
       } else if (
         (input.tab === 'metrics' && !canReadMetrics) ||
-        (input.tab === 'logs' && !canReadLogs)
+        (input.tab === 'logs' && !canReadLogs) ||
+        (input.tab === 'alerts' && !canViewAlerts)
       ) {
         return;
       }
@@ -343,9 +352,10 @@ function App() {
       setMonitoringTarget({ ...input, requestId });
       setActiveView('monitoring');
     },
-    [canReadLogs, canReadMetrics, canReadSystemMetrics],
+    [canReadLogs, canReadMetrics, canReadSystemMetrics, canViewAlerts],
   );
-  const onOpenMonitoring = canReadMetrics || canReadLogs ? handleOpenMonitoring : undefined;
+  const onOpenMonitoring =
+    canReadMetrics || canReadLogs || canViewAlerts ? handleOpenMonitoring : undefined;
 
   const handleViewChange = useCallback(
     (view: ActiveView) => {

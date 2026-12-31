@@ -3,13 +3,17 @@
  * Uses color-blind-safe geometric severity stamps and clean hairline separation.
  */
 import { useMemo, useState } from 'react';
+import { MaterialIcon } from './MaterialIcon';
 import type { AlertsPanelModel } from './panelModels';
 import { Badge, Button, EmptyState, InlineNotice, StatusBadge } from './ui';
 
 const ALERTS_PAGE_SIZE = 100;
 
-interface AlertsPanelProps {
+export interface AlertsPanelProps {
   model: AlertsPanelModel;
+  onOpenAlertsWorkspace?: () => void;
+  onSilenceDevice?: (deviceId: string) => void;
+  canManageAlerts?: boolean;
 }
 
 function severityBadge(severity: string) {
@@ -111,7 +115,12 @@ function assignStableAlertKeys(
 }
 
 /** Renders the AlertsPanel component within the UI component boundary. */
-export function AlertsPanel({ model }: AlertsPanelProps) {
+export function AlertsPanel({
+  model,
+  onOpenAlertsWorkspace,
+  onSilenceDevice,
+  canManageAlerts,
+}: AlertsPanelProps) {
   const { activeAlertCount, firingAlerts, resolvedAlerts, prometheusDiagnostics } = model;
   const [visibleFiringCount, setVisibleFiringCount] = useState(ALERTS_PAGE_SIZE);
   const [visibleResolvedCount, setVisibleResolvedCount] = useState(ALERTS_PAGE_SIZE);
@@ -152,6 +161,19 @@ export function AlertsPanel({ model }: AlertsPanelProps) {
 
   return (
     <div className="space-y-4">
+      {onOpenAlertsWorkspace && (
+        <div className="flex items-center justify-end">
+          <Button
+            size="xs"
+            variant="secondary"
+            rightIcon={<MaterialIcon name="open_in_new" size={14} />}
+            onClick={onOpenAlertsWorkspace}
+          >
+            Manage Alerts
+          </Button>
+        </div>
+      )}
+
       {prometheusDiagnostics && (
         <InlineNotice tone="error" title={prometheusDiagnostics.title}>
           {prometheusDiagnostics.detail}
@@ -187,6 +209,19 @@ export function AlertsPanel({ model }: AlertsPanelProps) {
                 <p className="text-xs leading-relaxed text-on-bg-secondary">
                   Details: {alert.summary}
                 </p>
+                {onSilenceDevice && canManageAlerts && alert.deviceId && (
+                  <div className="flex items-center justify-end pt-1">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      leftIcon={<MaterialIcon name="block" size={14} />}
+                      aria-label={`Silence alerts for ${alert.deviceLabel}`}
+                      onClick={() => onSilenceDevice(alert.deviceId)}
+                    >
+                      Silence
+                    </Button>
+                  </div>
+                )}
               </div>
             ))}
           </div>

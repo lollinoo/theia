@@ -13,6 +13,7 @@ export type WSMessageType =
   | 'metrics'
   | 'link_metrics'
   | 'alert'
+  | 'monitoring_alert_event'
   | 'prometheus_status'
   | 'polling_health_changed'
   | 'resync_required'
@@ -74,6 +75,7 @@ const wsMessageTypes: ReadonlySet<WSMessageType> = new Set<WSMessageType>([
   'metrics',
   'link_metrics',
   'alert',
+  'monitoring_alert_event',
   'prometheus_status',
   'polling_health_changed',
   'resync_required',
@@ -388,6 +390,23 @@ export interface ResyncRequiredWSMessage extends Omit<WSMessage, 'type' | 'paylo
 export interface AlertWSMessage extends Omit<WSMessage, 'type' | 'payload'> {
   type: 'alert';
   payload: AlertEnvelopePayload;
+}
+
+/** Lightweight server-pushed signal for native monitoring alert state transitions. */
+export interface MonitoringAlertEventPayload {
+  event_type?: string;
+  rule_id?: string;
+  rule_uid?: string;
+  device_id?: string;
+  severity?: string;
+  state?: string;
+  occurred_at?: string;
+}
+
+/** Describes a live monitoring alert event notification broadcast over WebSocket. */
+export interface MonitoringAlertEventWSMessage extends Omit<WSMessage, 'type' | 'payload'> {
+  type: 'monitoring_alert_event';
+  payload: MonitoringAlertEventPayload;
 }
 
 /** Describes the topology changed wsmessage contract used by the frontend domain model. */
@@ -1038,6 +1057,7 @@ export function parseWSMessage(
   | PollingHealthChangedWSMessage
   | ResyncRequiredWSMessage
   | AlertWSMessage
+  | MonitoringAlertEventWSMessage
   | TopologyChangedWSMessage
   | DeviceImportTopologyRunChangedWSMessage
   | ReadyWSMessage {
@@ -1234,6 +1254,22 @@ export function parseWSMessage(
         alerts,
       },
     } as AlertWSMessage;
+  }
+
+  if (type === 'monitoring_alert_event') {
+    const payload = isRecord(value.payload) ? value.payload : {};
+    return {
+      type,
+      payload: {
+        ...(typeof payload.event_type === 'string' ? { event_type: payload.event_type } : {}),
+        ...(typeof payload.rule_id === 'string' ? { rule_id: payload.rule_id } : {}),
+        ...(typeof payload.rule_uid === 'string' ? { rule_uid: payload.rule_uid } : {}),
+        ...(typeof payload.device_id === 'string' ? { device_id: payload.device_id } : {}),
+        ...(typeof payload.severity === 'string' ? { severity: payload.severity } : {}),
+        ...(typeof payload.state === 'string' ? { state: payload.state } : {}),
+        ...(typeof payload.occurred_at === 'string' ? { occurred_at: payload.occurred_at } : {}),
+      },
+    } as MonitoringAlertEventWSMessage;
   }
 
   if (type === 'resync_required') {

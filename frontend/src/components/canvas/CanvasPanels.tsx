@@ -160,6 +160,10 @@ export function CanvasPanels({
     () => (isAlertsPanelOpen ? buildAlertsPanelModel({ alerts, runtimeState }) : null),
     [isAlertsPanelOpen, alerts, runtimeState],
   );
+  const canOpenAlertsWorkspace = Boolean(
+    onOpenMonitoring && (monitoringAccess?.alerts ?? monitoringAccess?.metrics),
+  );
+  const canManageAlerts = Boolean(monitoringAccess?.manageAlerts);
 
   const bulkEditDeviceIds = useMemo(() => {
     if (panelContent?.type !== 'bulkEdit') return null;
@@ -277,7 +281,27 @@ export function CanvasPanels({
           }
           return <div className="text-on-bg-secondary text-sm">No data available.</div>;
         })()}
-      {isAlertsPanelOpen && alertsPanelModel && <LazyAlertsPanel model={alertsPanelModel} />}
+      {isAlertsPanelOpen && alertsPanelModel && (
+        <LazyAlertsPanel
+          model={alertsPanelModel}
+          onOpenAlertsWorkspace={
+            canOpenAlertsWorkspace
+              ? () => onOpenMonitoring?.({ tab: 'alerts', alertSubTab: 'active' })
+              : undefined
+          }
+          canManageAlerts={canManageAlerts}
+          onSilenceDevice={
+            canOpenAlertsWorkspace && canManageAlerts
+              ? (deviceId) =>
+                  onOpenMonitoring?.({
+                    tab: 'alerts',
+                    alertSubTab: 'silences',
+                    silenceDeviceId: deviceId,
+                  })
+              : undefined
+          }
+        />
+      )}
       {panelContent?.type === 'deviceDetails' &&
         (() => {
           const data = panelContent.data as { deviceId?: string } | undefined;

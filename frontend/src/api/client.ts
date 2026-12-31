@@ -19,6 +19,7 @@ export {
 } from './errors';
 export * from './grafana';
 export * from './instanceBackup';
+export * from './monitoringAlerts';
 export * from './monitoringDashboards';
 export * from './monitoringDatasources';
 export * from './monitoringLogs';

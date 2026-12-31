@@ -10,12 +10,13 @@ import {
   recordCanvasDiagnosticEvent,
   updateCanvasDiagnosticsState,
 } from '../components/canvas/canvasDiagnostics';
-import { BACKEND_SESSION_CHECK_REQUIRED_EVENT } from '../events/backend';
+import { BACKEND_SESSION_CHECK_REQUIRED_EVENT, MONITORING_ALERT_EVENT } from '../events/backend';
 import {
   type AlertDTO,
   type AlertWSMessage,
   type DeviceImportTopologyRunChangedWSMessage,
   isSafeRuntimeVersion,
+  type MonitoringAlertEventWSMessage,
   mergeRuntimeDeltaPatch,
   mergeSnapshotDelta,
   type PollingHealthPayload,
@@ -1521,6 +1522,12 @@ export function useWebSocket(
               window.dispatchEvent(
                 new CustomEvent('device-import-topology-run-changed', {
                   detail: (message as DeviceImportTopologyRunChangedWSMessage).payload,
+                }),
+              );
+            } else if (message.type === 'monitoring_alert_event') {
+              window.dispatchEvent(
+                new CustomEvent(MONITORING_ALERT_EVENT, {
+                  detail: (message as MonitoringAlertEventWSMessage).payload,
                 }),
               );
             } else if (message.type === 'topology_changed' || message.type === 'topology_delta') {

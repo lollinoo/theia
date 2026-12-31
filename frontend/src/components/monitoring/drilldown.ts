@@ -14,15 +14,19 @@ export const BUILTIN_DASHBOARD_UIDS = {
 export type BuiltinDashboardUid =
   (typeof BUILTIN_DASHBOARD_UIDS)[keyof typeof BUILTIN_DASHBOARD_UIDS];
 
-export type MonitoringTab = 'dashboards' | 'metrics' | 'logs' | 'datasources';
+export type AlertSubTab = 'active' | 'rules' | 'silences' | 'history' | 'channels';
+
+export type MonitoringTab = 'dashboards' | 'metrics' | 'logs' | 'alerts' | 'datasources';
 
 export interface MonitoringAccess {
   metrics: boolean;
   logs: boolean;
+  alerts?: boolean;
+  manageAlerts?: boolean;
 }
 
 export interface MonitoringDrilldownInput {
-  tab: 'dashboards' | 'metrics' | 'logs';
+  tab: 'dashboards' | 'metrics' | 'logs' | 'alerts';
   dashboardUid?: string;
   deviceId?: string;
   deviceIds?: string[];
@@ -35,6 +39,10 @@ export interface MonitoringDrilldownInput {
   query?: string;
   start?: string;
   end?: string;
+  alertSubTab?: AlertSubTab;
+  silenceDeviceId?: string;
+  silenceRuleId?: string;
+  silenceAreaId?: string;
 }
 
 export interface MonitoringDrilldownTarget extends MonitoringDrilldownInput {
