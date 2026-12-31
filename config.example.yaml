@@ -12,7 +12,8 @@
 #   THEIA_SESSION_TTL_MINUTES, THEIA_PASSWORD_RESET_TTL_MINUTES,
 #   THEIA_METRICS_TOKEN, THEIA_ALLOWED_ORIGINS,
 #   THEIA_ENCRYPTION_KEY_ID, THEIA_ENCRYPTION_KEYS,
-#   THEIA_VICTORIAMETRICS_URL, THEIA_VICTORIALOGS_URL, THEIA_MONITORING_*
+#   THEIA_VICTORIAMETRICS_URL, THEIA_VICTORIALOGS_URL, THEIA_MONITORING_*,
+#   THEIA_SYSLOG_*
 # =============================================================================
 
 # Address and port the HTTP server listens on.
@@ -96,6 +97,22 @@ monitoring:
   self_metrics_interval_seconds: 15
   dynamic_interface_default_regex: "(?is)^(<.*>|pppoe-.*|l2tp-.*|pptp-.*|sstp-.*|ovpn-.*)$"
   dynamic_interface_max_series: 256
+  syslog_enabled: true
+  syslog_udp_addr: ":5514"
+  syslog_tcp_addr: ":5514"
+  syslog_recv_buffer_bytes: 4194304
+  syslog_workers: 4
+  syslog_queue_capacity: 16384
+  syslog_rate_limit_per_ip: 200
+  syslog_rate_burst_per_ip: 500
+  syslog_unknown_ip_policy: "drop"
+  syslog_allowed_cidrs: ""
+  app_logs_to_victorialogs: false
+  logs_batch_size: 1000
+  logs_flush_interval_ms: 1000
+  logs_queue_capacity: 50000
+  logs_timeout_seconds: 5
+  logs_retries: 3
 
 # Deprecated: bulk_backup_limits.max_devices / max_queued_jobs and
 # THEIA_BULK_BACKUP_MAX_DEVICES / THEIA_BULK_BACKUP_MAX_QUEUED_JOBS are ignored.

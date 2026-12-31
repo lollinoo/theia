@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -28,6 +29,8 @@ const (
 	defaultDynamicInterfaceMaxLen   = 256
 	defaultDynamicInterfaceMaxLimit = 256
 	hardDynamicInterfaceMaxLimit    = 4096
+
+	maxSyslogWorkers = 64
 )
 
 // Config holds bootstrap configuration loaded from YAML / environment.
@@ -71,6 +74,22 @@ type MonitoringConfig struct {
 	SelfMetricsIntervalSeconds   int    `yaml:"self_metrics_interval_seconds" json:"self_metrics_interval_seconds,omitempty"`
 	DynamicInterfaceDefaultRegex string `yaml:"dynamic_interface_default_regex" json:"dynamic_interface_default_regex,omitempty"`
 	DynamicInterfaceMaxSeries    int    `yaml:"dynamic_interface_max_series" json:"dynamic_interface_max_series,omitempty"`
+	SyslogEnabled                bool   `yaml:"syslog_enabled" json:"syslog_enabled"`
+	SyslogUDPAddr                string `yaml:"syslog_udp_addr" json:"syslog_udp_addr,omitempty"`
+	SyslogTCPAddr                string `yaml:"syslog_tcp_addr" json:"syslog_tcp_addr,omitempty"`
+	SyslogRecvBufferBytes        int    `yaml:"syslog_recv_buffer_bytes" json:"syslog_recv_buffer_bytes,omitempty"`
+	SyslogWorkers                int    `yaml:"syslog_workers" json:"syslog_workers,omitempty"`
+	SyslogQueueCapacity          int    `yaml:"syslog_queue_capacity" json:"syslog_queue_capacity,omitempty"`
+	SyslogRateLimitPerIP         int    `yaml:"syslog_rate_limit_per_ip" json:"syslog_rate_limit_per_ip"`
+	SyslogRateBurstPerIP         int    `yaml:"syslog_rate_burst_per_ip" json:"syslog_rate_burst_per_ip"`
+	SyslogUnknownIPPolicy        string `yaml:"syslog_unknown_ip_policy" json:"syslog_unknown_ip_policy,omitempty"`
+	SyslogAllowedCIDRs           string `yaml:"syslog_allowed_cidrs" json:"syslog_allowed_cidrs,omitempty"`
+	AppLogsToVictoriaLogs        bool   `yaml:"app_logs_to_victorialogs" json:"app_logs_to_victorialogs"`
+	LogsBatchSize                int    `yaml:"logs_batch_size" json:"logs_batch_size,omitempty"`
+	LogsFlushIntervalMS          int    `yaml:"logs_flush_interval_ms" json:"logs_flush_interval_ms,omitempty"`
+	LogsQueueCapacity            int    `yaml:"logs_queue_capacity" json:"logs_queue_capacity,omitempty"`
+	LogsTimeoutSeconds           int    `yaml:"logs_timeout_seconds" json:"logs_timeout_seconds,omitempty"`
+	LogsRetries                  int    `yaml:"logs_retries" json:"logs_retries"`
 }
 
 // RemoteWriteActive reports whether native remote_write ingestion should start.
@@ -85,6 +104,28 @@ func (m MonitoringConfig) RemoteWriteEndpoint() string {
 		return ""
 	}
 	return base + "/api/v1/write"
+}
+
+// LogsWriterActive reports whether the VictoriaLogs batch writer should start.
+func (m MonitoringConfig) LogsWriterActive() bool {
+	return strings.TrimSpace(m.VictoriaLogsURL) != ""
+}
+
+// SyslogActive reports whether the native UDP/TCP syslog receiver should start.
+func (m MonitoringConfig) SyslogActive() bool {
+	if !m.SyslogEnabled || !m.LogsWriterActive() {
+		return false
+	}
+	return strings.TrimSpace(m.SyslogUDPAddr) != "" || strings.TrimSpace(m.SyslogTCPAddr) != ""
+}
+
+// VictoriaLogsInsertEndpoint returns the VictoriaLogs JSONLine ingestion URL, or "" if unset.
+func (m MonitoringConfig) VictoriaLogsInsertEndpoint() string {
+	base := strings.TrimRight(strings.TrimSpace(m.VictoriaLogsURL), "/")
+	if base == "" {
+		return ""
+	}
+	return base + "/insert/jsonline"
 }
 
 // RestoreArchiveLimits holds defensive quotas for uploaded restore archives.
@@ -152,6 +193,22 @@ func defaults() *Config {
 			SelfMetricsIntervalSeconds:   15,
 			DynamicInterfaceDefaultRegex: defaultDynamicInterfaceRegex,
 			DynamicInterfaceMaxSeries:    defaultDynamicInterfaceMaxLimit,
+			SyslogEnabled:                true,
+			SyslogUDPAddr:                ":5514",
+			SyslogTCPAddr:                ":5514",
+			SyslogRecvBufferBytes:        4 << 20,
+			SyslogWorkers:                4,
+			SyslogQueueCapacity:          16384,
+			SyslogRateLimitPerIP:         200,
+			SyslogRateBurstPerIP:         500,
+			SyslogUnknownIPPolicy:        "drop",
+			SyslogAllowedCIDRs:           "",
+			AppLogsToVictoriaLogs:        false,
+			LogsBatchSize:                1000,
+			LogsFlushIntervalMS:          1000,
+			LogsQueueCapacity:            50000,
+			LogsTimeoutSeconds:           5,
+			LogsRetries:                  3,
 		},
 	}
 }
@@ -671,6 +728,102 @@ func applyMonitoringEnv(cfg *Config) error {
 		}
 		cfg.Monitoring.DynamicInterfaceMaxSeries = parsed
 	}
+	if v := strings.TrimSpace(os.Getenv("THEIA_SYSLOG_ENABLED")); v != "" {
+		parsed, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("parsing THEIA_SYSLOG_ENABLED: %w", err)
+		}
+		cfg.Monitoring.SyslogEnabled = parsed
+	}
+	if v, ok := os.LookupEnv("THEIA_SYSLOG_UDP_ADDR"); ok {
+		cfg.Monitoring.SyslogUDPAddr = strings.TrimSpace(v)
+	}
+	if v, ok := os.LookupEnv("THEIA_SYSLOG_TCP_ADDR"); ok {
+		cfg.Monitoring.SyslogTCPAddr = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("THEIA_SYSLOG_RECV_BUFFER_BYTES"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_SYSLOG_RECV_BUFFER_BYTES", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.SyslogRecvBufferBytes = parsed
+	}
+	if v := os.Getenv("THEIA_SYSLOG_WORKERS"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_SYSLOG_WORKERS", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.SyslogWorkers = parsed
+	}
+	if v := os.Getenv("THEIA_SYSLOG_QUEUE_CAPACITY"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_SYSLOG_QUEUE_CAPACITY", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.SyslogQueueCapacity = parsed
+	}
+	if v := os.Getenv("THEIA_SYSLOG_RATE_LIMIT_PER_IP"); v != "" {
+		parsed, err := parseNonNegativeEnvInt("THEIA_SYSLOG_RATE_LIMIT_PER_IP", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.SyslogRateLimitPerIP = parsed
+	}
+	if v := os.Getenv("THEIA_SYSLOG_RATE_BURST_PER_IP"); v != "" {
+		parsed, err := parseNonNegativeEnvInt("THEIA_SYSLOG_RATE_BURST_PER_IP", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.SyslogRateBurstPerIP = parsed
+	}
+	if v := strings.TrimSpace(os.Getenv("THEIA_SYSLOG_UNKNOWN_IP_POLICY")); v != "" {
+		cfg.Monitoring.SyslogUnknownIPPolicy = v
+	}
+	if v, ok := os.LookupEnv("THEIA_SYSLOG_ALLOWED_CIDRS"); ok {
+		cfg.Monitoring.SyslogAllowedCIDRs = strings.TrimSpace(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("THEIA_MONITORING_APP_LOGS_ENABLED")); v != "" {
+		parsed, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("parsing THEIA_MONITORING_APP_LOGS_ENABLED: %w", err)
+		}
+		cfg.Monitoring.AppLogsToVictoriaLogs = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_LOGS_BATCH_SIZE"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_MONITORING_LOGS_BATCH_SIZE", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.LogsBatchSize = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_LOGS_FLUSH_INTERVAL_MS"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_MONITORING_LOGS_FLUSH_INTERVAL_MS", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.LogsFlushIntervalMS = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_LOGS_QUEUE_CAPACITY"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_MONITORING_LOGS_QUEUE_CAPACITY", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.LogsQueueCapacity = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_LOGS_TIMEOUT_SECONDS"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_MONITORING_LOGS_TIMEOUT_SECONDS", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.LogsTimeoutSeconds = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_LOGS_RETRIES"); v != "" {
+		parsed, err := parseNonNegativeEnvInt("THEIA_MONITORING_LOGS_RETRIES", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.LogsRetries = parsed
+	}
 	return nil
 }
 
@@ -714,6 +867,85 @@ func validateMonitoringConfig(cfg *Config) error {
 	}
 	if cfg.Monitoring.DynamicInterfaceMaxSeries < 1 || cfg.Monitoring.DynamicInterfaceMaxSeries > hardDynamicInterfaceMaxLimit {
 		return fmt.Errorf("monitoring.dynamic_interface_max_series must be between 1 and %d", hardDynamicInterfaceMaxLimit)
+	}
+	cfg.Monitoring.SyslogUDPAddr = strings.TrimSpace(cfg.Monitoring.SyslogUDPAddr)
+	if err := validateOptionalHostPort("monitoring.syslog_udp_addr", cfg.Monitoring.SyslogUDPAddr); err != nil {
+		return err
+	}
+	cfg.Monitoring.SyslogTCPAddr = strings.TrimSpace(cfg.Monitoring.SyslogTCPAddr)
+	if err := validateOptionalHostPort("monitoring.syslog_tcp_addr", cfg.Monitoring.SyslogTCPAddr); err != nil {
+		return err
+	}
+	if err := validatePositiveInt("monitoring.syslog_recv_buffer_bytes", cfg.Monitoring.SyslogRecvBufferBytes); err != nil {
+		return err
+	}
+	if cfg.Monitoring.SyslogWorkers < 1 || cfg.Monitoring.SyslogWorkers > maxSyslogWorkers {
+		return fmt.Errorf("monitoring.syslog_workers must be between 1 and %d", maxSyslogWorkers)
+	}
+	if err := validatePositiveInt("monitoring.syslog_queue_capacity", cfg.Monitoring.SyslogQueueCapacity); err != nil {
+		return err
+	}
+	if cfg.Monitoring.SyslogRateLimitPerIP < 0 {
+		return fmt.Errorf("monitoring.syslog_rate_limit_per_ip must be non-negative")
+	}
+	if cfg.Monitoring.SyslogRateBurstPerIP < 0 {
+		return fmt.Errorf("monitoring.syslog_rate_burst_per_ip must be non-negative")
+	}
+	cfg.Monitoring.SyslogUnknownIPPolicy = strings.ToLower(strings.TrimSpace(cfg.Monitoring.SyslogUnknownIPPolicy))
+	switch cfg.Monitoring.SyslogUnknownIPPolicy {
+	case "drop", "allowlist":
+	default:
+		return fmt.Errorf("monitoring.syslog_unknown_ip_policy must be either drop or allowlist")
+	}
+	cfg.Monitoring.SyslogAllowedCIDRs = strings.TrimSpace(cfg.Monitoring.SyslogAllowedCIDRs)
+	if err := validateCIDRList("monitoring.syslog_allowed_cidrs", cfg.Monitoring.SyslogAllowedCIDRs); err != nil {
+		return err
+	}
+	if err := validatePositiveInt("monitoring.logs_batch_size", cfg.Monitoring.LogsBatchSize); err != nil {
+		return err
+	}
+	if err := validatePositiveInt("monitoring.logs_flush_interval_ms", cfg.Monitoring.LogsFlushIntervalMS); err != nil {
+		return err
+	}
+	if err := validatePositiveInt("monitoring.logs_queue_capacity", cfg.Monitoring.LogsQueueCapacity); err != nil {
+		return err
+	}
+	if err := validatePositiveInt("monitoring.logs_timeout_seconds", cfg.Monitoring.LogsTimeoutSeconds); err != nil {
+		return err
+	}
+	if cfg.Monitoring.LogsRetries < 0 {
+		return fmt.Errorf("monitoring.logs_retries must be non-negative")
+	}
+	return nil
+}
+
+func validateOptionalHostPort(name, addr string) error {
+	if addr == "" {
+		return nil
+	}
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("%s must be a valid host:port address: %w", name, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 0 || port > 65535 {
+		return fmt.Errorf("%s must have a valid numeric port (0-65535)", name)
+	}
+	return nil
+}
+
+func validateCIDRList(name, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	for _, part := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			return fmt.Errorf("%s contains an empty CIDR entry", name)
+		}
+		if _, err := netip.ParsePrefix(entry); err != nil {
+			return fmt.Errorf("%s contains invalid CIDR %q: %w", name, entry, err)
+		}
 	}
 	return nil
 }

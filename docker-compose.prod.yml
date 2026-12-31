@@ -49,6 +49,9 @@ services:
     image: ghcr.io/lollinoo/theia-backend:${IMAGE_TAG:-latest}
     container_name: theia-backend
     restart: unless-stopped
+    ports:
+      - "${SYSLOG_BIND_ADDR:-127.0.0.1}:${SYSLOG_UDP_PORT:-5514}:5514/udp"
+      - "${SYSLOG_BIND_ADDR:-127.0.0.1}:${SYSLOG_TCP_PORT:-5514}:5514/tcp"
     networks:
       - theia-net
     volumes:

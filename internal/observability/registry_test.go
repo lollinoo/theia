@@ -5,6 +5,7 @@ package observability
 import (
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -273,4 +274,140 @@ func TestRegistryRemoteWriteMetricsAndMarshalExposition(t *testing.T) {
 	assertContainsMetric(t, body, `theia_remote_write_flush_duration_seconds_count{result="timeout"} 1`)
 	assertContainsMetric(t, body, `theia_remote_write_batch_bytes_count 1`)
 	assertContainsMetric(t, body, `theia_remote_write_batch_bytes_sum 4096`)
+}
+
+func TestRegistrySyslogAndVictoriaLogsMetricsAndSnapshotCloning(t *testing.T) {
+	registry := NewRegistry()
+
+	// Verify blank labels, zero counts, and negative gauges/durations are guarded.
+	registry.IncSyslogPacketsReceived("  ")
+	registry.IncSyslogMessagesParsed("")
+	registry.IncSyslogMessagesDropped(" ")
+	registry.AddVictoriaLogsEntriesWritten(0)
+	registry.AddVictoriaLogsEntriesDropped("", 5)
+	registry.AddVictoriaLogsEntriesDropped("queue_full", 0)
+	registry.SetVictoriaLogsQueueDepth(-10)
+	registry.SetVictoriaLogsQueueCapacity(-1)
+	registry.ObserveVictoriaLogsFlush("", time.Second)
+	if registry.victoriaLogsQueueDepth != 0 || registry.victoriaLogsQueueCapacity != 0 {
+		t.Fatalf("negative queue gauges not clamped: depth=%v capacity=%v", registry.victoriaLogsQueueDepth, registry.victoriaLogsQueueCapacity)
+	}
+
+	registry.IncSyslogPacketsReceived("udp")
+	registry.IncSyslogPacketsReceived("tcp")
+	registry.IncSyslogMessagesParsed("routeros")
+	registry.IncSyslogMessagesDropped("rate_limited")
+	registry.AddVictoriaLogsEntriesWritten(120)
+	registry.AddVictoriaLogsEntriesDropped("queue_full", 7)
+	registry.SetVictoriaLogsQueueDepth(19)
+	registry.SetVictoriaLogsQueueCapacity(50000)
+	registry.ObserveVictoriaLogsFlush("success", 125*time.Millisecond)
+	registry.ObserveVictoriaLogsFlush("error", -5*time.Millisecond)
+
+	assertAllNine := func(t *testing.T, body string) {
+		t.Helper()
+		for _, needle := range []string{
+			`# HELP theia_syslog_packets_received_total `,
+			`# TYPE theia_syslog_packets_received_total counter`,
+			`theia_syslog_packets_received_total{proto="tcp"} 1`,
+			`theia_syslog_packets_received_total{proto="udp"} 1`,
+			`# HELP theia_syslog_messages_parsed_total `,
+			`# TYPE theia_syslog_messages_parsed_total counter`,
+			`theia_syslog_messages_parsed_total{format="routeros"} 1`,
+			`# HELP theia_syslog_messages_dropped_total `,
+			`# TYPE theia_syslog_messages_dropped_total counter`,
+			`theia_syslog_messages_dropped_total{reason="rate_limited"} 1`,
+			`# HELP theia_victorialogs_entries_written_total `,
+			`# TYPE theia_victorialogs_entries_written_total counter`,
+			`theia_victorialogs_entries_written_total 120`,
+			`# HELP theia_victorialogs_entries_dropped_total `,
+			`# TYPE theia_victorialogs_entries_dropped_total counter`,
+			`theia_victorialogs_entries_dropped_total{reason="queue_full"} 7`,
+			`# HELP theia_victorialogs_queue_depth `,
+			`# TYPE theia_victorialogs_queue_depth gauge`,
+			`theia_victorialogs_queue_depth 19`,
+			`# HELP theia_victorialogs_queue_capacity `,
+			`# TYPE theia_victorialogs_queue_capacity gauge`,
+			`theia_victorialogs_queue_capacity 50000`,
+			`# HELP theia_victorialogs_flush_total `,
+			`# TYPE theia_victorialogs_flush_total counter`,
+			`theia_victorialogs_flush_total{result="error"} 1`,
+			`theia_victorialogs_flush_total{result="success"} 1`,
+			`# HELP theia_victorialogs_flush_duration_seconds `,
+			`# TYPE theia_victorialogs_flush_duration_seconds histogram`,
+			`theia_victorialogs_flush_duration_seconds_bucket{result="success",le="0.25"} 1`,
+			`theia_victorialogs_flush_duration_seconds_bucket{result="success",le="+Inf"} 1`,
+			`theia_victorialogs_flush_duration_seconds_count{result="success"} 1`,
+			`theia_victorialogs_flush_duration_seconds_sum{result="success"} 0.125`,
+			`theia_victorialogs_flush_duration_seconds_count{result="error"} 1`,
+			`theia_victorialogs_flush_duration_seconds_sum{result="error"} 0`,
+		} {
+			assertContainsMetric(t, body, needle)
+		}
+	}
+
+	assertAllNine(t, string(registry.MarshalPrometheus()))
+
+	rawExposition, err := MarshalExposition(registry)
+	if err != nil {
+		t.Fatalf("MarshalExposition() error = %v", err)
+	}
+	exposition := string(rawExposition)
+	assertContainsMetric(t, exposition, `go_goroutines`)
+	assertAllNine(t, exposition)
+
+	// snapshotForScrape() must release the live lock and isolate all 9 metrics from subsequent mutations.
+	snap := registry.snapshotForScrape()
+	if !registry.mu.TryLock() {
+		t.Fatal("snapshotForScrape kept live registry locked")
+	}
+	registry.mu.Unlock()
+
+	registry.IncSyslogPacketsReceived("udp")
+	registry.IncSyslogMessagesParsed("rfc5424")
+	registry.IncSyslogMessagesDropped("unknown_ip")
+	registry.AddVictoriaLogsEntriesWritten(999)
+	registry.AddVictoriaLogsEntriesDropped("queue_full", 50)
+	registry.SetVictoriaLogsQueueDepth(88)
+	registry.SetVictoriaLogsQueueCapacity(99999)
+	registry.ObserveVictoriaLogsFlush("success", 2*time.Second)
+	registry.ObserveVictoriaLogsFlush("timeout", 5*time.Second)
+
+	assertAllNine(t, string(snap.MarshalPrometheus()))
+	if snap.syslogPacketsReceived["udp"] != 1 ||
+		snap.syslogMessagesParsed["rfc5424"] != 0 ||
+		snap.syslogMessagesDropped["unknown_ip"] != 0 ||
+		snap.victoriaLogsEntriesWritten != 120 ||
+		snap.victoriaLogsEntriesDropped["queue_full"] != 7 ||
+		snap.victoriaLogsQueueDepth != 19 ||
+		snap.victoriaLogsQueueCapacity != 50000 ||
+		snap.victoriaLogsFlushTotal["success"] != 1 ||
+		snap.victoriaLogsFlushTotal["timeout"] != 0 ||
+		snap.victoriaLogsFlushDuration["success"].count != 1 ||
+		snap.victoriaLogsFlushDuration["success"].sum != 0.125 {
+		t.Fatal("snapshot shares mutable syslog/victorialogs metric state with live registry")
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			registry.IncSyslogPacketsReceived("udp")
+			registry.IncSyslogMessagesParsed("routeros")
+			registry.IncSyslogMessagesDropped("queue_full")
+			registry.AddVictoriaLogsEntriesWritten(1)
+			registry.AddVictoriaLogsEntriesDropped("queue_full", 1)
+			registry.SetVictoriaLogsQueueDepth(5)
+			registry.SetVictoriaLogsQueueCapacity(100)
+			registry.ObserveVictoriaLogsFlush("success", time.Millisecond)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			_ = registry.MarshalPrometheus()
+		}
+	}()
+	wg.Wait()
 }

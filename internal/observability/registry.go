@@ -250,6 +250,15 @@ type Registry struct {
 	remoteWriteFlushTotal             map[string]uint64
 	remoteWriteFlushDuration          map[string]*histogram
 	remoteWriteBatchBytes             *histogram
+	syslogPacketsReceived             map[string]uint64
+	syslogMessagesParsed              map[string]uint64
+	syslogMessagesDropped             map[string]uint64
+	victoriaLogsEntriesWritten        uint64
+	victoriaLogsEntriesDropped        map[string]uint64
+	victoriaLogsQueueDepth            float64
+	victoriaLogsQueueCapacity         float64
+	victoriaLogsFlushTotal            map[string]uint64
+	victoriaLogsFlushDuration         map[string]*histogram
 }
 
 // NewRegistry constructs registry state for the package.
@@ -328,6 +337,12 @@ func NewRegistry() *Registry {
 		remoteWriteFlushTotal:      make(map[string]uint64),
 		remoteWriteFlushDuration:   make(map[string]*histogram),
 		remoteWriteBatchBytes:      newHistogram(payloadBucketsBytes),
+		syslogPacketsReceived:      make(map[string]uint64),
+		syslogMessagesParsed:       make(map[string]uint64),
+		syslogMessagesDropped:      make(map[string]uint64),
+		victoriaLogsEntriesDropped: make(map[string]uint64),
+		victoriaLogsFlushTotal:     make(map[string]uint64),
+		victoriaLogsFlushDuration:  make(map[string]*histogram),
 	}
 }
 
@@ -751,6 +766,51 @@ func (r *Registry) MarshalPrometheus() []byte {
 		"theia_remote_write_batch_bytes",
 		"Compressed payload size in bytes of flushed remote_write batches.",
 		[]histogramRow{{value: r.remoteWriteBatchBytes.snapshot()}},
+	)
+	writeCounterVec(&b,
+		"theia_syslog_packets_received_total",
+		"Total syslog packets or frames received by transport protocol.",
+		sortedStringCounterRows("proto", r.syslogPacketsReceived),
+	)
+	writeCounterVec(&b,
+		"theia_syslog_messages_parsed_total",
+		"Total syslog messages parsed successfully by detected format.",
+		sortedStringCounterRows("format", r.syslogMessagesParsed),
+	)
+	writeCounterVec(&b,
+		"theia_syslog_messages_dropped_total",
+		"Total syslog messages or connections dropped by bounded reason.",
+		sortedStringCounterRows("reason", r.syslogMessagesDropped),
+	)
+	writeCounterSingle(&b,
+		"theia_victorialogs_entries_written_total",
+		"Total log entries accepted by the VictoriaLogs ingestion endpoint with HTTP 2xx.",
+		r.victoriaLogsEntriesWritten,
+	)
+	writeCounterVec(&b,
+		"theia_victorialogs_entries_dropped_total",
+		"Total log entries dropped by bounded reason before or during VictoriaLogs ingestion.",
+		sortedStringCounterRows("reason", r.victoriaLogsEntriesDropped),
+	)
+	writeGaugeSingle(&b,
+		"theia_victorialogs_queue_depth",
+		"Current number of log entries buffered for VictoriaLogs ingestion.",
+		r.victoriaLogsQueueDepth,
+	)
+	writeGaugeSingle(&b,
+		"theia_victorialogs_queue_capacity",
+		"Configured entry capacity of the VictoriaLogs ingestion queue.",
+		r.victoriaLogsQueueCapacity,
+	)
+	writeCounterVec(&b,
+		"theia_victorialogs_flush_total",
+		"Total VictoriaLogs batch flushes by result.",
+		sortedStringCounterRows("result", r.victoriaLogsFlushTotal),
+	)
+	writeHistogramVec(&b,
+		"theia_victorialogs_flush_duration_seconds",
+		"VictoriaLogs batch flush latency by result.",
+		sortedStringHistogramRows("result", r.victoriaLogsFlushDuration),
 	)
 
 	return []byte(b.String())
@@ -1516,6 +1576,100 @@ func (r *Registry) ObserveRemoteWriteFlush(result string, d time.Duration, batch
 	if batchBytes > 0 {
 		r.remoteWriteBatchBytes.observe(float64(batchBytes))
 	}
+}
+
+// IncSyslogPacketsReceived increments received syslog packets/frames for a transport protocol.
+func (r *Registry) IncSyslogPacketsReceived(proto string) {
+	proto = strings.TrimSpace(proto)
+	if proto == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.syslogPacketsReceived[proto]++
+}
+
+// IncSyslogMessagesParsed increments parsed syslog messages for a detected format.
+func (r *Registry) IncSyslogMessagesParsed(format string) {
+	format = strings.TrimSpace(format)
+	if format == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.syslogMessagesParsed[format]++
+}
+
+// IncSyslogMessagesDropped increments dropped syslog messages for a bounded reason.
+func (r *Registry) IncSyslogMessagesDropped(reason string) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.syslogMessagesDropped[reason]++
+}
+
+// SetVictoriaLogsQueueDepth records the current number of buffered VictoriaLogs entries.
+func (r *Registry) SetVictoriaLogsQueueDepth(depth int) {
+	if depth < 0 {
+		depth = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.victoriaLogsQueueDepth = float64(depth)
+}
+
+// SetVictoriaLogsQueueCapacity records the configured VictoriaLogs queue capacity.
+func (r *Registry) SetVictoriaLogsQueueCapacity(capacity int) {
+	if capacity < 0 {
+		capacity = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.victoriaLogsQueueCapacity = float64(capacity)
+}
+
+// AddVictoriaLogsEntriesWritten adds accepted VictoriaLogs log entries.
+func (r *Registry) AddVictoriaLogsEntriesWritten(count uint64) {
+	if count == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.victoriaLogsEntriesWritten += count
+}
+
+// AddVictoriaLogsEntriesDropped adds dropped VictoriaLogs log entries for a bounded reason.
+func (r *Registry) AddVictoriaLogsEntriesDropped(reason string, count uint64) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" || count == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.victoriaLogsEntriesDropped[reason] += count
+}
+
+// ObserveVictoriaLogsFlush records one VictoriaLogs batch flush outcome and latency.
+func (r *Registry) ObserveVictoriaLogsFlush(result string, d time.Duration) {
+	result = strings.TrimSpace(result)
+	if result == "" {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.victoriaLogsFlushTotal[result]++
+	h, ok := r.victoriaLogsFlushDuration[result]
+	if !ok {
+		h = newHistogram(durationBucketsSeconds)
+		r.victoriaLogsFlushDuration[result] = h
+	}
+	h.observe(d.Seconds())
 }
 
 func newHistogram(buckets []float64) *histogram {

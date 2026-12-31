@@ -74,6 +74,15 @@ func (r *Registry) snapshotForScrape() *Registry {
 		remoteWriteFlushTotal:             maps.Clone(r.remoteWriteFlushTotal),
 		remoteWriteFlushDuration:          cloneHistogramMap(r.remoteWriteFlushDuration),
 		remoteWriteBatchBytes:             cloneHistogram(r.remoteWriteBatchBytes),
+		syslogPacketsReceived:             maps.Clone(r.syslogPacketsReceived),
+		syslogMessagesParsed:              maps.Clone(r.syslogMessagesParsed),
+		syslogMessagesDropped:             maps.Clone(r.syslogMessagesDropped),
+		victoriaLogsEntriesWritten:        r.victoriaLogsEntriesWritten,
+		victoriaLogsEntriesDropped:        maps.Clone(r.victoriaLogsEntriesDropped),
+		victoriaLogsQueueDepth:            r.victoriaLogsQueueDepth,
+		victoriaLogsQueueCapacity:         r.victoriaLogsQueueCapacity,
+		victoriaLogsFlushTotal:            maps.Clone(r.victoriaLogsFlushTotal),
+		victoriaLogsFlushDuration:         cloneHistogramMap(r.victoriaLogsFlushDuration),
 	}
 }
 
