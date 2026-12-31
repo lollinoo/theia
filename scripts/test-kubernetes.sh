@@ -34,7 +34,9 @@ kubectl --context "$context" taint node "$cluster_name-control-plane" node-role.
 docker build --pull --target production -t theia-managed-backend:local .
 docker build --pull --target production -f Dockerfile.frontend -t theia-managed-frontend:local frontend
 docker pull postgres:18-bookworm
-docker save theia-managed-backend:local theia-managed-frontend:local postgres:18-bookworm -o "$test_root/images.tar"
+docker pull victoriametrics/victoria-metrics:v1.159.0
+docker pull victoriametrics/victoria-logs:v1.57.0
+docker save theia-managed-backend:local theia-managed-frontend:local postgres:18-bookworm victoriametrics/victoria-metrics:v1.159.0 victoriametrics/victoria-logs:v1.57.0 -o "$test_root/images.tar"
 # Explicit platform avoids importing absent ARM manifests from Docker's image store.
 while IFS= read -r test_node; do
   docker exec --privileged -i "$test_node" ctr -n k8s.io images import --platform linux/amd64 --snapshotter overlayfs - < "$test_root/images.tar"
@@ -45,7 +47,19 @@ pathlib.Path(sys.argv[1]).unlink()
 PY
 go build -o "$test_root/theia-admin" ./cmd/theia-admin
 image_args=(-backend-image theia-managed-backend:local -frontend-image theia-managed-frontend:local)
+verify_monitoring_k8s() {
+  local ns=$1
+  kubectl --context "$context" -n "$ns" rollout status deployment/theia-victoriametrics --timeout=180s
+  kubectl --context "$context" -n "$ns" rollout status deployment/theia-victorialogs --timeout=180s
+  for pvc in theia-victoriametrics theia-victorialogs; do
+    [[ $(kubectl --context "$context" -n "$ns" get pvc "$pvc" -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}') == keep ]]
+  done
+  for svc in theia-victoriametrics theia-victorialogs theia-syslog; do
+    kubectl --context "$context" -n "$ns" get service "$svc" >/dev/null
+  done
+}
 "$test_root/theia-admin" install -platform kubernetes -dir "$test_root/source" -kube-context "$context" -namespace theia-source -name theia -hostname theia.test -tls-secret theia-tls -release v0.0.0-test "${image_args[@]}" > "$test_root/install.log" 2>&1
+verify_monitoring_k8s theia-source
 kubectl --context "$context" -n theia-source exec deployment/theia-backend -c backend -- theia instance status > "$test_root/expected.json"
 [[ -z $(kubectl --context "$context" -n theia-source get secret theia-bootstrap --ignore-not-found -o name) ]]
 forward() {
@@ -93,6 +107,7 @@ if kubectl --context "$context" -n theia-source exec deployment/theia-backend -c
 "$test_root/theia-admin" rotate-operational -dir "$test_root/source" > "$test_root/operational.log" 2>&1
 "$test_root/theia-admin" rotate-recovery -dir "$test_root/source" -recovery-file "$test_root/recovery.txt" -output "$test_root/history.txt" > "$test_root/recovery.log" 2>&1
 "$test_root/theia-admin" restore -platform kubernetes -dir "$test_root/replacement" -kube-context "$context" -namespace theia-replacement -name theia -hostname theia.test -tls-secret theia-tls -release v0.0.1-test -archive "$test_root/instance.age" -recovery-file "$test_root/history.txt" "${image_args[@]}" > "$test_root/restore.log" 2>&1
+verify_monitoring_k8s theia-replacement
 forward theia-replacement
 THEIA_MANAGED_URL="http://127.0.0.1:$test_port" frontend/node_modules/.bin/playwright test --config frontend/playwright.managed.config.ts
 kubectl --context "$context" -n theia-replacement exec deployment/theia-backend -c backend -- theia instance status > "$test_root/restored.json"

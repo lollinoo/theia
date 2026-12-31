@@ -64,6 +64,8 @@ func TestLegacyImportIntegration(t *testing.T) {
 	c.FrontendImage = "theia-managed-frontend:local"
 	c.HTTPPort = freeDeploymentPort(t)
 	c.HTTPSPort = freeDeploymentPort(t)
+	c.SyslogUDPPort = IntPtr(0)
+	c.SyslogTCPPort = IntPtr(0)
 	recovery := filepath.Join(root, "recovery.txt")
 	if err := a.Import(ctx, ImportOptions{Config: c, ComposeFile: originalFile, RecoveryOutput: recovery}); err != nil {
 		for _, line := range strings.Split(logs.String(), "\n") {

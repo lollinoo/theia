@@ -2,6 +2,8 @@
 {{- $name := .Release.Name -}}
 {{- $claim := default (printf "%s-instance" $name) .Values.persistence.claimName -}}
 {{- $pgclaim := default (printf "%s-postgres" $name) .Values.postgres.claimName -}}
+{{- $vmclaim := default (printf "%s-victoriametrics" $name) .Values.monitoring.victoriaMetrics.claimName -}}
+{{- $vlclaim := default (printf "%s-victorialogs" $name) .Values.monitoring.victoriaLogs.claimName -}}
 {{- $backend := required "backendImage must be a pinned release image" .Values.backendImage -}}
 {{- $frontend := required "frontendImage must be a pinned release image" .Values.frontendImage -}}
 {{- $release := required "releaseTag is required" .Values.releaseTag -}}
@@ -94,6 +96,150 @@ spec:
   ports: [{port: 5432, targetPort: postgres}]
 ---
 {{- end }}
+{{- if .Values.monitoring.enabled }}
+{{- if not .Values.monitoring.victoriaMetrics.claimName }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $vmclaim }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if .Values.monitoring.victoriaMetrics.storageClass }}
+  storageClassName: {{ .Values.monitoring.victoriaMetrics.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.monitoring.victoriaMetrics.size }}
+---
+{{- end }}
+{{- if not .Values.monitoring.victoriaLogs.claimName }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $vlclaim }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if .Values.monitoring.victoriaLogs.storageClass }}
+  storageClassName: {{ .Values.monitoring.victoriaLogs.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.monitoring.victoriaLogs.size }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-victoriametrics
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: {{ $name }}-victoriametrics}
+  template:
+    metadata:
+      labels: {app: {{ $name }}-victoriametrics}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/os: linux}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: victoriametrics
+          image: {{ .Values.monitoring.victoriaMetrics.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args:
+            - -storageDataPath=/victoria-metrics-data
+            - {{ printf "-retentionPeriod=%s" (default "90d" .Values.monitoring.metricsRetention) | quote }}
+          ports: [{name: http, containerPort: 8428}]
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 15
+          volumeMounts:
+            - {name: data, mountPath: /victoria-metrics-data}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: {{ $vmclaim }}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-victoriametrics
+spec:
+  type: ClusterIP
+  selector: {app: {{ $name }}-victoriametrics}
+  ports: [{name: http, port: 8428, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-victorialogs
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: {{ $name }}-victorialogs}
+  template:
+    metadata:
+      labels: {app: {{ $name }}-victorialogs}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/os: linux}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: victorialogs
+          image: {{ .Values.monitoring.victoriaLogs.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args:
+            - -storageDataPath=/victoria-logs-data
+            - {{ printf "-retentionPeriod=%s" (default "90d" .Values.monitoring.logsRetention) | quote }}
+          ports: [{name: http, containerPort: 9428}]
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 15
+          volumeMounts:
+            - {name: data, mountPath: /victoria-logs-data}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: {{ $vlclaim }}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-victorialogs
+spec:
+  type: ClusterIP
+  selector: {app: {{ $name }}-victorialogs}
+  ports: [{name: http, port: 9428, targetPort: http}]
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -151,6 +297,14 @@ spec:
             - {name: THEIA_DEPLOYMENT_ENV, value: production}
             - {name: THEIA_RELEASE_TAG, value: {{ $release | quote }}}
             - {name: THEIA_ALLOWED_ORIGINS, value: {{ printf "https://%s" .Values.ingress.hostname | quote }}}
+            {{- if .Values.monitoring.enabled }}
+            - {name: THEIA_VICTORIAMETRICS_URL, value: {{ printf "http://%s-victoriametrics:8428" $name | quote }}}
+            - {name: THEIA_VICTORIALOGS_URL, value: {{ printf "http://%s-victorialogs:9428" $name | quote }}}
+            - {name: THEIA_MONITORING_METRICS_RETENTION, value: {{ default "90d" .Values.monitoring.metricsRetention | quote }}}
+            - {name: THEIA_MONITORING_LOGS_RETENTION, value: {{ default "90d" .Values.monitoring.logsRetention | quote }}}
+            - {name: THEIA_SYSLOG_UDP_ADDR, value: ':5514'}
+            - {name: THEIA_SYSLOG_TCP_ADDR, value: ':5514'}
+            {{- end }}
           volumeMounts: &backendMounts
             - {name: instance, mountPath: /persist}
       containers:
@@ -159,7 +313,12 @@ spec:
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: [theia]
           env: *backendEnv
-          ports: [{name: http, containerPort: 8080}]
+          ports:
+            - {name: http, containerPort: 8080}
+            {{- if .Values.monitoring.enabled }}
+            - {name: syslog-udp, containerPort: 5514, protocol: UDP}
+            - {name: syslog-tcp, containerPort: 5514, protocol: TCP}
+            {{- end }}
           startupProbe:
             httpGet: {path: /readyz, port: http}
             failureThreshold: 60
@@ -188,6 +347,23 @@ metadata:
 spec:
   selector: {app: {{ $name }}-backend}
   ports: [{port: 8080, targetPort: http}]
+{{- if and .Values.monitoring.enabled (or (gt (int .Values.monitoring.syslog.udpPort) 0) (gt (int .Values.monitoring.syslog.tcpPort) 0)) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-syslog
+spec:
+  type: {{ default "ClusterIP" .Values.monitoring.syslog.serviceType }}
+  selector: {app: {{ $name }}-backend}
+  ports:
+    {{- if gt (int .Values.monitoring.syslog.udpPort) 0 }}
+    - {name: syslog-udp, port: {{ int .Values.monitoring.syslog.udpPort }}, targetPort: syslog-udp, protocol: UDP}
+    {{- end }}
+    {{- if gt (int .Values.monitoring.syslog.tcpPort) 0 }}
+    - {name: syslog-tcp, port: {{ int .Values.monitoring.syslog.tcpPort }}, targetPort: syslog-tcp, protocol: TCP}
+    {{- end }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

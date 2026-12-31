@@ -21,24 +21,88 @@ import (
 // KubernetesConfig contains only coordinates. Kubernetes PVC state remains
 // authoritative; the host does not keep a second mutable copy of its secrets.
 type KubernetesConfig struct {
-	Name             string `json:"name"`
-	Namespace        string `json:"namespace"`
-	Context          string `json:"context"`
-	Release          string `json:"release"`
-	BackendImage     string `json:"backend_image"`
-	FrontendImage    string `json:"frontend_image"`
-	Hostname         string `json:"hostname"`
-	IngressClass     string `json:"ingress_class"`
-	TLSSecret        string `json:"tls_secret"`
-	StorageClass     string `json:"storage_class"`
-	StorageSize      string `json:"storage_size"`
-	ExternalPostgres bool   `json:"external_postgres"`
-	DisableIngress   bool   `json:"disable_ingress,omitempty"`
-	PrepareRestore   bool   `json:"prepare_restore,omitempty"`
-	TrustedProxies   string `json:"trusted_proxies,omitempty"`
+	Name                 string `json:"name"`
+	Namespace            string `json:"namespace"`
+	Context              string `json:"context"`
+	Release              string `json:"release"`
+	BackendImage         string `json:"backend_image"`
+	FrontendImage        string `json:"frontend_image"`
+	Hostname             string `json:"hostname"`
+	IngressClass         string `json:"ingress_class"`
+	TLSSecret            string `json:"tls_secret"`
+	StorageClass         string `json:"storage_class"`
+	StorageSize          string `json:"storage_size"`
+	ExternalPostgres     bool   `json:"external_postgres"`
+	DisableIngress       bool   `json:"disable_ingress,omitempty"`
+	PrepareRestore       bool   `json:"prepare_restore,omitempty"`
+	TrustedProxies       string `json:"trusted_proxies,omitempty"`
+	MonitoringDisabled   bool   `json:"monitoring_disabled,omitempty"`
+	VictoriaMetricsImage string `json:"victoriametrics_image,omitempty"`
+	VictoriaLogsImage    string `json:"victorialogs_image,omitempty"`
+	MetricsRetention     string `json:"metrics_retention,omitempty"`
+	LogsRetention        string `json:"logs_retention,omitempty"`
+	SyslogUDPPort        *int   `json:"syslog_udp_port,omitempty"`
+	SyslogTCPPort        *int   `json:"syslog_tcp_port,omitempty"`
+	SyslogServiceType    string `json:"syslog_service_type,omitempty"`
 }
 
 var kubernetesName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// EffectiveVictoriaMetricsImage returns the configured VictoriaMetrics image or the pinned default.
+func (c KubernetesConfig) EffectiveVictoriaMetricsImage() string {
+	if c.VictoriaMetricsImage != "" {
+		return c.VictoriaMetricsImage
+	}
+	return DefaultVictoriaMetricsImage
+}
+
+// EffectiveVictoriaLogsImage returns the configured VictoriaLogs image or the pinned default.
+func (c KubernetesConfig) EffectiveVictoriaLogsImage() string {
+	if c.VictoriaLogsImage != "" {
+		return c.VictoriaLogsImage
+	}
+	return DefaultVictoriaLogsImage
+}
+
+// EffectiveMetricsRetention returns the configured metrics retention or the default window.
+func (c KubernetesConfig) EffectiveMetricsRetention() string {
+	if c.MetricsRetention != "" {
+		return c.MetricsRetention
+	}
+	return DefaultMonitoringRetention
+}
+
+// EffectiveLogsRetention returns the configured logs retention or the default window.
+func (c KubernetesConfig) EffectiveLogsRetention() string {
+	if c.LogsRetention != "" {
+		return c.LogsRetention
+	}
+	return DefaultMonitoringRetention
+}
+
+// EffectiveSyslogUDPPort returns the configured Syslog UDP port, defaulting to 5514 when omitted.
+func (c KubernetesConfig) EffectiveSyslogUDPPort() int {
+	if c.SyslogUDPPort != nil {
+		return *c.SyslogUDPPort
+	}
+	return DefaultSyslogPort
+}
+
+// EffectiveSyslogTCPPort returns the configured Syslog TCP port, defaulting to 5514 when omitted.
+func (c KubernetesConfig) EffectiveSyslogTCPPort() int {
+	if c.SyslogTCPPort != nil {
+		return *c.SyslogTCPPort
+	}
+	return DefaultSyslogPort
+}
+
+// EffectiveSyslogServiceType returns the configured Syslog Service type or ClusterIP by default.
+func (c KubernetesConfig) EffectiveSyslogServiceType() string {
+	if c.SyslogServiceType != "" {
+		return c.SyslogServiceType
+	}
+	return DefaultSyslogServiceType
+}
 
 func (c KubernetesConfig) Validate() error {
 	if !kubernetesName.MatchString(c.Name) || !kubernetesName.MatchString(c.Namespace) || c.Context == "" {
@@ -48,10 +112,33 @@ func (c KubernetesConfig) Validate() error {
 		return fmt.Errorf("a pinned Kubernetes release is required")
 	}
 	for _, image := range []string{c.BackendImage, c.FrontendImage} {
-		parts := strings.Split(image, "/")
-		if !imagePattern.MatchString(image) || !strings.Contains(parts[len(parts)-1], ":") || strings.HasSuffix(image, ":latest") || strings.HasSuffix(image, ":master") {
+		if err := validatePinnedImage(image); err != nil {
 			return fmt.Errorf("invalid image")
 		}
+	}
+	for _, image := range []string{c.VictoriaMetricsImage, c.VictoriaLogsImage} {
+		if image != "" {
+			if err := validatePinnedImage(image); err != nil {
+				return fmt.Errorf("invalid image")
+			}
+		}
+	}
+	if err := validateMonitoringRetention(c.MetricsRetention); err != nil {
+		return err
+	}
+	if err := validateMonitoringRetention(c.LogsRetention); err != nil {
+		return err
+	}
+	if err := validateOptionalPort(c.SyslogUDPPort); err != nil {
+		return err
+	}
+	if err := validateOptionalPort(c.SyslogTCPPort); err != nil {
+		return err
+	}
+	switch c.SyslogServiceType {
+	case "", "ClusterIP", "NodePort", "LoadBalancer":
+	default:
+		return fmt.Errorf("syslog service type must be ClusterIP, NodePort or LoadBalancer")
 	}
 	if !hostnamePattern.MatchString(c.Hostname) {
 		return fmt.Errorf("a DNS hostname is required")
@@ -137,7 +224,36 @@ func (k *Kubernetes) helm(ctx context.Context, c KubernetesConfig) error {
 	if err := ExportChart(chart); err != nil {
 		return err
 	}
-	values := map[string]any{"maintenanceMode": c.PrepareRestore, "releaseTag": c.Release, "backendImage": c.BackendImage, "frontendImage": c.FrontendImage, "bootstrapSecret": c.Name + "-bootstrap", "databaseSecret": c.Name + "-database", "persistence": map[string]string{"storageClass": c.StorageClass, "size": c.StorageSize}, "postgres": map[string]any{"bundled": !c.ExternalPostgres, "storageClass": c.StorageClass, "size": c.StorageSize}, "trustedProxies": c.TrustedProxies, "ingress": map[string]any{"enabled": !c.DisableIngress, "hostname": c.Hostname, "className": c.IngressClass, "tlsSecret": c.TLSSecret}}
+	values := map[string]any{
+		"maintenanceMode": c.PrepareRestore,
+		"releaseTag":      c.Release,
+		"backendImage":    c.BackendImage,
+		"frontendImage":   c.FrontendImage,
+		"bootstrapSecret": c.Name + "-bootstrap",
+		"databaseSecret":  c.Name + "-database",
+		"persistence":     map[string]string{"storageClass": c.StorageClass, "size": c.StorageSize},
+		"postgres":        map[string]any{"bundled": !c.ExternalPostgres, "storageClass": c.StorageClass, "size": c.StorageSize},
+		"trustedProxies":  c.TrustedProxies,
+		"ingress":         map[string]any{"enabled": !c.DisableIngress, "hostname": c.Hostname, "className": c.IngressClass, "tlsSecret": c.TLSSecret},
+		"monitoring": map[string]any{
+			"enabled":          !c.MonitoringDisabled,
+			"metricsRetention": c.EffectiveMetricsRetention(),
+			"logsRetention":    c.EffectiveLogsRetention(),
+			"victoriaMetrics": map[string]any{
+				"image":        c.EffectiveVictoriaMetricsImage(),
+				"storageClass": c.StorageClass,
+			},
+			"victoriaLogs": map[string]any{
+				"image":        c.EffectiveVictoriaLogsImage(),
+				"storageClass": c.StorageClass,
+			},
+			"syslog": map[string]any{
+				"udpPort":     c.EffectiveSyslogUDPPort(),
+				"tcpPort":     c.EffectiveSyslogTCPPort(),
+				"serviceType": c.EffectiveSyslogServiceType(),
+			},
+		},
+	}
 	data, err := yaml.Marshal(values)
 	if err != nil {
 		return err
@@ -184,7 +300,11 @@ func (k *Kubernetes) Install(ctx context.Context, c KubernetesConfig, dsnFile st
 		return err
 	}
 	// Refuse adoption of a pre-existing claim; import and restore are explicit.
-	for _, claim := range []string{c.Name + "-instance", c.Name + "-postgres"} {
+	claims := []string{c.Name + "-instance", c.Name + "-postgres"}
+	if !c.MonitoringDisabled {
+		claims = append(claims, c.Name+"-victoriametrics", c.Name+"-victorialogs")
+	}
+	for _, claim := range claims {
 		data, err := k.capture(ctx, c, "get", "pvc", claim, "--ignore-not-found", "-o", "name")
 		if err != nil {
 			return err

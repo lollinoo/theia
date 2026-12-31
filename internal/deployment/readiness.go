@@ -29,6 +29,11 @@ func (a *Admin) pause(ctx context.Context, frontend bool) error {
 }
 
 func (a *Admin) startHTTP(ctx context.Context, c Config) error {
+	if !c.MonitoringDisabled {
+		if err := a.compose(ctx, "up", "-d", "--wait", "--wait-timeout", "120", "victoriametrics", "victorialogs"); err != nil {
+			return err
+		}
+	}
 	if err := a.compose(ctx, "up", "-d", "--wait", "--wait-timeout", "120", "backend", "frontend"); err != nil {
 		return err
 	}

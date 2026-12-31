@@ -53,6 +53,8 @@ func TestPostgresUpgradeIntegration(t *testing.T) {
 			c.FrontendImage = "theia-managed-frontend:local"
 			c.HTTPPort = freeDeploymentPort(t)
 			c.HTTPSPort = freeDeploymentPort(t)
+			c.SyslogUDPPort = IntPtr(0)
+			c.SyslogTCPPort = IntPtr(0)
 			if err := a.Install(ctx, InstallOptions{Config: c}); err != nil {
 				t.Fatal(err)
 			}

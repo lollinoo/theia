@@ -62,6 +62,13 @@ func run(args []string, out io.Writer) error {
 	s3Prefix := f.String("prefix", "theia", "S3 prefix")
 	s3Access := f.String("access-key-file", "", "Private S3 access key file")
 	s3Secret := f.String("secret-key-file", "", "Private S3 secret key file")
+	metricsRetention := f.String("metrics-retention", deployment.DefaultMonitoringRetention, "VictoriaMetrics data retention window, for example 90d")
+	logsRetention := f.String("logs-retention", deployment.DefaultMonitoringRetention, "VictoriaLogs data retention window, for example 90d")
+	syslogBind := f.String("syslog-bind-address", deployment.DefaultSyslogBindAddress, "Published Syslog bind address for Docker deployments")
+	syslogUDPPort := f.Int("syslog-udp-port", deployment.DefaultSyslogPort, "Published Syslog UDP port (0 disables)")
+	syslogTCPPort := f.Int("syslog-tcp-port", deployment.DefaultSyslogPort, "Published Syslog TCP port (0 disables)")
+	syslogServiceType := f.String("syslog-service-type", deployment.DefaultSyslogServiceType, "Kubernetes Syslog Service type: ClusterIP, NodePort or LoadBalancer")
+	disableMonitoring := f.Bool("disable-monitoring", false, "Disable bundled VictoriaMetrics, VictoriaLogs and Syslog provisioning")
 	if err := f.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -79,7 +86,22 @@ func run(args []string, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
 	defer cancel()
 	a := &deployment.Admin{Dir: *dir, Output: out, OfflineImages: *offline}
-	c := deployment.Config{Release: *release, Hostname: *hostname, TLSMode: *tlsMode, BindAddress: *bind, HTTPPort: *httpPort, HTTPSPort: *httpsPort, BackendImage: *backend, FrontendImage: *frontend}
+	c := deployment.Config{
+		Release:            *release,
+		Hostname:           *hostname,
+		TLSMode:            *tlsMode,
+		BindAddress:        *bind,
+		HTTPPort:           *httpPort,
+		HTTPSPort:          *httpsPort,
+		BackendImage:       *backend,
+		FrontendImage:      *frontend,
+		MonitoringDisabled: *disableMonitoring,
+		MetricsRetention:   *metricsRetention,
+		LogsRetention:      *logsRetention,
+		SyslogBindAddr:     *syslogBind,
+		SyslogUDPPort:      deployment.IntPtr(*syslogUDPPort),
+		SyslogTCPPort:      deployment.IntPtr(*syslogTCPPort),
+	}
 	if *trusted != "" {
 		c.TrustedProxies = strings.Split(*trusted, ",")
 	}
@@ -91,7 +113,26 @@ func run(args []string, out io.Writer) error {
 	}
 	if *platform == "kubernetes" || (!platformSet && kubeErr == nil) {
 		_ = kubeConfig
-		kc := deployment.KubernetesConfig{Name: *name, Namespace: *namespace, Context: *kubeContext, Release: *release, BackendImage: *backend, FrontendImage: *frontend, Hostname: *hostname, IngressClass: *ingressClass, TLSSecret: *tlsSecret, StorageClass: *storageClass, StorageSize: *storageSize, TrustedProxies: strings.Join(strings.Split(*trusted, ","), " ")}
+		kc := deployment.KubernetesConfig{
+			Name:               *name,
+			Namespace:          *namespace,
+			Context:            *kubeContext,
+			Release:            *release,
+			BackendImage:       *backend,
+			FrontendImage:      *frontend,
+			Hostname:           *hostname,
+			IngressClass:       *ingressClass,
+			TLSSecret:          *tlsSecret,
+			StorageClass:       *storageClass,
+			StorageSize:        *storageSize,
+			TrustedProxies:     strings.Join(strings.Split(*trusted, ","), " "),
+			MonitoringDisabled: *disableMonitoring,
+			MetricsRetention:   *metricsRetention,
+			LogsRetention:      *logsRetention,
+			SyslogUDPPort:      deployment.IntPtr(*syslogUDPPort),
+			SyslogTCPPort:      deployment.IntPtr(*syslogTCPPort),
+			SyslogServiceType:  *syslogServiceType,
+		}
 		switch args[0] {
 		case "install":
 			return k.Install(ctx, kc, *dsn, false)
