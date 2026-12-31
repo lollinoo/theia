@@ -345,8 +345,9 @@ function resolveDatasourceIdForVariable(
     timeCtx,
     'text',
   ).trim();
+  const targetKind = variable.datasource_kind ?? 'metrics';
   if (!resolvedUid || resolvedUid === 'All' || isAllSentinel(resolvedUid)) {
-    const defaultDs = datasources.find((item) => item.kind === 'metrics' && item.is_default);
+    const defaultDs = datasources.find((item) => item.kind === targetKind && item.is_default);
     if (!defaultDs || (defaultDs.is_system && defaultDs.is_default)) return undefined;
     return defaultDs.id;
   }
@@ -418,6 +419,7 @@ export async function resolveDashboardVariables(
                   timeCtx,
                   topologyCtx.datasources,
                 ),
+                ...(variable.datasource_kind ? { kind: variable.datasource_kind } : {}),
                 label: parsed.label,
                 match: parsed.match ? [parsed.match] : undefined,
                 start: timeCtx.startIso,

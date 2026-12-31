@@ -155,7 +155,10 @@ export function TablePanel({ panel, data, height = 240, onDrilldown }: TablePane
       const mapped = applyValueMappings(value, opts.value_mappings);
       const step = evaluateThreshold(value, thresholds);
       const colorKey = mapped.color ?? step?.color;
-      const formatted = mapped.matched ? mapped.text : formatUnitValue(value, unit, decimals);
+      const formatted =
+        mapped.matched && mapped.text.trim().length > 0
+          ? mapped.text
+          : formatUnitValue(value, unit, decimals);
 
       if (colorKey) {
         const sem = resolveSemanticColor(colorKey, tokens);
@@ -174,17 +177,18 @@ export function TablePanel({ panel, data, height = 240, onDrilldown }: TablePane
     }
 
     const mapped = applyValueMappings(value, opts.value_mappings);
+    const displayText = mapped.matched && mapped.text.trim().length > 0 ? mapped.text : value;
     if (mapped.matched && mapped.color) {
       const sem = resolveSemanticColor(mapped.color, tokens);
       return (
         <Badge tone={sem.tone} mono>
           <StatusGlyph status={sem.glyph} size={9} />
-          <span>{mapped.text}</span>
+          <span>{displayText}</span>
         </Badge>
       );
     }
 
-    return <span className="truncate text-on-bg">{mapped.matched ? mapped.text : value}</span>;
+    return <span className="truncate text-on-bg">{displayText}</span>;
   };
 
   return (

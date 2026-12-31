@@ -130,7 +130,10 @@ export function GaugePanel({ panel, data, height = 200 }: GaugePanelProps) {
       const mapped = applyValueMappings(null, opts.value_mappings);
       const step = evaluateThreshold(null, opts.thresholds);
       const sem = resolveSemanticColor(mapped.color ?? step?.color ?? 'primary', tokens);
-      const text = mapped.matched ? mapped.text : formatUnitValue(null, opts.unit, opts.decimals);
+      const text =
+        mapped.matched && mapped.text.trim().length > 0
+          ? mapped.text
+          : formatUnitValue(null, opts.unit, opts.decimals);
       return [
         {
           key: 'empty',
@@ -150,7 +153,10 @@ export function GaugePanel({ panel, data, height = 200 }: GaugePanelProps) {
       const colorKey = mapped.color ?? step?.color ?? 'primary';
       const sem = resolveSemanticColor(colorKey, tokens);
       const unit = targetRes.target.unit ?? opts.unit;
-      const text = mapped.matched ? mapped.text : formatUnitValue(val, unit, opts.decimals);
+      const text =
+        mapped.matched && mapped.text.trim().length > 0
+          ? mapped.text
+          : formatUnitValue(val, unit, opts.decimals);
       const label = compact
         ? formatLegendTemplate(targetRes.target.legend_format, series.metric, globalIdx)
         : undefined;

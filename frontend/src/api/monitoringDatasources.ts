@@ -152,6 +152,7 @@ export interface MetricsQueryResponse {
 
 export interface MonitoringLabelsRequest {
   datasource_id?: string;
+  kind?: DatasourceKind;
   match?: string[];
   start?: string;
   end?: string;
@@ -165,6 +166,7 @@ export interface MonitoringLabelsResponse {
 
 export interface MonitoringLabelValuesRequest {
   datasource_id?: string;
+  kind?: DatasourceKind;
   label: string;
   match?: string[];
   start?: string;
@@ -544,6 +546,7 @@ export async function fetchMonitoringMetricLabels(
 ): Promise<MonitoringLabelsResponse> {
   const body: Record<string, unknown> = {};
   if (params.datasource_id?.trim()) body.datasource_id = params.datasource_id.trim();
+  if (params.kind) body.kind = params.kind;
   if (params.match && params.match.length > 0) body.match = params.match;
   if (params.start?.trim()) body.start = params.start.trim();
   if (params.end?.trim()) body.end = params.end.trim();
@@ -569,6 +572,7 @@ export async function fetchMonitoringMetricLabelValues(
     label: params.label,
   };
   if (params.datasource_id?.trim()) body.datasource_id = params.datasource_id.trim();
+  if (params.kind) body.kind = params.kind;
   if (params.match && params.match.length > 0) body.match = params.match;
   if (params.start?.trim()) body.start = params.start.trim();
   if (params.end?.trim()) body.end = params.end.trim();

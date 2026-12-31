@@ -559,6 +559,51 @@ describe('monitoringDatasources API', () => {
         direction: 'desc',
       });
     });
+
+    it('serializes optional kind on /query/labels and /query/label-values when provided', async () => {
+      fetchMock
+        .mockResolvedValueOnce(
+          jsonResponse({
+            datasource_id: 'bundled-vl',
+            labels: ['hostname', 'topic'],
+            duration_ms: 2,
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            datasource_id: 'bundled-vl',
+            label: 'hostname',
+            values: ['core-rtr-1', 'edge-rtr-2'],
+            duration_ms: 3,
+          }),
+        );
+
+      const labelsRes = await fetchMonitoringMetricLabels({
+        kind: 'logs',
+        start: '2026-12-31T00:00:00Z',
+        end: '2026-12-31T01:00:00Z',
+      });
+      const valuesRes = await fetchMonitoringMetricLabelValues({
+        kind: 'logs',
+        label: 'hostname',
+        start: '2026-12-31T00:00:00Z',
+        end: '2026-12-31T01:00:00Z',
+      });
+
+      expect(parseJsonBody(fetchMock.mock.calls[0][1])).toEqual({
+        kind: 'logs',
+        start: '2026-12-31T00:00:00Z',
+        end: '2026-12-31T01:00:00Z',
+      });
+      expect(parseJsonBody(fetchMock.mock.calls[1][1])).toEqual({
+        kind: 'logs',
+        label: 'hostname',
+        start: '2026-12-31T00:00:00Z',
+        end: '2026-12-31T01:00:00Z',
+      });
+      expect(labelsRes.labels).toEqual(['hostname', 'topic']);
+      expect(valuesRes.values).toEqual(['core-rtr-1', 'edge-rtr-2']);
+    });
   });
 
   describe('error mapping', () => {

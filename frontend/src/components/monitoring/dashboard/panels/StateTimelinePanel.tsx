@@ -59,7 +59,13 @@ function resolveStateMeta(
     const colorHex = mapped.color
       ? resolveSemanticColor(mapped.color, tokens).hex
       : resolveSemanticColor(evaluateThreshold(value, opts.thresholds)?.color, tokens).hex;
-    return { label: mapped.text, color: colorHex };
+    const label =
+      mapped.text.trim().length > 0
+        ? mapped.text
+        : value === null
+          ? 'No data'
+          : formatUnitValue(value, opts.unit, opts.decimals);
+    return { label, color: colorHex };
   }
 
   if (typeof value === 'number' && Number.isInteger(value) && RFC2863_STATUS[value]) {

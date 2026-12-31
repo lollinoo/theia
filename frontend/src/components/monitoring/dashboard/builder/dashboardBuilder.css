@@ -1,0 +1,24 @@
+@import "react-grid-layout/css/styles.css" layer(base);
+
+.theia-dashboard-builder .react-grid-item.react-grid-placeholder {
+  background: var(--theia-primary-soft);
+  border: 1px solid var(--theia-primary-border);
+  border-radius: 0.75rem;
+  opacity: 1;
+}
+
+.theia-dashboard-builder .react-grid-item > .react-resizable-handle::after {
+  border-right: 2px solid var(--theia-outline-strong);
+  border-bottom: 2px solid var(--theia-outline-strong);
+}
+
+.theia-dashboard-builder .react-grid-item:hover > .react-resizable-handle::after,
+.theia-dashboard-builder .react-grid-item:focus-within > .react-resizable-handle::after {
+  border-right-color: var(--theia-primary);
+  border-bottom-color: var(--theia-primary);
+}
+
+.theia-dashboard-builder .react-grid-item.resizing,
+.theia-dashboard-builder .react-grid-item.react-draggable-dragging {
+  z-index: 20;
+}

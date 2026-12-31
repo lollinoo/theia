@@ -440,6 +440,117 @@ describe('topological DAG and resolveDashboardVariables', () => {
     );
     expect(resolved.instance).toEqual([{ label: 'localhost:8080', value: 'localhost:8080' }]);
   });
+
+  it('propagates kind="logs" for logs query variables against bundled default VictoriaLogs', async () => {
+    const datasources = [
+      {
+        id: 'ds-vm',
+        uid: 'bundled-vm',
+        name: 'VictoriaMetrics (Bundled)',
+        kind: 'metrics',
+        is_system: true,
+        is_default: true,
+      },
+      {
+        id: 'ds-vl',
+        uid: 'bundled-vl',
+        name: 'VictoriaLogs (Bundled)',
+        kind: 'logs',
+        is_system: true,
+        is_default: true,
+      },
+    ] as monitoringDatasources.MonitoringDatasource[];
+
+    const vars: DashboardVariable[] = [
+      {
+        name: 'routerboard',
+        type: 'query',
+        datasource_kind: 'logs',
+        datasource_uid: '$DS_LOKI',
+        query: 'label_values(hostname)',
+      },
+      {
+        name: 'DS_LOKI',
+        type: 'datasource',
+        datasource_kind: 'logs',
+      },
+    ];
+
+    fetchLabelValuesMock.mockResolvedValueOnce({
+      datasource_id: 'ds-vl',
+      label: 'hostname',
+      values: ['edge-rtr-2', 'core-rtr-1'],
+      duration_ms: 3,
+    });
+
+    const resolved = await resolveDashboardVariables(vars, {}, { datasources }, timeCtx);
+
+    expect(fetchLabelValuesMock).toHaveBeenCalledWith(
+      {
+        datasource_id: undefined,
+        kind: 'logs',
+        label: 'hostname',
+        match: undefined,
+        start: timeCtx.startIso,
+        end: timeCtx.endIso,
+      },
+      { signal: undefined },
+    );
+    expect(resolved.routerboard).toEqual([
+      { label: 'core-rtr-1', value: 'core-rtr-1' },
+      { label: 'edge-rtr-2', value: 'edge-rtr-2' },
+    ]);
+  });
+
+  it('resolves non-system default logs datasource when logs query variable datasource_uid is All', async () => {
+    const datasources = [
+      {
+        id: 'ds-vm-ext',
+        uid: 'ext-vm',
+        name: 'External VM',
+        kind: 'metrics',
+        is_system: false,
+        is_default: true,
+      },
+      {
+        id: 'ds-loki-ext',
+        uid: 'ext-loki',
+        name: 'External Loki',
+        kind: 'logs',
+        is_system: false,
+        is_default: true,
+      },
+    ] as monitoringDatasources.MonitoringDatasource[];
+
+    const vars: DashboardVariable[] = [
+      {
+        name: 'routerboard',
+        type: 'query',
+        datasource_kind: 'logs',
+        datasource_uid: ALL_VARIABLE_SENTINEL,
+        query: 'label_values(hostname)',
+      },
+    ];
+
+    fetchLabelValuesMock.mockResolvedValueOnce({
+      datasource_id: 'ds-loki-ext',
+      label: 'hostname',
+      values: ['mikrotik-1'],
+      duration_ms: 2,
+    });
+
+    const resolved = await resolveDashboardVariables(vars, {}, { datasources }, timeCtx);
+
+    expect(fetchLabelValuesMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasource_id: 'ds-loki-ext',
+        kind: 'logs',
+        label: 'hostname',
+      }),
+      expect.anything(),
+    );
+    expect(resolved.routerboard).toEqual([{ label: 'mikrotik-1', value: 'mikrotik-1' }]);
+  });
 });
 
 describe('formatLegendTemplate', () => {

@@ -657,6 +657,41 @@ describe('Dashboard Panels (Dark & Light Themes)', () => {
       fireEvent.click(screen.getByText('RX').closest('button')!);
       expect(onDrilldown).toHaveBeenCalledWith({ device_id: 'dev-1' });
     });
+
+    it('preserves formatted numeric value on color-only value mappings while applying color', () => {
+      const colorOnlyPanel = makePanel('stat', {
+        id: 'stat-color-only',
+        options: {
+          unit: 'dec',
+          decimals: 0,
+          value_mappings: [
+            { type: 'value', match: 0, text: '', color: 'green' },
+            { type: 'value', match: '> 0', text: '   ', color: 'red' },
+          ],
+        },
+      });
+
+      const { unmount } = renderWithTheme(
+        theme,
+        <StatPanel
+          panel={colorOnlyPanel}
+          data={makeMetricsData([{ metric: {}, values: [{ timestampMs: T0, value: 0 }] }])}
+        />,
+      );
+      expect(screen.getByText('0')).toBeInTheDocument();
+      expect(screen.getByTestId('status-glyph')).toHaveAttribute('data-status', 'ok');
+      unmount();
+
+      renderWithTheme(
+        theme,
+        <StatPanel
+          panel={colorOnlyPanel}
+          data={makeMetricsData([{ metric: {}, values: [{ timestampMs: T0, value: 5 }] }])}
+        />,
+      );
+      expect(screen.getByText('5')).toBeInTheDocument();
+      expect(screen.getByTestId('status-glyph')).toHaveAttribute('data-status', 'critical');
+    });
   });
 
   describe.each(THEMES)('GaugePanel (%s theme)', (theme) => {
@@ -727,6 +762,60 @@ describe('Dashboard Panels (Dark & Light Themes)', () => {
       renderWithTheme(theme, <GaugePanel panel={multiGauge} data={multiData} />);
       expect(screen.getByText('ether1')).toBeInTheDocument();
       expect(screen.getByText('sfp1')).toBeInTheDocument();
+    });
+
+    it('preserves formatted numeric readout on color-only value mappings while applying color', () => {
+      const colorOnlyGauge = makePanel('gauge', {
+        id: 'gauge-color-only',
+        title: 'Dropped Events',
+        options: {
+          min: 0,
+          max: 10,
+          unit: 'dec',
+          decimals: 0,
+          value_mappings: [
+            { type: 'value', match: 0, text: '', color: 'green' },
+            { type: 'value', match: '> 0', text: '  ', color: 'red' },
+          ],
+        },
+      });
+
+      const { unmount } = renderWithTheme(
+        theme,
+        <GaugePanel
+          panel={colorOnlyGauge}
+          data={makeMetricsData([{ metric: {}, values: [{ timestampMs: T0, value: 0 }] }])}
+        />,
+      );
+      let gauge = (
+        getOption('echarts-gauge-gauge-color-only').series as Array<{
+          progress: { itemStyle: { color: string } };
+          detail: { formatter: () => string };
+        }>
+      )[0];
+      expect(gauge.detail.formatter()).toBe('0');
+      expect(gauge.progress.itemStyle.color).toBe(tokens['--theia-status-ok']);
+      expect(screen.getByText('0')).toBeInTheDocument();
+      expect(screen.getByTestId('status-glyph')).toHaveAttribute('data-status', 'ok');
+      unmount();
+
+      renderWithTheme(
+        theme,
+        <GaugePanel
+          panel={colorOnlyGauge}
+          data={makeMetricsData([{ metric: {}, values: [{ timestampMs: T0, value: 5 }] }])}
+        />,
+      );
+      gauge = (
+        getOption('echarts-gauge-gauge-color-only').series as Array<{
+          progress: { itemStyle: { color: string } };
+          detail: { formatter: () => string };
+        }>
+      )[0];
+      expect(gauge.detail.formatter()).toBe('5');
+      expect(gauge.progress.itemStyle.color).toBe(tokens['--theia-status-critical']);
+      expect(screen.getByText('5')).toBeInTheDocument();
+      expect(screen.getByTestId('status-glyph')).toHaveAttribute('data-status', 'critical');
     });
   });
 
@@ -809,6 +898,49 @@ describe('Dashboard Panels (Dark & Light Themes)', () => {
         getOption('echarts-state-timeline-st-unmerged').series as Array<{ data: unknown[] }>
       )[0];
       expect(unmergedSeries.data).toHaveLength(8);
+    });
+
+    it('preserves formatted numeric label on color-only value mappings while applying color', () => {
+      const colorOnlyPanel = makePanel('state-timeline', {
+        id: 'st-color-only',
+        options: {
+          unit: 'dec',
+          decimals: 0,
+          value_mappings: [
+            { type: 'value', match: 0, text: '', color: 'green' },
+            { type: 'value', match: '> 0', text: ' ', color: 'red' },
+          ],
+        },
+      });
+      const data = makeMetricsData(
+        [
+          {
+            metric: { instance: 'theia-1' },
+            values: [
+              { timestampMs: T0, value: 0 },
+              { timestampMs: T1, value: 5 },
+            ],
+          },
+        ],
+        'A',
+        '{{instance}}',
+      );
+
+      renderWithTheme(theme, <StateTimelinePanel panel={colorOnlyPanel} data={data} />);
+
+      const series = (
+        getOption('echarts-state-timeline-st-color-only').series as Array<{
+          data: Array<{
+            itemStyle: { color: string };
+            segment: { stateLabel: string };
+          }>;
+        }>
+      )[0];
+      expect(series.data).toHaveLength(2);
+      expect(series.data[0].segment.stateLabel).toBe('0');
+      expect(series.data[0].itemStyle.color).toBe(tokens['--theia-status-ok']);
+      expect(series.data[1].segment.stateLabel).toBe('5');
+      expect(series.data[1].itemStyle.color).toBe(tokens['--theia-status-critical']);
     });
   });
 
@@ -939,6 +1071,40 @@ describe('Dashboard Panels (Dark & Light Themes)', () => {
       expect(
         screen.getAllByTestId('status-glyph').map((g) => g.getAttribute('data-status')),
       ).toEqual(['critical', 'ok']);
+    });
+
+    it('preserves formatted numeric and string cell values on color-only value mappings', () => {
+      const colorOnlyPanel = makePanel('table', {
+        id: 'tbl-color-only',
+        options: {
+          unit: 'dec',
+          decimals: 0,
+          value_mappings: [
+            { type: 'value', match: 0, text: '', color: 'green' },
+            { type: 'value', match: '> 0', text: '   ', color: 'red' },
+            { type: 'value', match: 'degraded', text: '', color: 'warning' },
+          ],
+        },
+      });
+      const data = makeMetricsData([
+        {
+          metric: { state: 'degraded' },
+          values: [{ timestampMs: T0, value: 0 }],
+        },
+        {
+          metric: { state: 'active' },
+          values: [{ timestampMs: T0, value: 5 }],
+        },
+      ]);
+
+      renderWithTheme(theme, <TablePanel panel={colorOnlyPanel} data={data} />);
+
+      expect(screen.getByText('0')).toBeInTheDocument();
+      expect(screen.getByText('5')).toBeInTheDocument();
+      expect(screen.getByText('degraded')).toBeInTheDocument();
+      expect(
+        screen.getAllByTestId('status-glyph').map((g) => g.getAttribute('data-status')),
+      ).toEqual(['warning', 'ok', 'critical']);
     });
   });
 

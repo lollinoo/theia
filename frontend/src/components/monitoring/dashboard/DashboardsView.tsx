@@ -3,14 +3,19 @@
  * declarative Dashboard Viewer, RBAC-gated cloning/deletion, and StrictMode-safe
  * external deep-link hydration via initialTarget.requestId.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   cloneMonitoringDashboard,
+  createMonitoringDashboard,
+  type DashboardImportWarning,
   deleteMonitoringDashboard,
+  exportMonitoringDashboard,
   getMonitoringDashboard,
+  type ImportDashboardResult,
   listMonitoringDashboards,
   type MonitoringDashboard,
   type MonitoringDashboardSummary,
+  updateMonitoringDashboard,
 } from '../../../api/monitoringDashboards';
 import type { MonitoringDatasource } from '../../../api/monitoringDatasources';
 import { useAuth } from '../../../contexts/AuthContext';
@@ -21,8 +26,15 @@ import {
   type MonitoringDrilldownInput,
   type MonitoringDrilldownTarget,
 } from '../drilldown';
+import { createBlankDashboardDraft, downloadDashboardEnvelope } from './builder/builderLayout';
 import { DashboardCatalog } from './DashboardCatalog';
-import { type DashboardInitialScope, DashboardViewer } from './DashboardViewer';
+import {
+  type DashboardInitialScope,
+  type DashboardSaveDraft,
+  DashboardViewer,
+} from './DashboardViewer';
+
+const LazyDashboardImportModal = lazy(() => import('./builder/DashboardImportModal'));
 
 export interface DashboardsViewProps {
   devices: Device[];
@@ -67,6 +79,11 @@ export function DashboardsView({
 
   const [activeDashboard, setActiveDashboard] = useState<MonitoringDashboard | null>(null);
   const [activeScope, setActiveScope] = useState<DashboardInitialScope | null>(null);
+  const [startEditing, setStartEditing] = useState(false);
+  const [isNewDraft, setIsNewDraft] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importNoticeWarnings, setImportNoticeWarnings] = useState<DashboardImportWarning[]>([]);
+  const [saving, setSaving] = useState(false);
   const [openingDashboard, setOpeningDashboard] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
@@ -121,6 +138,9 @@ export function DashboardsView({
       setOpenError(null);
       setActionError(null);
       setActiveScope(scope ?? null);
+      setIsNewDraft(false);
+      setStartEditing(false);
+      setImportNoticeWarnings([]);
 
       try {
         const full = await getMonitoringDashboard(idOrUid, { signal: controller.signal });
@@ -187,19 +207,47 @@ export function DashboardsView({
     openAbortRef.current?.abort();
     setActiveDashboard(null);
     setActiveScope(null);
+    setIsNewDraft(false);
+    setStartEditing(false);
+    setImportNoticeWarnings([]);
     setOpeningDashboard(false);
     setOpenError(null);
   }, []);
 
+  const handleNewDashboard = useCallback(() => {
+    if (!canWriteDashboards) return;
+    openAbortRef.current?.abort();
+    setOpeningDashboard(false);
+    setOpenError(null);
+    setActionError(null);
+    setImportNoticeWarnings([]);
+    setActiveScope(null);
+    setIsNewDraft(true);
+    setStartEditing(true);
+    setActiveDashboard(createBlankDashboardDraft());
+  }, [canWriteDashboards]);
+
+  const handleDiscardNew = useCallback(() => {
+    setActiveDashboard(null);
+    setActiveScope(null);
+    setIsNewDraft(false);
+    setStartEditing(false);
+    setActionError(null);
+    setImportNoticeWarnings([]);
+  }, []);
+
   const handleCloneDashboard = useCallback(
-    async (dashboard: MonitoringDashboardSummary | MonitoringDashboard) => {
+    async (dashboard: MonitoringDashboardSummary | MonitoringDashboard, enterEdit = false) => {
       if (!canWriteDashboards) return;
       setBusyActionId(dashboard.id);
       setActionError(null);
       try {
         const cloned = await cloneMonitoringDashboard(dashboard.id);
         await loadCatalog();
+        setImportNoticeWarnings([]);
         setActiveScope(null);
+        setIsNewDraft(false);
+        setStartEditing(enterEdit);
         setActiveDashboard(cloned);
       } catch (err: unknown) {
         setActionError(err instanceof Error ? err.message : 'Failed to clone dashboard');
@@ -208,6 +256,86 @@ export function DashboardsView({
       }
     },
     [canWriteDashboards, loadCatalog],
+  );
+
+  const handleExportDashboard = useCallback(
+    async (dashboard: MonitoringDashboardSummary | MonitoringDashboard) => {
+      setBusyActionId(dashboard.id);
+      setActionError(null);
+      try {
+        const envelope = await exportMonitoringDashboard(dashboard.uid || dashboard.id);
+        downloadDashboardEnvelope(envelope, dashboard.uid || dashboard.title);
+      } catch (err: unknown) {
+        setActionError(err instanceof Error ? err.message : 'Failed to export dashboard');
+      } finally {
+        setBusyActionId(null);
+      }
+    },
+    [],
+  );
+
+  const handleSaveDashboard = useCallback(
+    async (draft: DashboardSaveDraft): Promise<boolean> => {
+      if (!canWriteDashboards || !activeDashboard) return false;
+      setSaving(true);
+      setActionError(null);
+      try {
+        if (isNewDraft) {
+          const created = await createMonitoringDashboard({
+            ...(draft.uid?.trim() ? { uid: draft.uid.trim() } : {}),
+            title: draft.title,
+            description: draft.description,
+            folder: draft.folder,
+            tags: draft.tags,
+            ...(canReadSystemMetrics && draft.required_permission
+              ? { required_permission: draft.required_permission }
+              : {}),
+            schema_version: activeDashboard.schema_version || 1,
+            spec: draft.spec,
+          });
+          setActiveDashboard(created);
+          setIsNewDraft(false);
+          setStartEditing(false);
+          await loadCatalog();
+          return true;
+        }
+
+        const updated = await updateMonitoringDashboard(activeDashboard.id, {
+          title: draft.title,
+          description: draft.description,
+          folder: draft.folder,
+          tags: draft.tags,
+          ...(canReadSystemMetrics ? { required_permission: draft.required_permission ?? '' } : {}),
+          schema_version: activeDashboard.schema_version || 1,
+          spec: draft.spec,
+        });
+        setActiveDashboard(updated);
+        setStartEditing(false);
+        await loadCatalog();
+        return true;
+      } catch (err: unknown) {
+        setActionError(err instanceof Error ? err.message : 'Failed to save dashboard');
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [activeDashboard, canReadSystemMetrics, canWriteDashboards, isNewDraft, loadCatalog],
+  );
+
+  const handleImported = useCallback(
+    (result: ImportDashboardResult) => {
+      setImportModalOpen(false);
+      setActionError(null);
+      setOpenError(null);
+      setActiveScope(null);
+      setIsNewDraft(false);
+      setStartEditing(false);
+      setActiveDashboard(result.dashboard);
+      setImportNoticeWarnings(result.warnings ?? []);
+      void loadCatalog();
+    },
+    [loadCatalog],
   );
 
   const handleDeleteDashboard = useCallback(
@@ -289,6 +417,38 @@ export function DashboardsView({
             </InlineNotice>
           </div>
         )}
+        {importNoticeWarnings.length > 0 && (
+          <div className="px-4 pt-3">
+            <InlineNotice
+              tone="warning"
+              title={`Imported with ${importNoticeWarnings.length} ${
+                importNoticeWarnings.length === 1 ? 'warning' : 'warnings'
+              }`}
+              action={
+                <Button variant="secondary" size="xs" onClick={() => setImportNoticeWarnings([])}>
+                  Dismiss
+                </Button>
+              }
+            >
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
+                {importNoticeWarnings.slice(0, 8).map((warning) => (
+                  <li
+                    key={`${warning.code}-${warning.path}-${warning.panel_id ?? ''}-${warning.message}`}
+                  >
+                    {warning.panel_title ? `${warning.panel_title}: ` : ''}
+                    {warning.message}
+                  </li>
+                ))}
+                {importNoticeWarnings.length > 8 && (
+                  <li>
+                    And {importNoticeWarnings.length - 8} more{' '}
+                    {importNoticeWarnings.length - 8 === 1 ? 'warning' : 'warnings'}.
+                  </li>
+                )}
+              </ul>
+            </InlineNotice>
+          </div>
+        )}
         <DashboardViewer
           dashboard={activeDashboard}
           devices={devices}
@@ -297,12 +457,24 @@ export function DashboardsView({
           datasources={datasources}
           canReadLogs={canReadLogs}
           canWriteDashboards={canWriteDashboards}
+          canReadSystemMetrics={canReadSystemMetrics}
           cloning={busyActionId === activeDashboard.id}
+          saving={saving}
+          startEditing={startEditing}
+          isNewDraft={isNewDraft}
           initialScope={activeScope}
           onBack={handleBackToCatalog}
           onClone={(d) => {
-            void handleCloneDashboard(d);
+            void handleCloneDashboard(d, false);
           }}
+          onCloneAndEdit={(d) => {
+            void handleCloneDashboard(d, true);
+          }}
+          onExport={(d) => {
+            void handleExportDashboard(d);
+          }}
+          onSave={handleSaveDashboard}
+          onDiscardNew={handleDiscardNew}
           onOpenDashboard={handleOpenDashboardFromViewer}
           onOpenLogs={onOpenLogs}
           onOpenMetrics={onOpenMetrics}
@@ -330,13 +502,30 @@ export function DashboardsView({
         busyActionId={busyActionId}
         onOpen={handleOpenFromCatalog}
         onClone={(d) => {
-          void handleCloneDashboard(d);
+          void handleCloneDashboard(d, false);
         }}
+        onCloneAndEdit={(d) => {
+          void handleCloneDashboard(d, true);
+        }}
+        onExport={(d) => {
+          void handleExportDashboard(d);
+        }}
+        onNewDashboard={handleNewDashboard}
+        onImportJson={() => setImportModalOpen(true)}
         onDelete={handleDeleteDashboard}
         onRefresh={() => {
           void loadCatalog();
         }}
       />
+      {importModalOpen && (
+        <Suspense fallback={null}>
+          <LazyDashboardImportModal
+            open={importModalOpen}
+            onClose={() => setImportModalOpen(false)}
+            onImported={handleImported}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -53,6 +53,11 @@ export default defineConfig(({ mode }) => {
                 test: /node_modules[\\/]@xyflow[\\/]/,
               },
               {
+                name: 'grid-layout-vendor',
+                priority: 18,
+                test: /node_modules[\\/](react-grid-layout|react-draggable|react-resizable)[\\/]/,
+              },
+              {
                 name: 'd3-vendor',
                 priority: 15,
                 test: /node_modules[\\/]d3-[^\\/]+[\\/]/,

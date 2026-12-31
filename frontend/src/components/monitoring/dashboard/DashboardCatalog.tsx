@@ -6,7 +6,16 @@ import { useMemo, useState } from 'react';
 import type { MonitoringDashboardSummary } from '../../../api/monitoringDashboards';
 import { ConfirmDialog } from '../../ConfirmDialog';
 import { MaterialIcon } from '../../MaterialIcon';
-import { Badge, Button, EmptyState, InlineNotice, Input, Sheet, Skeleton } from '../../ui';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  IconButton,
+  InlineNotice,
+  Input,
+  Sheet,
+  Skeleton,
+} from '../../ui';
 
 type ScopeFilter = 'all' | 'builtin' | 'custom';
 
@@ -20,6 +29,10 @@ export interface DashboardCatalogProps {
   busyActionId?: string | null;
   onOpen: (dashboard: MonitoringDashboardSummary) => void;
   onClone: (dashboard: MonitoringDashboardSummary) => void;
+  onCloneAndEdit?: (dashboard: MonitoringDashboardSummary) => void;
+  onExport?: (dashboard: MonitoringDashboardSummary) => void;
+  onNewDashboard?: () => void;
+  onImportJson?: () => void;
   onDelete: (dashboard: MonitoringDashboardSummary) => Promise<void> | void;
   onRefresh: () => void;
 }
@@ -35,6 +48,10 @@ export function DashboardCatalog({
   busyActionId = null,
   onOpen,
   onClone,
+  onCloneAndEdit,
+  onExport,
+  onNewDashboard,
+  onImportJson,
   onDelete,
   onRefresh,
 }: DashboardCatalogProps) {
@@ -110,15 +127,39 @@ export function DashboardCatalog({
           </p>
         </div>
 
-        <Button
-          variant="secondary"
-          size="sm"
-          leftIcon={<MaterialIcon name="refresh" size={15} />}
-          onClick={onRefresh}
-          disabled={loading}
-        >
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<MaterialIcon name="refresh" size={15} />}
+            onClick={onRefresh}
+            disabled={loading}
+          >
+            Refresh
+          </Button>
+
+          {canWriteDashboards && onImportJson && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<MaterialIcon name="description" size={15} />}
+              onClick={onImportJson}
+            >
+              Import JSON
+            </Button>
+          )}
+
+          {canWriteDashboards && onNewDashboard && (
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<MaterialIcon name="add" size={15} />}
+              onClick={onNewDashboard}
+            >
+              New Dashboard
+            </Button>
+          )}
+        </div>
       </div>
 
       <Sheet className="flex flex-col gap-3 p-3.5">
@@ -286,7 +327,32 @@ export function DashboardCatalog({
                     Open
                   </Button>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onExport && (
+                      <IconButton
+                        variant="secondary"
+                        size="sm"
+                        aria-label="Export JSON"
+                        title="Export JSON"
+                        onClick={() => onExport(dashboard)}
+                        disabled={isBusy}
+                      >
+                        <MaterialIcon name="download" size={15} />
+                      </IconButton>
+                    )}
+
+                    {canWriteDashboards && dashboard.is_builtin && onCloneAndEdit && (
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        leftIcon={<MaterialIcon name="edit" size={14} />}
+                        onClick={() => onCloneAndEdit(dashboard)}
+                        disabled={isBusy}
+                      >
+                        Clone & Edit
+                      </Button>
+                    )}
+
                     {canWriteDashboards && (
                       <Button
                         variant="secondary"

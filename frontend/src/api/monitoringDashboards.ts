@@ -399,3 +399,98 @@ export async function cloneMonitoringDashboard(
     options,
   )) as MonitoringDashboard;
 }
+
+export interface ExportedDashboard {
+  uid: string;
+  title: string;
+  description?: string;
+  folder: string;
+  tags: string[];
+  required_permission?: string;
+  schema_version: number;
+  spec: DashboardSpec;
+}
+
+export interface NativeDashboardExportEnvelope {
+  format: 'theia.monitoring.dashboard';
+  version: number;
+  exported_at: string;
+  dashboard: ExportedDashboard;
+}
+
+export type DashboardImportFormat = 'auto' | 'native' | 'grafana';
+export type DashboardImportSourceFormat = 'native' | 'grafana';
+
+export interface ImportMonitoringDashboardInput {
+  format?: DashboardImportFormat;
+  folder?: string;
+  title?: string;
+  uid?: string;
+  overwrite?: boolean;
+  payload: unknown;
+}
+
+export interface DashboardImportWarning {
+  code: string;
+  path: string;
+  panel_id?: string;
+  panel_title?: string;
+  message: string;
+}
+
+export interface ImportSummary {
+  panels_total: number;
+  panels_imported: number;
+  panels_skipped: number;
+  rows_imported: number;
+  variables_imported: number;
+  targets_imported: number;
+}
+
+export interface ImportDashboardResult {
+  source_format: DashboardImportSourceFormat;
+  grafana_schema_version?: number;
+  uid_conflict?: boolean;
+  existing_dashboard_is_builtin?: boolean;
+  overwritten?: boolean;
+  dashboard: MonitoringDashboard;
+  summary: ImportSummary;
+  warnings: DashboardImportWarning[];
+}
+
+/** Exports a monitoring dashboard in Theia's portable versioned JSON envelope. */
+export async function exportMonitoringDashboard(
+  idOrUid: string,
+  options?: TransportRequestOptions,
+): Promise<NativeDashboardExportEnvelope> {
+  return (await requestJSON(
+    `${DASHBOARDS_BASE_PATH}/${encodeURIComponent(idOrUid)}/export`,
+    options,
+  )) as NativeDashboardExportEnvelope;
+}
+
+/** Validates and previews a native or Grafana dashboard JSON import without persisting it. */
+export async function previewMonitoringDashboardImport(
+  input: ImportMonitoringDashboardInput,
+  options?: TransportRequestOptions,
+): Promise<ImportDashboardResult> {
+  return (await requestJSONWithBody(
+    `${DASHBOARDS_BASE_PATH}/import/preview`,
+    'POST',
+    input,
+    options,
+  )) as ImportDashboardResult;
+}
+
+/** Imports a native Theia or best-effort Grafana dashboard JSON into PostgreSQL. */
+export async function importMonitoringDashboard(
+  input: ImportMonitoringDashboardInput,
+  options?: TransportRequestOptions,
+): Promise<ImportDashboardResult> {
+  return (await requestJSONWithBody(
+    `${DASHBOARDS_BASE_PATH}/import`,
+    'POST',
+    input,
+    options,
+  )) as ImportDashboardResult;
+}

@@ -86,9 +86,10 @@ export function StatPanel({ panel, data, onDrilldown }: StatPanelProps) {
       return [
         {
           key: 'logs-summary',
-          displayText: mapped.matched
-            ? mapped.text
-            : formatUnitValue(countVal, opts.unit ?? 'dec', opts.decimals ?? 0),
+          displayText:
+            mapped.matched && mapped.text.trim().length > 0
+              ? mapped.text
+              : formatUnitValue(countVal, opts.unit ?? 'dec', opts.decimals ?? 0),
           subtitle: undefined,
           semantic,
           points: [],
@@ -107,7 +108,7 @@ export function StatPanel({ panel, data, onDrilldown }: StatPanelProps) {
       return [
         {
           key: 'empty',
-          displayText: mapped.matched ? mapped.text : '—',
+          displayText: mapped.matched && mapped.text.trim().length > 0 ? mapped.text : '—',
           subtitle: undefined,
           semantic,
           points: [],
@@ -137,7 +138,8 @@ export function StatPanel({ panel, data, onDrilldown }: StatPanelProps) {
         const semantic = mapped.color ? resolveSemanticColor(mapped.color, tokens) : null;
         return {
           key: `${targetRes.refId}:${idx}`,
-          displayText: mapped.matched ? mapped.text : renamed || '—',
+          displayText:
+            mapped.matched && mapped.text.trim().length > 0 ? mapped.text : renamed || '—',
           subtitle: undefined,
           semantic,
           points: series.values,
@@ -151,9 +153,10 @@ export function StatPanel({ panel, data, onDrilldown }: StatPanelProps) {
       const colorKey = mapped.color ?? step?.color;
       const semantic = colorKey ? resolveSemanticColor(colorKey, tokens) : null;
       const unit = targetRes.target.unit ?? opts.unit;
-      const displayText = mapped.matched
-        ? mapped.text
-        : formatUnitValue(numericVal, unit, opts.decimals);
+      const displayText =
+        mapped.matched && mapped.text.trim().length > 0
+          ? mapped.text
+          : formatUnitValue(numericVal, unit, opts.decimals);
 
       const subtitle =
         isMulti || textMode === 'value_and_name'

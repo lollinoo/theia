@@ -26,8 +26,13 @@ vi.mock('../../../contexts/AuthContext', () => ({
 
 const mockListDashboards = vi.fn();
 const mockGetDashboard = vi.fn();
+const mockCreateDashboard = vi.fn();
+const mockUpdateDashboard = vi.fn();
 const mockCloneDashboard = vi.fn();
 const mockDeleteDashboard = vi.fn();
+const mockExportDashboard = vi.fn();
+const mockPreviewImport = vi.fn();
+const mockCommitImport = vi.fn();
 
 vi.mock('../../../api/monitoringDashboards', async () => {
   const actual = await vi.importActual<typeof import('../../../api/monitoringDashboards')>(
@@ -37,8 +42,13 @@ vi.mock('../../../api/monitoringDashboards', async () => {
     ...actual,
     listMonitoringDashboards: (...args: unknown[]) => mockListDashboards(...args),
     getMonitoringDashboard: (...args: unknown[]) => mockGetDashboard(...args),
+    createMonitoringDashboard: (...args: unknown[]) => mockCreateDashboard(...args),
+    updateMonitoringDashboard: (...args: unknown[]) => mockUpdateDashboard(...args),
     cloneMonitoringDashboard: (...args: unknown[]) => mockCloneDashboard(...args),
     deleteMonitoringDashboard: (...args: unknown[]) => mockDeleteDashboard(...args),
+    exportMonitoringDashboard: (...args: unknown[]) => mockExportDashboard(...args),
+    previewMonitoringDashboardImport: (...args: unknown[]) => mockPreviewImport(...args),
+    importMonitoringDashboard: (...args: unknown[]) => mockCommitImport(...args),
   };
 });
 
@@ -357,8 +367,13 @@ describe('DashboardsView', () => {
     zrStates.clear();
     mockListDashboards.mockReset();
     mockGetDashboard.mockReset();
+    mockCreateDashboard.mockReset();
+    mockUpdateDashboard.mockReset();
     mockCloneDashboard.mockReset();
     mockDeleteDashboard.mockReset();
+    mockExportDashboard.mockReset();
+    mockPreviewImport.mockReset();
+    mockCommitImport.mockReset();
     mockQueryMonitoringMetrics.mockReset();
     mockFetchLabelValues.mockReset();
 
@@ -865,5 +880,538 @@ describe('DashboardsView', () => {
         deviceId: DEV_1_ID,
       }),
     );
+  });
+
+  it('supports New Dashboard -> Save (create) and dirty Discard ConfirmDialog with zero API calls', async () => {
+    activePermissions = ['monitoring:read', 'logs:read', 'dashboards:write'];
+    const created: MonitoringDashboard = {
+      ...customSummary,
+      id: 'created-1',
+      uid: 'edge-summary',
+      title: 'Edge Summary',
+      folder: 'Edge',
+      spec: {
+        time_range: { from: 'now-1h', to: 'now' },
+        refresh: '30s',
+        timezone: 'browser',
+        variables: [],
+        panels: [],
+      },
+    };
+    mockCreateDashboard.mockResolvedValueOnce(created);
+
+    render(
+      <ThemeProvider>
+        <DashboardsView
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          datasources={sampleDatasources}
+          datasourcesLoading={false}
+          canReadLogs={true}
+        />
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'New Dashboard' })).toBeInTheDocument();
+    });
+
+    // Flow 1: New Dashboard -> dirty via Add Row -> Discard -> ConfirmDialog -> zero API calls.
+    fireEvent.click(screen.getByRole('button', { name: 'New Dashboard' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-viewer')).toBeInTheDocument();
+      expect(screen.getByTestId('dashboard-builder-grid')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add Row' })[0]);
+    expect(screen.getByText('Unsaved')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    const confirmDialog = screen.getByRole('dialog');
+    expect(within(confirmDialog).getByText('Discard unsaved changes')).toBeInTheDocument();
+
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByTestId('dashboard-viewer')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard' }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('dashboard-viewer')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'New Dashboard' })).toBeInTheDocument();
+    });
+    expect(mockCreateDashboard).not.toHaveBeenCalled();
+    expect(mockUpdateDashboard).not.toHaveBeenCalled();
+
+    // Flow 2: New Dashboard -> edit Settings -> Save (create).
+    fireEvent.click(screen.getByRole('button', { name: 'New Dashboard' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const settingsDialog = screen.getByRole('dialog');
+    fireEvent.change(within(settingsDialog).getByLabelText(/^Title/), {
+      target: { value: 'Edge Summary' },
+    });
+    fireEvent.change(within(settingsDialog).getByLabelText('Folder'), {
+      target: { value: 'Edge' },
+    });
+    fireEvent.change(within(settingsDialog).getByLabelText('UID'), {
+      target: { value: 'edge-summary' },
+    });
+    fireEvent.click(within(settingsDialog).getByRole('button', { name: 'Apply Settings' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      expect(mockCreateDashboard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          uid: 'edge-summary',
+          title: 'Edge Summary',
+          folder: 'Edge',
+        }),
+      );
+      expect(screen.getByText('Edge Summary')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Edit Dashboard' })).toBeInTheDocument();
+    });
+  });
+
+  it('opens a cloned copy directly in edit mode via Clone & Edit on a built-in preset', async () => {
+    activePermissions = ['monitoring:read', 'logs:read', 'dashboards:write'];
+    const clonedDashboard: MonitoringDashboard = {
+      ...deviceOpsFull,
+      id: 'cloned-edit-1',
+      uid: 'cloned-edit-1',
+      title: 'Device Operations (Copy)',
+      is_builtin: false,
+      builtin_version: 0,
+    };
+    mockCloneDashboard.mockResolvedValueOnce(clonedDashboard);
+
+    render(
+      <ThemeProvider>
+        <DashboardsView
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          datasources={sampleDatasources}
+          datasourcesLoading={false}
+          canReadLogs={true}
+        />
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Device Operations')).toBeInTheDocument();
+    });
+
+    const builtInCard = screen.getByText('Device Operations').closest('.flex-col.justify-between')!;
+    fireEvent.click(
+      within(builtInCard as HTMLElement).getByRole('button', { name: 'Clone & Edit' }),
+    );
+
+    await waitFor(() => {
+      expect(mockCloneDashboard).toHaveBeenCalledWith(BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS);
+      expect(screen.getByTestId('dashboard-builder-grid')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument();
+    });
+  });
+
+  it('protects built-in dashboards read-only and gates Edit Dashboard by dashboards:write', async () => {
+    const customFull: MonitoringDashboard = {
+      ...customSummary,
+      spec: {
+        time_range: { from: 'now-1h', to: 'now' },
+        variables: [],
+        panels: [],
+      },
+    };
+
+    // Built-in with dashboards:write: Edit Dashboard absent, Clone & Edit present.
+    activePermissions = ['monitoring:read', 'logs:read', 'dashboards:write'];
+    mockGetDashboard.mockResolvedValueOnce(deviceOpsFull);
+
+    const { unmount } = render(
+      <ThemeProvider>
+        <DashboardsView
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          datasources={sampleDatasources}
+          datasourcesLoading={false}
+          canReadLogs={true}
+          initialTarget={{
+            tab: 'dashboards',
+            dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
+            requestId: 201,
+          }}
+        />
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-viewer')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: 'Edit Dashboard' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Clone & Edit' })).toBeInTheDocument();
+    unmount();
+
+    // Custom with dashboards:write: Edit Dashboard present.
+    mockGetDashboard.mockResolvedValueOnce(customFull);
+    const { unmount: unmountCustomWriter } = render(
+      <ThemeProvider>
+        <DashboardsView
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          datasources={sampleDatasources}
+          datasourcesLoading={false}
+          canReadLogs={true}
+          initialTarget={{
+            tab: 'dashboards',
+            dashboardUid: 'custom-noc-1',
+            requestId: 202,
+          }}
+        />
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Edit Dashboard' })).toBeInTheDocument();
+    });
+    unmountCustomWriter();
+
+    // Custom without dashboards:write (viewer): Edit Dashboard absent.
+    activePermissions = ['monitoring:read', 'logs:read'];
+    mockGetDashboard.mockResolvedValueOnce(customFull);
+    render(
+      <ThemeProvider>
+        <DashboardsView
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          datasources={sampleDatasources}
+          datasourcesLoading={false}
+          canReadLogs={true}
+          initialTarget={{
+            tab: 'dashboards',
+            dashboardUid: 'custom-noc-1',
+            requestId: 203,
+          }}
+        />
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-viewer')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: 'Edit Dashboard' })).not.toBeInTheDocument();
+  });
+
+  it('downloads exported dashboard JSON envelope via Export JSON', async () => {
+    const createObjectURL = vi.fn(() => 'blob:mock-export-url');
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    mockExportDashboard.mockResolvedValueOnce({
+      format: 'theia.monitoring.dashboard',
+      version: 1,
+      exported_at: '2026-12-31T05:00:00Z',
+      dashboard: {
+        uid: 'custom-noc-1',
+        title: 'NOC Backbone Watch',
+        folder: 'Custom',
+        tags: ['noc', 'wan'],
+        schema_version: 1,
+        spec: { time_range: { from: 'now-1h', to: 'now' }, variables: [], panels: [] },
+      },
+    });
+
+    render(
+      <ThemeProvider>
+        <DashboardsView
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          datasources={sampleDatasources}
+          datasourcesLoading={false}
+          canReadLogs={true}
+        />
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('NOC Backbone Watch')).toBeInTheDocument();
+    });
+
+    const customCard = screen.getByText('NOC Backbone Watch').closest('.flex-col.justify-between')!;
+    fireEvent.click(within(customCard as HTMLElement).getByRole('button', { name: 'Export JSON' }));
+
+    await waitFor(() => {
+      expect(mockExportDashboard).toHaveBeenCalledWith('custom-noc-1');
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-export-url');
+    });
+
+    clickSpy.mockRestore();
+  });
+
+  it('completes Import JSON modal flow and displays a dismissible post-import warnings banner', async () => {
+    activePermissions = ['monitoring:read', 'logs:read', 'dashboards:write'];
+    const importedDashboard: MonitoringDashboard = {
+      ...customSummary,
+      id: 'imported-1',
+      uid: 'grafana-edge',
+      title: 'Grafana Edge',
+      spec: {
+        time_range: { from: 'now-1h', to: 'now' },
+        variables: [],
+        panels: [],
+      },
+    };
+    const importResult = {
+      source_format: 'grafana' as const,
+      grafana_schema_version: 42,
+      dashboard: importedDashboard,
+      summary: {
+        panels_total: 3,
+        panels_imported: 2,
+        panels_skipped: 1,
+        rows_imported: 0,
+        variables_imported: 1,
+        targets_imported: 2,
+      },
+      warnings: [
+        {
+          code: 'unsupported_panel_type',
+          path: 'panels[2]',
+          panel_id: '7',
+          panel_title: 'Legacy Text',
+          message: 'Text panel was skipped.',
+        },
+        {
+          code: 'interval_approximated',
+          path: 'panels[0].targets[0]',
+          message: 'Replaced $__interval with auto step.',
+        },
+      ],
+    };
+    mockPreviewImport.mockResolvedValueOnce(importResult);
+    mockCommitImport.mockResolvedValueOnce(importResult);
+
+    render(
+      <ThemeProvider>
+        <DashboardsView
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          datasources={sampleDatasources}
+          datasourcesLoading={false}
+          canReadLogs={true}
+        />
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Import JSON' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Import JSON' }));
+    const dialog = await screen.findByRole('dialog');
+
+    fireEvent.change(within(dialog).getByLabelText('Dashboard JSON'), {
+      target: { value: JSON.stringify({ title: 'Grafana Edge', schemaVersion: 42 }) },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview Import' }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('Grafana v42')).toBeInTheDocument();
+    });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Import Dashboard' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-viewer')).toBeInTheDocument();
+      expect(screen.getByText('Imported with 2 warnings')).toBeInTheDocument();
+      expect(screen.getByText(/Legacy Text: Text panel was skipped\./)).toBeInTheDocument();
+      expect(screen.getByText(/Replaced \$__interval with auto step\./)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText('Imported with 2 warnings')).not.toBeInTheDocument();
+  });
+
+  it('disables Add Panel/Add Row at the 100-panel cap without falsely marking the draft dirty', async () => {
+    activePermissions = ['monitoring:read', 'logs:read', 'dashboards:write'];
+    const fullPanels = Array.from({ length: 100 }, (_, i) => ({
+      id: `p-${i + 1}`,
+      type: 'stat' as const,
+      title: `Stat ${i + 1}`,
+      grid_pos: { x: (i % 4) * 6, y: Math.floor(i / 4) * 4, w: 6, h: 4 },
+      targets: [{ ref_id: 'A', kind: 'metrics' as const, expr: 'up' }],
+    }));
+    const fullDashboard: MonitoringDashboard = {
+      ...customSummary,
+      spec: {
+        time_range: { from: 'now-1h', to: 'now' },
+        refresh: '',
+        variables: [],
+        panels: fullPanels,
+      },
+    };
+    mockGetDashboard.mockResolvedValueOnce(fullDashboard);
+
+    render(
+      <ThemeProvider>
+        <DashboardsView
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          datasources={sampleDatasources}
+          datasourcesLoading={false}
+          canReadLogs={true}
+          initialTarget={{
+            tab: 'dashboards',
+            dashboardUid: 'custom-noc-1',
+            requestId: 301,
+          }}
+        />
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Edit Dashboard' })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Dashboard' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-builder-grid')).toBeInTheDocument();
+    });
+
+    const addPanelBtn = screen.getByRole('button', { name: 'Add Panel' });
+    const addRowBtn = screen.getByRole('button', { name: 'Add Row' });
+    expect(addPanelBtn).toBeDisabled();
+    expect(addRowBtn).toBeDisabled();
+    expect(addPanelBtn).toHaveAttribute('title', 'Maximum of 100 panels reached');
+    expect(addRowBtn).toHaveAttribute('title', 'Maximum of 100 panels reached');
+
+    // Clicking duplicate on a panel at cap must not mark draft dirty.
+    const dupButtons = screen.getAllByRole('button', { name: /Duplicate panel/ });
+    fireEvent.click(dupButtons[0]);
+    expect(screen.queryByText('Unsaved')).not.toBeInTheDocument();
+  });
+
+  it('syncs View-mode collapsedRows on Save and restores refreshInterval and variableValues on Discard', async () => {
+    activePermissions = ['monitoring:read', 'logs:read', 'dashboards:write'];
+    const customEditable: MonitoringDashboard = {
+      ...customSummary,
+      spec: {
+        time_range: { from: 'now-1h', to: 'now' },
+        refresh: '30s',
+        variables: [
+          {
+            name: 'device_id',
+            label: 'Device',
+            type: 'topology',
+            topology_source: 'device',
+            include_all: false,
+          },
+        ],
+        panels: [
+          {
+            id: 'row-compute',
+            type: 'row',
+            title: 'Compute Section',
+            collapsed: false,
+            grid_pos: { x: 0, y: 0, w: 24, h: 1 },
+          },
+          {
+            id: 'p-cpu',
+            type: 'timeseries',
+            title: 'CPU Utilization',
+            grid_pos: { x: 0, y: 1, w: 12, h: 6 },
+            targets: [{ ref_id: 'A', kind: 'metrics', expr: 'up{device_id="$device_id"}' }],
+          },
+        ],
+      },
+    };
+    mockGetDashboard.mockResolvedValueOnce(customEditable);
+    mockUpdateDashboard.mockImplementation(async (_uid, payload) => ({
+      ...customEditable,
+      title: payload.title,
+      spec: payload.spec,
+    }));
+
+    render(
+      <ThemeProvider>
+        <DashboardsView
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          datasources={sampleDatasources}
+          datasourcesLoading={false}
+          canReadLogs={true}
+          initialTarget={{
+            tab: 'dashboards',
+            dashboardUid: 'custom-noc-1',
+            requestId: 302,
+          }}
+        />
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-panel-card-p-cpu')).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Auto-refresh interval')).toHaveValue('30s');
+    expect(screen.getByLabelText('Device')).toHaveValue(DEV_1_ID);
+
+    // Enter Edit Mode, modify refresh interval in Settings and delete Device variable, then Discard.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Dashboard' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-builder-grid')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const settingsDialog = screen.getByRole('dialog');
+    fireEvent.change(within(settingsDialog).getByLabelText('Auto Refresh'), {
+      target: { value: '5m' },
+    });
+    fireEvent.click(within(settingsDialog).getByRole('button', { name: 'Apply Settings' }));
+    expect(screen.getByLabelText('Auto-refresh interval')).toHaveValue('5m');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Variables' }));
+    const varsDrawer = screen.getByTestId('variables-editor-drawer');
+    fireEvent.click(within(varsDrawer).getByRole('button', { name: 'Delete device_id' }));
+    fireEvent.click(within(varsDrawer).getByRole('button', { name: 'Apply Variables' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Edit Dashboard' })).toBeInTheDocument();
+    });
+    // Discarded refresh interval & variable must be restored in View Mode.
+    expect(screen.getByLabelText('Auto-refresh interval')).toHaveValue('30s');
+    expect(screen.getByLabelText('Device')).toHaveValue(DEV_1_ID);
+
+    // Re-enter Edit Mode, collapse Compute Section row, and Save.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Dashboard' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-builder-grid')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse row Compute Section' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(mockUpdateDashboard).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Edit Dashboard' })).toBeInTheDocument();
+    });
+    // Saved collapsed state must take effect immediately in View Mode.
+    expect(screen.queryByTestId('dashboard-panel-card-p-cpu')).not.toBeInTheDocument();
   });
 });

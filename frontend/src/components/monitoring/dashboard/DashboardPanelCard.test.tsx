@@ -8,6 +8,7 @@ import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DashboardPanel } from '../../../api/monitoringDashboards';
 import type { MetricsQueryResponse } from '../../../api/monitoringDatasources';
+import type { LogEntryDTO } from '../../../api/monitoringLogs';
 import { ThemeProvider } from '../../../contexts/ThemeContext';
 import { DashboardPanelCard } from './DashboardPanelCard';
 import { fetchPanelData, type PanelDataContext } from './panelDataFetcher';
@@ -156,6 +157,22 @@ function makeMetricResponse(value: number): MetricsQueryResponse {
       },
     ],
     duration_ms: 2,
+  };
+}
+
+function makeLogEntry(id: string, message: string): LogEntryDTO {
+  return {
+    timestamp: '2026-12-31T00:30:00.000Z',
+    message,
+    source_type: 'syslog',
+    severity: 'info',
+    facility: 'system',
+    topic: 'system',
+    topics: ['system'],
+    device_id: 'dev-1',
+    hostname: 'core-rtr-1',
+    vendor: 'mikrotik',
+    stream_id: id,
   };
 }
 
@@ -660,5 +677,274 @@ describe('DashboardPanelCard & PanelQueryScheduler', () => {
       expect(mockQueryMonitoringMetrics).toHaveBeenCalledTimes(2);
       expect(screen.getByText('99')).toBeInTheDocument();
     });
+  });
+
+  it('re-renders visual-only edits without refetching and refetches when targets, datasource_uid, or type change', async () => {
+    mockQueryMonitoringMetrics.mockResolvedValue(makeMetricResponse(42));
+    const scheduler = new PanelQueryScheduler(6);
+    const context = makeContext();
+    const basePanel = makePanel('p-sig', {
+      title: 'Original Title',
+      options: { unit: 'dec', decimals: 0 },
+    });
+
+    const { rerender } = render(
+      <ThemeProvider>
+        <DashboardPanelCard panel={basePanel} context={context} scheduler={scheduler} />
+      </ThemeProvider>,
+    );
+
+    triggerPanelVisibility('p-sig', true);
+    await waitFor(() => {
+      expect(mockQueryMonitoringMetrics).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Original Title')).toBeInTheDocument();
+      expect(screen.getByText('42')).toBeInTheDocument();
+    });
+
+    // Visual-only edits (title, unit, thresholds) re-render immediately without re-querying.
+    rerender(
+      <ThemeProvider>
+        <DashboardPanelCard
+          panel={{
+            ...basePanel,
+            title: 'Renamed Stat',
+            options: {
+              unit: 'percent',
+              decimals: 0,
+              thresholds: {
+                mode: 'absolute',
+                steps: [
+                  { value: null, color: 'ok' },
+                  { value: 30, color: 'critical' },
+                ],
+              },
+            },
+          }}
+          context={context}
+          scheduler={scheduler}
+        />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByText('Renamed Stat')).toBeInTheDocument();
+    expect(screen.getByText('42%')).toBeInTheDocument();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockQueryMonitoringMetrics).toHaveBeenCalledTimes(1);
+
+    // Changing targets triggers a refetch with the new query expression.
+    const updatedTargetsPanel: DashboardPanel = {
+      ...basePanel,
+      title: 'Renamed Stat',
+      targets: [{ ref_id: 'A', kind: 'metrics', expr: 'theia_other_metric' }],
+    };
+    rerender(
+      <ThemeProvider>
+        <DashboardPanelCard panel={updatedTargetsPanel} context={context} scheduler={scheduler} />
+      </ThemeProvider>,
+    );
+    await waitFor(() => {
+      expect(mockQueryMonitoringMetrics).toHaveBeenCalledTimes(2);
+    });
+    expect(mockQueryMonitoringMetrics).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: 'theia_other_metric' }),
+      expect.anything(),
+    );
+
+    // Changing datasource_uid triggers a refetch targeting the new datasource.
+    const updatedDsPanel: DashboardPanel = {
+      ...updatedTargetsPanel,
+      datasource_uid: 'ext-prom',
+    };
+    rerender(
+      <ThemeProvider>
+        <DashboardPanelCard panel={updatedDsPanel} context={context} scheduler={scheduler} />
+      </ThemeProvider>,
+    );
+    await waitFor(() => {
+      expect(mockQueryMonitoringMetrics).toHaveBeenCalledTimes(3);
+    });
+    expect(mockQueryMonitoringMetrics).toHaveBeenLastCalledWith(
+      expect.objectContaining({ datasource_id: 'ext-prom', query: 'theia_other_metric' }),
+      expect.anything(),
+    );
+
+    // Changing panel type triggers a refetch.
+    rerender(
+      <ThemeProvider>
+        <DashboardPanelCard
+          panel={{ ...updatedDsPanel, type: 'gauge' }}
+          context={context}
+          scheduler={scheduler}
+        />
+      </ThemeProvider>,
+    );
+    await waitFor(() => {
+      expect(mockQueryMonitoringMetrics).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  it('syncs logs_options.sort_order and page_size changes without breaking Load More', async () => {
+    mockQueryMonitoringLogs.mockResolvedValue({
+      entries: [makeLogEntry('l-1', 'routeros link down')],
+      count: 1,
+      has_more: true,
+      truncated: false,
+      duration_ms: 1,
+      start: '2026-12-31T00:00:00.000Z',
+      end: '2026-12-31T01:00:00.000Z',
+    });
+    const scheduler = new PanelQueryScheduler(6);
+    const context = makeContext();
+    const logsPanel = makePanel('p-logs-sync', {
+      type: 'logs',
+      title: 'System Logs',
+      targets: [{ ref_id: 'A', kind: 'logs', log_query: { mode: 'stream' } }],
+      options: { logs_options: { sort_order: 'desc', page_size: 50 } },
+    });
+
+    const { rerender } = render(
+      <ThemeProvider>
+        <DashboardPanelCard panel={logsPanel} context={context} scheduler={scheduler} />
+      </ThemeProvider>,
+    );
+
+    triggerPanelVisibility('p-logs-sync', true);
+    await waitFor(() => {
+      expect(mockQueryMonitoringLogs).toHaveBeenCalledTimes(1);
+    });
+    expect(mockQueryMonitoringLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ direction: 'desc', limit: 50 }),
+      expect.anything(),
+    );
+
+    // Load More increments limit by page_size without causing an extra effect refetch.
+    fireEvent.click(await screen.findByRole('button', { name: 'Load older logs' }));
+    await waitFor(() => {
+      expect(mockQueryMonitoringLogs).toHaveBeenCalledTimes(2);
+    });
+    expect(mockQueryMonitoringLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ direction: 'desc', limit: 100 }),
+      expect.anything(),
+    );
+
+    // Visual-only title edit does not refetch or reset pagination.
+    rerender(
+      <ThemeProvider>
+        <DashboardPanelCard
+          panel={{ ...logsPanel, title: 'Renamed Logs' }}
+          context={context}
+          scheduler={scheduler}
+        />
+      </ThemeProvider>,
+    );
+    expect(screen.getByText('Renamed Logs')).toBeInTheDocument();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockQueryMonitoringLogs).toHaveBeenCalledTimes(2);
+
+    // Updating page_size syncs the new configured limit immediately on refetch.
+    const smallerPagePanel: DashboardPanel = {
+      ...logsPanel,
+      title: 'Renamed Logs',
+      options: { logs_options: { sort_order: 'desc', page_size: 25 } },
+    };
+    rerender(
+      <ThemeProvider>
+        <DashboardPanelCard panel={smallerPagePanel} context={context} scheduler={scheduler} />
+      </ThemeProvider>,
+    );
+    await waitFor(() => {
+      expect(mockQueryMonitoringLogs).toHaveBeenCalledTimes(3);
+    });
+    expect(mockQueryMonitoringLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ direction: 'desc', limit: 25 }),
+      expect.anything(),
+    );
+
+    // Load More increments using the updated page_size (25 -> 50).
+    fireEvent.click(await screen.findByRole('button', { name: 'Load older logs' }));
+    await waitFor(() => {
+      expect(mockQueryMonitoringLogs).toHaveBeenCalledTimes(4);
+    });
+    expect(mockQueryMonitoringLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ direction: 'desc', limit: 50 }),
+      expect.anything(),
+    );
+
+    // Updating sort_order waits for synced state and fires a single 'asc' fetch (no stale 'desc').
+    rerender(
+      <ThemeProvider>
+        <DashboardPanelCard
+          panel={{
+            ...smallerPagePanel,
+            options: { logs_options: { sort_order: 'asc', page_size: 25 } },
+          }}
+          context={context}
+          scheduler={scheduler}
+        />
+      </ThemeProvider>,
+    );
+    await waitFor(() => {
+      expect(mockQueryMonitoringLogs).toHaveBeenCalledTimes(5);
+    });
+    expect(mockQueryMonitoringLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ direction: 'asc', limit: 50 }),
+      expect.anything(),
+    );
+
+    // Load More stays functional in ascending order using the synced page_size (50 -> 75).
+    fireEvent.click(await screen.findByRole('button', { name: 'Load newer logs' }));
+    await waitFor(() => {
+      expect(mockQueryMonitoringLogs).toHaveBeenCalledTimes(6);
+    });
+    expect(mockQueryMonitoringLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ direction: 'asc', limit: 75 }),
+      expect.anything(),
+    );
+  });
+
+  it('renders drag handle and edit-mode header actions and invokes callbacks', async () => {
+    mockQueryMonitoringMetrics.mockResolvedValue(makeMetricResponse(12));
+    const onEditPanel = vi.fn();
+    const onDuplicatePanel = vi.fn();
+    const onDeletePanel = vi.fn();
+    const onOpenMetricsExplorer = vi.fn();
+    const onOpenLogsExplorer = vi.fn();
+    const panel = makePanel('p-edit', { title: 'Editable Panel' });
+
+    render(
+      <ThemeProvider>
+        <DashboardPanelCard
+          panel={panel}
+          context={makeContext()}
+          scheduler={new PanelQueryScheduler(6)}
+          editMode={true}
+          dragHandleClassName="builder-drag-handle"
+          onEditPanel={onEditPanel}
+          onDuplicatePanel={onDuplicatePanel}
+          onDeletePanel={onDeletePanel}
+          onOpenMetricsExplorer={onOpenMetricsExplorer}
+          onOpenLogsExplorer={onOpenLogsExplorer}
+        />
+      </ThemeProvider>,
+    );
+
+    const handle = screen.getByText('Editable Panel').closest('.builder-drag-handle');
+    expect(handle).not.toBeNull();
+    expect(handle).toHaveClass('cursor-grab');
+
+    expect(screen.queryByRole('button', { name: /Open in Explorer/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Open Matching Logs/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit panel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate panel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete panel' }));
+
+    expect(onEditPanel).toHaveBeenCalledWith(panel);
+    expect(onDuplicatePanel).toHaveBeenCalledWith(panel);
+    expect(onDeletePanel).toHaveBeenCalledWith(panel);
   });
 });

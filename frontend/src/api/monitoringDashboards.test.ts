@@ -10,11 +10,16 @@ import {
   createMonitoringDashboard,
   type DashboardSpec,
   deleteMonitoringDashboard,
+  exportMonitoringDashboard,
   getMonitoringDashboard,
+  type ImportDashboardResult,
+  importMonitoringDashboard,
   listMonitoringDashboardPresets,
   listMonitoringDashboards,
   type MonitoringDashboard,
   type MonitoringDashboardSummary,
+  type NativeDashboardExportEnvelope,
+  previewMonitoringDashboardImport,
   updateMonitoringDashboard,
 } from './monitoringDashboards';
 
@@ -400,6 +405,210 @@ describe('monitoringDashboards API', () => {
 
       expect(caught).toBeInstanceOf(ServerError);
       expect((caught as ServerError).correlationId).toBe('req-42');
+    });
+  });
+
+  describe('export and import', () => {
+    function makeExportEnvelope(
+      overrides: Partial<NativeDashboardExportEnvelope> = {},
+    ): NativeDashboardExportEnvelope {
+      return {
+        format: 'theia.monitoring.dashboard',
+        version: 1,
+        exported_at: '2026-12-31T05:00:00Z',
+        dashboard: {
+          uid: 'custom-noc',
+          title: 'Custom NOC',
+          description: 'Core backbone overview',
+          folder: 'Operations',
+          tags: ['noc', 'core'],
+          schema_version: 1,
+          spec: makeSpec(),
+        },
+        ...overrides,
+      };
+    }
+
+    function makeImportResult(
+      overrides: Partial<ImportDashboardResult> = {},
+    ): ImportDashboardResult {
+      return {
+        source_format: 'grafana',
+        grafana_schema_version: 42,
+        uid_conflict: false,
+        existing_dashboard_is_builtin: false,
+        overwritten: false,
+        dashboard: makeDashboard({ uid: 'imported-noc', title: 'Imported NOC' }),
+        summary: {
+          panels_total: 4,
+          panels_imported: 3,
+          panels_skipped: 1,
+          rows_imported: 1,
+          variables_imported: 2,
+          targets_imported: 5,
+        },
+        warnings: [
+          {
+            code: 'unsupported_panel_type',
+            path: 'panels[3]',
+            panel_id: '99',
+            panel_title: 'Geo Map',
+            message: 'Panel type geomap is not supported and was skipped.',
+          },
+        ],
+        ...overrides,
+      };
+    }
+
+    it('exports a dashboard envelope via GET with URL-encoded id/uid and AbortSignal', async () => {
+      const controller = new AbortController();
+      const envelope = makeExportEnvelope();
+      fetchMock.mockResolvedValueOnce(jsonResponse(envelope));
+
+      const result = await exportMonitoringDashboard('team/noc overview', {
+        signal: controller.signal,
+      });
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('/api/v1/monitoring/dashboards/team%2Fnoc%20overview/export');
+      expect(init?.method).toBeUndefined();
+      expect(init?.signal).toBe(controller.signal);
+      expect(init?.headers).toEqual({ Accept: 'application/json' });
+      expect(result).toEqual(envelope);
+    });
+
+    it('maps export HTTP errors cleanly', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ error: 'dashboard not found' }, { status: 404, statusText: 'Not Found' }),
+      );
+
+      let caught: unknown;
+      try {
+        await exportMonitoringDashboard('missing-uid');
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ApiHttpError);
+      expect((caught as ApiHttpError).status).toBe(404);
+      expect((caught as ApiHttpError).path).toBe(
+        '/api/v1/monitoring/dashboards/missing-uid/export',
+      );
+    });
+
+    it('previews a dashboard import via POST with payload and returns reconciled result', async () => {
+      const controller = new AbortController();
+      const input = {
+        format: 'auto' as const,
+        folder: 'Imported',
+        title: 'Grafana Core NOC',
+        uid: 'grafana-core',
+        payload: { title: 'Core NOC', schemaVersion: 42, panels: [] },
+      };
+      const expected = makeImportResult({
+        uid_conflict: true,
+        existing_dashboard_is_builtin: false,
+      });
+      fetchMock.mockResolvedValueOnce(jsonResponse(expected));
+
+      const result = await previewMonitoringDashboardImport(input, {
+        signal: controller.signal,
+      });
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('/api/v1/monitoring/dashboards/import/preview');
+      expect(init?.method).toBe('POST');
+      expect(init?.signal).toBe(controller.signal);
+      expect(init?.headers).toEqual({
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': 'test-csrf-token',
+      });
+      expect(parseJsonBody(init)).toEqual(input);
+      expect(result).toEqual(expected);
+      expect(result.grafana_schema_version).toBe(42);
+      expect(result.uid_conflict).toBe(true);
+      expect(result.warnings).toHaveLength(1);
+    });
+
+    it('maps preview validation errors to ValidationError', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(
+          { error: 'invalid dashboard payload' },
+          { status: 400, statusText: 'Bad Request' },
+        ),
+      );
+
+      await expect(
+        previewMonitoringDashboardImport({ format: 'grafana', payload: { panels: 'bad' } }),
+      ).rejects.toBeInstanceOf(ValidationError);
+    });
+
+    it('imports a dashboard via POST with overwrite flag and returns reconciled result', async () => {
+      const controller = new AbortController();
+      const input = {
+        format: 'native' as const,
+        folder: 'Operations',
+        title: 'Overwritten NOC',
+        uid: 'custom-noc',
+        overwrite: true,
+        payload: makeExportEnvelope(),
+      };
+      const expected = makeImportResult({
+        source_format: 'native',
+        grafana_schema_version: undefined,
+        overwritten: true,
+        warnings: [],
+      });
+      fetchMock.mockResolvedValueOnce(jsonResponse(expected, { status: 201 }));
+
+      const result = await importMonitoringDashboard(input, {
+        signal: controller.signal,
+      });
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('/api/v1/monitoring/dashboards/import');
+      expect(init?.method).toBe('POST');
+      expect(init?.signal).toBe(controller.signal);
+      expect(init?.headers).toEqual({
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': 'test-csrf-token',
+      });
+      expect(parseJsonBody(init)).toEqual(input);
+      expect(result).toEqual(expected);
+      expect(result.overwritten).toBe(true);
+    });
+
+    it('maps built-in overwrite conflict and forbidden import errors cleanly', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(
+          { error: 'builtin_dashboard_protected' },
+          { status: 400, statusText: 'Bad Request' },
+        ),
+      );
+      await expect(
+        importMonitoringDashboard({
+          uid: 'builtin-fleet-overview',
+          overwrite: true,
+          payload: {},
+        }),
+      ).rejects.toBeInstanceOf(ValidationError);
+
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(
+          { error: 'insufficient_permissions' },
+          { status: 403, statusText: 'Forbidden' },
+        ),
+      );
+      let forbiddenErr: unknown;
+      try {
+        await importMonitoringDashboard({ payload: {} });
+      } catch (err) {
+        forbiddenErr = err;
+      }
+      expect(forbiddenErr).toBeInstanceOf(ApiHttpError);
+      expect((forbiddenErr as ApiHttpError).status).toBe(403);
     });
   });
 });

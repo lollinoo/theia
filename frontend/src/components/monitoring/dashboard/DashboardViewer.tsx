@@ -5,17 +5,37 @@
  * 24-column CSS grid grouping flat spec.panels[] under collapsible row headers with a
  * shared PanelQueryScheduler and synchronized ECharts crosshair group.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DashboardPanel,
+  DashboardSpec,
   DashboardVariable,
   MonitoringDashboard,
 } from '../../../api/monitoringDashboards';
 import type { MonitoringDatasource } from '../../../api/monitoringDatasources';
 import type { Area, CanvasMap, Device } from '../../../types/api';
+import { ConfirmDialog } from '../../ConfirmDialog';
 import { MaterialIcon } from '../../MaterialIcon';
-import { Badge, Button, Select } from '../../ui';
+import { Badge, Button, Select, Sheet, Skeleton } from '../../ui';
 import { BUILTIN_DASHBOARD_UIDS, type MonitoringDrilldownInput } from '../drilldown';
+import {
+  addPanelToLayout,
+  addRowToLayout,
+  createDefaultPanel,
+  deletePanelFromLayout,
+  duplicatePanelInLayout,
+  MAX_PANELS,
+  normalizePanelsForSave,
+  renameRowInLayout,
+  toggleRowCollapseInLayout,
+  updatePanelInLayout,
+} from './builder/builderLayout';
+import {
+  type DashboardSettingsDraft,
+  DashboardSettingsModal,
+} from './builder/DashboardSettingsModal';
+import { PanelEditorModal } from './builder/PanelEditorModal';
+import { VariablesEditorDrawer } from './builder/VariablesEditorDrawer';
 import { DashboardPanelCard } from './DashboardPanelCard';
 import { DashboardVariableBar } from './DashboardVariableBar';
 import type { PanelDataContext } from './panelDataFetcher';
@@ -27,6 +47,8 @@ import {
   isAllSentinel,
   normalizeVariableSentinel,
 } from './variableInterpolation';
+
+const LazyDashboardBuilderGrid = lazy(() => import('./builder/DashboardBuilderGrid'));
 
 export type DashboardTimePreset = '15m' | '1h' | '6h' | '24h' | '7d' | '30d' | '90d';
 export type DashboardRefreshInterval = '' | '10s' | '30s' | '1m' | '5m';
@@ -40,6 +62,16 @@ export interface DashboardInitialScope {
   end?: string;
 }
 
+export interface DashboardSaveDraft {
+  uid?: string;
+  title: string;
+  description: string;
+  folder: string;
+  tags: string[];
+  required_permission?: string;
+  spec: DashboardSpec;
+}
+
 export interface DashboardViewerProps {
   dashboard: MonitoringDashboard;
   devices: Device[];
@@ -48,10 +80,18 @@ export interface DashboardViewerProps {
   datasources: MonitoringDatasource[];
   canReadLogs: boolean;
   canWriteDashboards: boolean;
+  canReadSystemMetrics?: boolean;
   cloning?: boolean;
+  saving?: boolean;
+  startEditing?: boolean;
+  isNewDraft?: boolean;
   initialScope?: DashboardInitialScope | null;
   onBack: () => void;
   onClone: (dashboard: MonitoringDashboard) => void;
+  onCloneAndEdit?: (dashboard: MonitoringDashboard) => void;
+  onExport?: (dashboard: MonitoringDashboard) => void;
+  onSave?: (draft: DashboardSaveDraft) => Promise<boolean> | Promise<void> | boolean | void;
+  onDiscardNew?: () => void;
   onOpenDashboard: (dashboardUid: string, scope?: DashboardInitialScope) => void;
   onOpenLogs?: (target: MonitoringDrilldownInput) => void;
   onOpenMetrics?: (target: MonitoringDrilldownInput) => void;
@@ -311,6 +351,42 @@ function groupPanelsIntoSections(panels: DashboardPanel[]): PanelSection[] {
   return sections;
 }
 
+interface DashboardDraftMeta {
+  uid: string;
+  title: string;
+  description: string;
+  folder: string;
+  tags: string[];
+  required_permission?: string;
+}
+
+function createDraftMetaFromDashboard(dashboard: MonitoringDashboard): DashboardDraftMeta {
+  return {
+    uid: dashboard.uid ?? '',
+    title: dashboard.title ?? '',
+    description: dashboard.description ?? '',
+    folder: dashboard.folder ?? 'Custom',
+    tags: [...(dashboard.tags ?? [])],
+    required_permission: dashboard.required_permission,
+  };
+}
+
+function cloneDashboardSpec(spec: DashboardSpec): DashboardSpec {
+  return JSON.parse(JSON.stringify(spec)) as DashboardSpec;
+}
+
+function buildCollapsedRowsFromPanels(
+  panels: ReadonlyArray<DashboardPanel>,
+): Record<string, boolean> {
+  const next: Record<string, boolean> = {};
+  for (const panel of panels) {
+    if (panel.type === 'row') {
+      next[panel.id] = Boolean(panel.collapsed);
+    }
+  }
+  return next;
+}
+
 function resolveColSpanClass(width: number | undefined): string {
   const clamped = Math.min(24, Math.max(1, Math.round(width ?? 12)));
   return LG_COL_SPAN_CLASS[clamped] ?? 'lg:col-span-12';
@@ -325,16 +401,45 @@ export function DashboardViewer({
   datasources,
   canReadLogs,
   canWriteDashboards,
+  canReadSystemMetrics = false,
   cloning = false,
+  saving = false,
+  startEditing = false,
+  isNewDraft = false,
   initialScope = null,
   onBack,
   onClone,
+  onCloneAndEdit,
+  onExport,
+  onSave,
+  onDiscardNew,
   onOpenDashboard,
   onOpenLogs,
   onOpenMetrics,
 }: DashboardViewerProps) {
-  const variables = dashboard.spec.variables ?? [];
-  const panels = dashboard.spec.panels ?? [];
+  const canEditThisDashboard = canWriteDashboards && !dashboard.is_builtin;
+  const [isEditing, setIsEditing] = useState<boolean>(
+    () => Boolean(startEditing) && canEditThisDashboard,
+  );
+  const [draftMeta, setDraftMeta] = useState<DashboardDraftMeta>(() =>
+    createDraftMetaFromDashboard(dashboard),
+  );
+  const [draftSpec, setDraftSpec] = useState<DashboardSpec>(() =>
+    cloneDashboardSpec(dashboard.spec),
+  );
+  const [isDirty, setIsDirty] = useState(false);
+  const [editingPanel, setEditingPanel] = useState<{
+    panel: DashboardPanel;
+    isNew: boolean;
+  } | null>(null);
+  const [variablesOpen, setVariablesOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [confirmDiscardAction, setConfirmDiscardAction] = useState<'discard' | 'back' | null>(null);
+  const [deletingPanelId, setDeletingPanelId] = useState<string | null>(null);
+
+  const activeSpec = isEditing ? draftSpec : dashboard.spec;
+  const variables = activeSpec.variables ?? [];
+  const panels = activeSpec.panels ?? [];
 
   const [timeHistory, setTimeHistory] = useState<TimeHistoryState>(() => ({
     current:
@@ -358,15 +463,9 @@ export function DashboardViewer({
     buildInitialVariableValues(variables, initialScope, devices, datasources),
   );
 
-  const [collapsedRows, setCollapsedRows] = useState<Record<string, boolean>>(() => {
-    const initial: Record<string, boolean> = {};
-    for (const panel of panels) {
-      if (panel.type === 'row') {
-        initial[panel.id] = Boolean(panel.collapsed);
-      }
-    }
-    return initial;
-  });
+  const [collapsedRows, setCollapsedRows] = useState<Record<string, boolean>>(() =>
+    buildCollapsedRowsFromPanels(panels),
+  );
 
   // Reset viewer state cleanly when switching to a different dashboard or incoming scope.
   const scopeKey = useMemo(
@@ -374,6 +473,8 @@ export function DashboardViewer({
       JSON.stringify({
         uid: dashboard.uid,
         id: dashboard.id,
+        isNewDraft,
+        startEditing: Boolean(startEditing && canEditThisDashboard),
         deviceId: initialScope?.deviceId,
         areaId: initialScope?.areaId,
         vendor: initialScope?.vendor,
@@ -382,6 +483,7 @@ export function DashboardViewer({
         end: initialScope?.end,
       }),
     [
+      canEditThisDashboard,
       dashboard.id,
       dashboard.uid,
       initialScope?.areaId,
@@ -390,6 +492,8 @@ export function DashboardViewer({
       initialScope?.mapId,
       initialScope?.start,
       initialScope?.vendor,
+      isNewDraft,
+      startEditing,
     ],
   );
   const lastScopeKeyRef = useRef<string>(scopeKey);
@@ -397,6 +501,19 @@ export function DashboardViewer({
   useEffect(() => {
     if (lastScopeKeyRef.current === scopeKey) return;
     lastScopeKeyRef.current = scopeKey;
+
+    const nextVars = dashboard.spec.variables ?? [];
+    const nextPanels = dashboard.spec.panels ?? [];
+
+    setIsEditing(Boolean(startEditing) && canEditThisDashboard);
+    setDraftMeta(createDraftMetaFromDashboard(dashboard));
+    setDraftSpec(cloneDashboardSpec(dashboard.spec));
+    setIsDirty(false);
+    setEditingPanel(null);
+    setVariablesOpen(false);
+    setSettingsOpen(false);
+    setConfirmDiscardAction(null);
+    setDeletingPanelId(null);
 
     setTimeHistory({
       current:
@@ -410,26 +527,11 @@ export function DashboardViewer({
       stack: [],
     });
     setRefreshInterval(parseRefreshFromSpec(dashboard.spec.refresh));
-    setVariableValues(buildInitialVariableValues(variables, initialScope, devices, datasources));
+    setVariableValues(buildInitialVariableValues(nextVars, initialScope, devices, datasources));
 
-    const nextCollapsed: Record<string, boolean> = {};
-    for (const panel of panels) {
-      if (panel.type === 'row') {
-        nextCollapsed[panel.id] = Boolean(panel.collapsed);
-      }
-    }
-    setCollapsedRows(nextCollapsed);
+    setCollapsedRows(buildCollapsedRowsFromPanels(nextPanels));
     setRefreshGeneration((g) => g + 1);
-  }, [
-    dashboard.spec.refresh,
-    dashboard.spec.time_range?.from,
-    datasources,
-    devices,
-    initialScope,
-    panels,
-    scopeKey,
-    variables,
-  ]);
+  }, [canEditThisDashboard, dashboard, datasources, devices, initialScope, scopeKey, startEditing]);
 
   // Shared bounded query scheduler per dashboard instance (max 6 concurrent panel queries).
   const scheduler = useMemo(
@@ -695,33 +797,378 @@ export function DashboardViewer({
 
   const sections = useMemo(() => groupPanelsIntoSections(panels), [panels]);
 
+  const defaultMetricsDatasourceUid = useMemo(() => {
+    const metricsDs = datasources.filter((ds) => ds.kind === 'metrics');
+    return (metricsDs.find((ds) => ds.is_default) ?? metricsDs[0])?.uid;
+  }, [datasources]);
+
+  const deletingPanel = useMemo(
+    () =>
+      deletingPanelId ? (draftSpec.panels.find((p) => p.id === deletingPanelId) ?? null) : null,
+    [deletingPanelId, draftSpec.panels],
+  );
+
+  const settingsDraftValue = useMemo<DashboardSettingsDraft>(
+    () => ({
+      title: draftMeta.title,
+      description: draftMeta.description,
+      folder: draftMeta.folder,
+      tags: draftMeta.tags,
+      uid: draftMeta.uid,
+      required_permission: draftMeta.required_permission,
+      time_range_from: draftSpec.time_range?.from || 'now-1h',
+      refresh: draftSpec.refresh ?? '',
+      timezone: draftSpec.timezone === 'utc' ? 'utc' : 'browser',
+    }),
+    [draftMeta, draftSpec.refresh, draftSpec.time_range?.from, draftSpec.timezone],
+  );
+
+  const handleEnterEditMode = useCallback(() => {
+    if (!canEditThisDashboard) return;
+    setDraftMeta(createDraftMetaFromDashboard(dashboard));
+    setDraftSpec(cloneDashboardSpec(dashboard.spec));
+    setIsDirty(false);
+    setEditingPanel(null);
+    setVariablesOpen(false);
+    setSettingsOpen(false);
+    setConfirmDiscardAction(null);
+    setDeletingPanelId(null);
+    setIsEditing(true);
+  }, [canEditThisDashboard, dashboard]);
+
+  const atPanelCap = draftSpec.panels.length >= MAX_PANELS;
+  const panelCapTitle = atPanelCap ? `Maximum of ${MAX_PANELS} panels reached` : undefined;
+
+  const handleBuilderLayoutChange = useCallback((nextPanels: DashboardPanel[]) => {
+    setDraftSpec((prev) => ({ ...prev, panels: nextPanels }));
+    setIsDirty(true);
+  }, []);
+
+  const handleAddPanel = useCallback(() => {
+    if (draftSpec.panels.length >= MAX_PANELS) return;
+    const nextPanel = createDefaultPanel(
+      draftSpec.panels,
+      'timeseries',
+      defaultMetricsDatasourceUid,
+    );
+    setEditingPanel({ panel: nextPanel, isNew: true });
+  }, [defaultMetricsDatasourceUid, draftSpec.panels]);
+
+  const handleAddRow = useCallback(() => {
+    if (draftSpec.panels.length >= MAX_PANELS) return;
+    setDraftSpec((prev) => {
+      const nextPanels = addRowToLayout(prev.panels);
+      if (nextPanels.length === prev.panels.length) return prev;
+      return { ...prev, panels: nextPanels };
+    });
+    setIsDirty(true);
+  }, [draftSpec.panels.length]);
+
+  const handleEditPanel = useCallback((panel: DashboardPanel) => {
+    setEditingPanel({ panel, isNew: false });
+  }, []);
+
+  const handleApplyPanel = useCallback(
+    (updatedPanel: DashboardPanel) => {
+      if (editingPanel?.isNew && draftSpec.panels.length >= MAX_PANELS) {
+        setEditingPanel(null);
+        return;
+      }
+      setDraftSpec((prev) => ({
+        ...prev,
+        panels: editingPanel?.isNew
+          ? addPanelToLayout(prev.panels, updatedPanel)
+          : updatePanelInLayout(prev.panels, updatedPanel),
+      }));
+      setIsDirty(true);
+      setEditingPanel(null);
+    },
+    [draftSpec.panels.length, editingPanel?.isNew],
+  );
+
+  const handleDuplicatePanel = useCallback(
+    (panel: DashboardPanel) => {
+      if (draftSpec.panels.length >= MAX_PANELS) return;
+      setDraftSpec((prev) => {
+        const nextPanels = duplicatePanelInLayout(prev.panels, panel.id);
+        if (nextPanels.length === prev.panels.length) return prev;
+        return { ...prev, panels: nextPanels };
+      });
+      setIsDirty(true);
+    },
+    [draftSpec.panels.length],
+  );
+
+  const handleConfirmDeletePanel = useCallback(() => {
+    if (!deletingPanelId) return;
+    setDraftSpec((prev) => ({
+      ...prev,
+      panels: deletePanelFromLayout(prev.panels, deletingPanelId),
+    }));
+    setIsDirty(true);
+    setDeletingPanelId(null);
+  }, [deletingPanelId]);
+
+  const handleToggleRowCollapseInBuilder = useCallback((rowId: string) => {
+    setDraftSpec((prev) => ({
+      ...prev,
+      panels: toggleRowCollapseInLayout(prev.panels, rowId),
+    }));
+    setIsDirty(true);
+  }, []);
+
+  const handleRenameRow = useCallback((rowId: string, title: string) => {
+    setDraftSpec((prev) => ({
+      ...prev,
+      panels: renameRowInLayout(prev.panels, rowId, title),
+    }));
+    setIsDirty(true);
+  }, []);
+
+  const handleDeleteRow = useCallback((rowId: string) => {
+    setDraftSpec((prev) => ({
+      ...prev,
+      panels: deletePanelFromLayout(prev.panels, rowId),
+    }));
+    setIsDirty(true);
+  }, []);
+
+  const handleApplyVariables = useCallback(
+    (nextVariables: DashboardVariable[]) => {
+      setDraftSpec((prev) => ({ ...prev, variables: nextVariables }));
+      setVariableValues((prev) => {
+        const defaults = buildInitialVariableValues(nextVariables, null, devices, datasources);
+        const merged: DashboardVariableValues = {};
+        for (const variable of nextVariables) {
+          merged[variable.name] =
+            prev[variable.name] !== undefined ? prev[variable.name] : defaults[variable.name];
+        }
+        return merged;
+      });
+      setIsDirty(true);
+      setVariablesOpen(false);
+    },
+    [datasources, devices],
+  );
+
+  const handleApplySettings = useCallback((next: DashboardSettingsDraft) => {
+    setDraftMeta({
+      uid: next.uid,
+      title: next.title,
+      description: next.description,
+      folder: next.folder,
+      tags: next.tags,
+      required_permission: next.required_permission,
+    });
+    setDraftSpec((prev) => ({
+      ...prev,
+      time_range: {
+        from: next.time_range_from,
+        to: prev.time_range?.to || 'now',
+      },
+      refresh: next.refresh,
+      timezone: next.timezone,
+    }));
+    setRefreshInterval(parseRefreshFromSpec(next.refresh));
+    setIsDirty(true);
+    setSettingsOpen(false);
+  }, []);
+
+  const executeDiscard = useCallback(
+    (action: 'discard' | 'back') => {
+      setConfirmDiscardAction(null);
+      setIsDirty(false);
+      setEditingPanel(null);
+      setVariablesOpen(false);
+      setSettingsOpen(false);
+      setDeletingPanelId(null);
+
+      if (isNewDraft && onDiscardNew) {
+        setIsEditing(false);
+        onDiscardNew();
+        return;
+      }
+
+      setDraftMeta(createDraftMetaFromDashboard(dashboard));
+      setDraftSpec(cloneDashboardSpec(dashboard.spec));
+      setRefreshInterval(parseRefreshFromSpec(dashboard.spec.refresh));
+      setVariableValues((prev) => {
+        const savedVars = dashboard.spec.variables ?? [];
+        const defaults = buildInitialVariableValues(savedVars, initialScope, devices, datasources);
+        const restored: DashboardVariableValues = {};
+        for (const variable of savedVars) {
+          restored[variable.name] =
+            prev[variable.name] !== undefined ? prev[variable.name] : defaults[variable.name];
+        }
+        return restored;
+      });
+      setIsEditing(false);
+
+      if (action === 'back') {
+        onBack();
+      }
+    },
+    [dashboard, datasources, devices, initialScope, isNewDraft, onBack, onDiscardNew],
+  );
+
+  const handleDiscardClick = useCallback(() => {
+    if (isDirty) {
+      setConfirmDiscardAction('discard');
+      return;
+    }
+    executeDiscard('discard');
+  }, [executeDiscard, isDirty]);
+
+  const handleBackClick = useCallback(() => {
+    if (isEditing && isDirty) {
+      setConfirmDiscardAction('back');
+      return;
+    }
+    if (isNewDraft && onDiscardNew) {
+      onDiscardNew();
+      return;
+    }
+    onBack();
+  }, [isEditing, isDirty, isNewDraft, onBack, onDiscardNew]);
+
+  const handleSaveClick = useCallback(async () => {
+    if (!onSave || saving) return;
+    const normalizedSpec: DashboardSpec = {
+      ...draftSpec,
+      panels: normalizePanelsForSave(draftSpec.panels),
+    };
+    const result = await onSave({
+      uid: draftMeta.uid || undefined,
+      title: draftMeta.title.trim() || 'Untitled Dashboard',
+      description: draftMeta.description,
+      folder: draftMeta.folder.trim() || 'Custom',
+      tags: draftMeta.tags,
+      required_permission: draftMeta.required_permission,
+      spec: normalizedSpec,
+    });
+    if (result !== false) {
+      setDraftSpec(normalizedSpec);
+      setCollapsedRows(buildCollapsedRowsFromPanels(normalizedSpec.panels));
+      setIsDirty(false);
+      setIsEditing(false);
+    }
+  }, [draftMeta, draftSpec, onSave, saving]);
+
+  const displayTitle = isEditing ? draftMeta.title || 'Untitled Dashboard' : dashboard.title;
+
   return (
     <div data-testid="dashboard-viewer" className="flex min-h-full flex-col bg-bg text-on-bg">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-outline bg-surface px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
-          <Button variant="secondary" size="xs" onClick={onBack}>
+          <Button variant="secondary" size="xs" onClick={handleBackClick} disabled={saving}>
             Back
           </Button>
           <h2 className="truncate text-sm font-semibold tracking-tight text-on-bg">
-            {dashboard.title}
+            {displayTitle}
           </h2>
-          <Badge tone={dashboard.is_builtin ? 'primary' : 'neutral'}>
-            {dashboard.is_builtin ? 'Built-in' : 'Custom'}
-          </Badge>
+          {isNewDraft ? (
+            <Badge tone="warning">Draft</Badge>
+          ) : (
+            <Badge tone={dashboard.is_builtin ? 'primary' : 'neutral'}>
+              {dashboard.is_builtin ? 'Built-in' : 'Custom'}
+            </Badge>
+          )}
+          {isEditing && isDirty && <Badge tone="warning">Unsaved</Badge>}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {canWriteDashboards && (
-            <Button
-              variant="secondary"
-              size="xs"
-              leftIcon={<MaterialIcon name="content_copy" size={14} />}
-              onClick={() => onClone(dashboard)}
-              loading={cloning}
-              disabled={cloning}
-            >
-              Clone
-            </Button>
+          {isEditing ? (
+            <>
+              <Button
+                variant="secondary"
+                size="xs"
+                leftIcon={<MaterialIcon name="add" size={14} />}
+                onClick={handleAddPanel}
+                disabled={saving || atPanelCap}
+                title={panelCapTitle}
+              >
+                Add Panel
+              </Button>
+              <Button
+                variant="secondary"
+                size="xs"
+                leftIcon={<MaterialIcon name="add" size={14} />}
+                onClick={handleAddRow}
+                disabled={saving || atPanelCap}
+                title={panelCapTitle}
+              >
+                Add Row
+              </Button>
+              <Button
+                variant="secondary"
+                size="xs"
+                leftIcon={<MaterialIcon name="tune" size={14} />}
+                onClick={() => setVariablesOpen(true)}
+                disabled={saving}
+              >
+                Variables
+              </Button>
+              <Button
+                variant="secondary"
+                size="xs"
+                leftIcon={<MaterialIcon name="settings" size={14} />}
+                onClick={() => setSettingsOpen(true)}
+                disabled={saving}
+              >
+                Settings
+              </Button>
+            </>
+          ) : (
+            <>
+              {onExport && (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leftIcon={<MaterialIcon name="download" size={14} />}
+                  onClick={() => onExport(dashboard)}
+                  disabled={cloning}
+                >
+                  Export JSON
+                </Button>
+              )}
+
+              {canWriteDashboards && (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leftIcon={<MaterialIcon name="content_copy" size={14} />}
+                  onClick={() => onClone(dashboard)}
+                  loading={cloning}
+                  disabled={cloning}
+                >
+                  Clone
+                </Button>
+              )}
+
+              {canWriteDashboards && dashboard.is_builtin && onCloneAndEdit && (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  leftIcon={<MaterialIcon name="edit" size={14} />}
+                  onClick={() => onCloneAndEdit(dashboard)}
+                  disabled={cloning}
+                >
+                  Clone & Edit
+                </Button>
+              )}
+
+              {canEditThisDashboard && (
+                <Button
+                  variant="primary"
+                  size="xs"
+                  leftIcon={<MaterialIcon name="edit" size={14} />}
+                  onClick={handleEnterEditMode}
+                  disabled={cloning}
+                >
+                  Edit Dashboard
+                </Button>
+              )}
+            </>
           )}
 
           <Select
@@ -778,7 +1225,7 @@ export function DashboardViewer({
             Refresh
           </Button>
 
-          {canReadLogs && onOpenLogs && (
+          {!isEditing && canReadLogs && onOpenLogs && (
             <Button
               variant="secondary"
               size="xs"
@@ -787,6 +1234,32 @@ export function DashboardViewer({
             >
               Open Matching Logs
             </Button>
+          )}
+
+          {isEditing && (
+            <>
+              <Button
+                variant="secondary"
+                size="xs"
+                leftIcon={<MaterialIcon name="close" size={14} />}
+                onClick={handleDiscardClick}
+                disabled={saving}
+              >
+                Discard
+              </Button>
+              <Button
+                variant="primary"
+                size="xs"
+                leftIcon={<MaterialIcon name="check" size={14} />}
+                onClick={() => {
+                  void handleSaveClick();
+                }}
+                disabled={(!isDirty && !isNewDraft) || saving}
+                loading={saving}
+              >
+                Save
+              </Button>
+            </>
           )}
         </div>
       </div>
@@ -801,65 +1274,163 @@ export function DashboardViewer({
       />
 
       <div className="flex flex-1 flex-col gap-4 p-4">
-        {sections.map((section) => {
-          const isCollapsed = section.rowPanel
-            ? Boolean(collapsedRows[section.rowPanel.id])
-            : false;
+        {isEditing ? (
+          <Suspense
+            fallback={
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                <Sheet className="p-4">
+                  <Skeleton className="mb-3 h-5 w-1/3" />
+                  <Skeleton className="h-44 w-full" />
+                </Sheet>
+                <Sheet className="p-4">
+                  <Skeleton className="mb-3 h-5 w-1/3" />
+                  <Skeleton className="h-44 w-full" />
+                </Sheet>
+              </div>
+            }
+          >
+            <LazyDashboardBuilderGrid
+              panels={draftSpec.panels}
+              context={panelContext}
+              refreshGeneration={refreshGeneration}
+              syncGroup={dashboard.uid || 'draft-dashboard'}
+              scheduler={scheduler}
+              onBrushRange={handleBrushRange}
+              onLayoutChange={handleBuilderLayoutChange}
+              onEditPanel={handleEditPanel}
+              onDuplicatePanel={handleDuplicatePanel}
+              onDeletePanel={(panel) => setDeletingPanelId(panel.id)}
+              onToggleRowCollapse={handleToggleRowCollapseInBuilder}
+              onRenameRow={handleRenameRow}
+              onDeleteRow={handleDeleteRow}
+              onAddPanel={handleAddPanel}
+              onAddRow={handleAddRow}
+            />
+          </Suspense>
+        ) : (
+          sections.map((section) => {
+            const isCollapsed = section.rowPanel
+              ? Boolean(collapsedRows[section.rowPanel.id])
+              : false;
 
-          return (
-            <section key={section.id} className="flex flex-col gap-3">
-              {section.rowPanel && (
-                <button
-                  type="button"
-                  aria-expanded={!isCollapsed}
-                  onClick={() => toggleRow(section.rowPanel!.id)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-outline bg-surface px-3 py-2 text-left transition-colors hover:border-outline-strong"
-                >
-                  <div className="flex items-center gap-2">
-                    <MaterialIcon name={isCollapsed ? 'expand_more' : 'expand_less'} size={16} />
-                    <span className="text-xs font-semibold tracking-tight text-on-bg">
-                      {section.rowPanel.title}
-                    </span>
+            return (
+              <section key={section.id} className="flex flex-col gap-3">
+                {section.rowPanel && (
+                  <button
+                    type="button"
+                    aria-expanded={!isCollapsed}
+                    onClick={() => toggleRow(section.rowPanel!.id)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-outline bg-surface px-3 py-2 text-left transition-colors hover:border-outline-strong"
+                  >
+                    <div className="flex items-center gap-2">
+                      <MaterialIcon name={isCollapsed ? 'expand_more' : 'expand_less'} size={16} />
+                      <span className="text-xs font-semibold tracking-tight text-on-bg">
+                        {section.rowPanel.title}
+                      </span>
+                    </div>
+                    <Badge tone="neutral" mono>
+                      {section.panels.length} {section.panels.length === 1 ? 'panel' : 'panels'}
+                    </Badge>
+                  </button>
+                )}
+
+                {!isCollapsed && section.panels.length > 0 && (
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-24">
+                    {section.panels.map((panel) => {
+                      const minHeight = Math.max(160, (panel.grid_pos?.h ?? 6) * 32);
+                      return (
+                        <div
+                          key={panel.id}
+                          className={resolveColSpanClass(panel.grid_pos?.w)}
+                          style={{ minHeight }}
+                        >
+                          <DashboardPanelCard
+                            panel={panel}
+                            context={panelContext}
+                            refreshGeneration={refreshGeneration}
+                            syncGroup={dashboard.uid}
+                            scheduler={scheduler}
+                            onBrushRange={handleBrushRange}
+                            onOpenMetricsExplorer={
+                              onOpenMetrics ? handleOpenPanelMetrics : undefined
+                            }
+                            onOpenLogsExplorer={
+                              canReadLogs && onOpenLogs ? handleOpenPanelLogs : undefined
+                            }
+                            onDrilldown={panel.drilldown ? handlePanelDrilldown : undefined}
+                            onLogsFilter={panel.type === 'logs' ? handleLogsPanelFilter : undefined}
+                          />
+                        </div>
+                      );
+                    })}
                   </div>
-                  <Badge tone="neutral" mono>
-                    {section.panels.length} {section.panels.length === 1 ? 'panel' : 'panels'}
-                  </Badge>
-                </button>
-              )}
-
-              {!isCollapsed && section.panels.length > 0 && (
-                <div className="grid grid-cols-1 gap-3 lg:grid-cols-24">
-                  {section.panels.map((panel) => {
-                    const minHeight = Math.max(160, (panel.grid_pos?.h ?? 6) * 32);
-                    return (
-                      <div
-                        key={panel.id}
-                        className={resolveColSpanClass(panel.grid_pos?.w)}
-                        style={{ minHeight }}
-                      >
-                        <DashboardPanelCard
-                          panel={panel}
-                          context={panelContext}
-                          refreshGeneration={refreshGeneration}
-                          syncGroup={dashboard.uid}
-                          scheduler={scheduler}
-                          onBrushRange={handleBrushRange}
-                          onOpenMetricsExplorer={onOpenMetrics ? handleOpenPanelMetrics : undefined}
-                          onOpenLogsExplorer={
-                            canReadLogs && onOpenLogs ? handleOpenPanelLogs : undefined
-                          }
-                          onDrilldown={panel.drilldown ? handlePanelDrilldown : undefined}
-                          onLogsFilter={panel.type === 'logs' ? handleLogsPanelFilter : undefined}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          );
-        })}
+                )}
+              </section>
+            );
+          })
+        )}
       </div>
+
+      {isEditing && (
+        <>
+          <PanelEditorModal
+            open={editingPanel !== null}
+            panel={editingPanel?.panel ?? null}
+            panelContext={panelContext}
+            variables={draftSpec.variables}
+            datasources={datasources}
+            scheduler={scheduler}
+            canReadSystemMetrics={canReadSystemMetrics}
+            onClose={() => setEditingPanel(null)}
+            onApply={handleApplyPanel}
+          />
+
+          <VariablesEditorDrawer
+            open={variablesOpen}
+            variables={draftSpec.variables}
+            datasources={datasources}
+            onClose={() => setVariablesOpen(false)}
+            onApply={handleApplyVariables}
+          />
+
+          <DashboardSettingsModal
+            open={settingsOpen}
+            isNewDraft={isNewDraft}
+            canReadSystemMetrics={canReadSystemMetrics}
+            value={settingsDraftValue}
+            onClose={() => setSettingsOpen(false)}
+            onApply={handleApplySettings}
+          />
+
+          <ConfirmDialog
+            open={deletingPanel !== null}
+            title="Delete panel"
+            message={
+              deletingPanel
+                ? `Remove "${deletingPanel.title}" from this dashboard? You can discard unsaved changes before saving.`
+                : ''
+            }
+            confirmLabel="Delete Panel"
+            tone="danger"
+            onConfirm={handleConfirmDeletePanel}
+            onCancel={() => setDeletingPanelId(null)}
+          />
+
+          <ConfirmDialog
+            open={confirmDiscardAction !== null}
+            title="Discard unsaved changes"
+            message="You have unsaved dashboard edits. Discard all changes?"
+            confirmLabel="Discard"
+            tone="danger"
+            onConfirm={() => {
+              if (confirmDiscardAction) {
+                executeDiscard(confirmDiscardAction);
+              }
+            }}
+            onCancel={() => setConfirmDiscardAction(null)}
+          />
+        </>
+      )}
     </div>
   );
 }

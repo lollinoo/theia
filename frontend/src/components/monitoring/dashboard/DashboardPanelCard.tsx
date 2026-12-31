@@ -31,6 +31,12 @@ export interface DashboardPanelCardProps {
   onOpenLogsExplorer?: (panel: DashboardPanel) => void;
   onDrilldown?: (panel: DashboardPanel, params: Record<string, string>) => void;
   onLogsFilter?: (params: Record<string, string>) => void;
+  editMode?: boolean;
+  duplicateDisabled?: boolean;
+  dragHandleClassName?: string;
+  onEditPanel?: (panel: DashboardPanel) => void;
+  onDuplicatePanel?: (panel: DashboardPanel) => void;
+  onDeletePanel?: (panel: DashboardPanel) => void;
 }
 
 function isAbortError(err: unknown): boolean {
@@ -77,6 +83,12 @@ export function DashboardPanelCard({
   onOpenLogsExplorer,
   onDrilldown,
   onLogsFilter,
+  editMode,
+  duplicateDisabled,
+  dragHandleClassName,
+  onEditPanel,
+  onDuplicatePanel,
+  onDeletePanel,
 }: DashboardPanelCardProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [hasEnteredViewport, setHasEnteredViewport] = useState(
@@ -89,17 +101,28 @@ export function DashboardPanelCard({
   const [loadingMoreLogs, setLoadingMoreLogs] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
-  const [logsDirection, setLogsDirection] = useState<LogDirection>(
-    () => panel.options?.logs_options?.sort_order ?? 'desc',
-  );
-  const [logsLimit, setLogsLimit] = useState<number>(
-    () => panel.options?.logs_options?.page_size ?? panel.targets?.[0]?.log_query?.limit ?? 200,
-  );
+
+  const configuredLogsDirection: LogDirection = panel.options?.logs_options?.sort_order ?? 'desc';
+  const configuredLogsLimit: number =
+    panel.options?.logs_options?.page_size ?? panel.targets?.[0]?.log_query?.limit ?? 200;
+
+  const [logsDirection, setLogsDirection] = useState<LogDirection>(configuredLogsDirection);
+  const [logsLimit, setLogsLimit] = useState<number>(configuredLogsLimit);
 
   // Track the exact fetch key last completed/in-flight so scroll re-entry does not refetch unchanged data.
   const lastFetchedKeyRef = useRef<string | null>(null);
   const inFlightKeyRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const prevConfiguredLogsDirectionRef = useRef<LogDirection>(configuredLogsDirection);
+  const prevConfiguredLogsLimitRef = useRef<number>(configuredLogsLimit);
+
+  useEffect(() => {
+    setLogsDirection(configuredLogsDirection);
+  }, [configuredLogsDirection]);
+
+  useEffect(() => {
+    setLogsLimit(configuredLogsLimit);
+  }, [configuredLogsLimit]);
 
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined') {
@@ -146,7 +169,29 @@ export function DashboardPanelCard({
     ],
   );
 
-  const fetchKey = `${contextKey}:${refreshGeneration}:${retryToken}:${logsDirection}`;
+  // Include only query-affecting fields so visual-only edits (title, unit, thresholds, legend,
+  // overrides) re-render immediately from cached data without triggering a network refetch.
+  const panelQuerySignature = useMemo(
+    () =>
+      JSON.stringify({
+        id: panel.id,
+        type: panel.type,
+        datasource_uid: panel.datasource_uid ?? '',
+        targets: panel.targets ?? [],
+        logs_sort_order: configuredLogsDirection,
+        logs_page_size: configuredLogsLimit,
+      }),
+    [
+      configuredLogsDirection,
+      configuredLogsLimit,
+      panel.datasource_uid,
+      panel.id,
+      panel.targets,
+      panel.type,
+    ],
+  );
+
+  const fetchKey = `${contextKey}:${panelQuerySignature}:${refreshGeneration}:${retryToken}:${logsDirection}`;
 
   const runFetch = useCallback(
     (
@@ -206,14 +251,23 @@ export function DashboardPanelCard({
   // skip redundant refetches on viewport re-entry if already current, and pause
   // auto-refresh ticks while off-screen without aborting in-flight requests on scroll.
   useEffect(() => {
+    const directionChanged = prevConfiguredLogsDirectionRef.current !== configuredLogsDirection;
+    const limitChanged = prevConfiguredLogsLimitRef.current !== configuredLogsLimit;
+    prevConfiguredLogsDirectionRef.current = configuredLogsDirection;
+    prevConfiguredLogsLimitRef.current = configuredLogsLimit;
+
     if (!hasEnteredViewport) return;
     if (!isVisible) {
+      return;
+    }
+    // Wait for the queued setLogsDirection state update so we don't fire a stale-direction fetch.
+    if (directionChanged && logsDirection !== configuredLogsDirection) {
       return;
     }
     if (lastFetchedKeyRef.current === fetchKey || inFlightKeyRef.current === fetchKey) {
       return;
     }
-    runFetch(undefined, undefined, false, fetchKey);
+    runFetch(limitChanged ? configuredLogsLimit : undefined, undefined, false, fetchKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasEnteredViewport, isVisible, fetchKey]);
 
@@ -383,7 +437,16 @@ export function DashboardPanelCard({
     <div ref={cardRef} data-testid={`dashboard-panel-card-${panel.id}`} className="h-full">
       <Sheet className="flex h-full flex-col overflow-hidden rounded-xl border border-outline bg-surface">
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-outline px-3 py-2">
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div
+            className={
+              editMode
+                ? `flex min-w-0 flex-1 items-center gap-1.5 ${dragHandleClassName ?? ''} cursor-grab active:cursor-grabbing select-none`
+                : 'flex min-w-0 items-center gap-1.5'
+            }
+          >
+            {editMode && (
+              <MaterialIcon name="more_vert" size={14} className="shrink-0 text-on-bg-muted" />
+            )}
             <h3 className="truncate text-xs font-semibold text-on-bg">{panel.title}</h3>
             {panel.description && (
               <span
@@ -401,29 +464,67 @@ export function DashboardPanelCard({
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
-            {primaryKind === 'metrics' && onOpenMetricsExplorer && (
-              <IconButton
-                variant="ghost"
-                size="sm"
-                className="h-6 w-6"
-                aria-label="Open in Explorer"
-                title="Open in Explorer"
-                onClick={() => onOpenMetricsExplorer(panel)}
-              >
-                <MaterialIcon name="open_in_new" size={14} />
-              </IconButton>
-            )}
-            {onOpenLogsExplorer && (
-              <IconButton
-                variant="ghost"
-                size="sm"
-                className="h-6 w-6"
-                aria-label="Open Matching Logs"
-                title="Open Matching Logs"
-                onClick={() => onOpenLogsExplorer(panel)}
-              >
-                <MaterialIcon name="description" size={14} />
-              </IconButton>
+            {editMode ? (
+              <>
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 w-6"
+                  aria-label="Edit panel"
+                  title="Edit panel"
+                  onClick={() => onEditPanel?.(panel)}
+                >
+                  <MaterialIcon name="edit" size={14} />
+                </IconButton>
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 w-6"
+                  disabled={duplicateDisabled}
+                  aria-label="Duplicate panel"
+                  title={duplicateDisabled ? 'Maximum of 100 panels reached' : 'Duplicate panel'}
+                  onClick={() => onDuplicatePanel?.(panel)}
+                >
+                  <MaterialIcon name="content_copy" size={14} />
+                </IconButton>
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 w-6"
+                  aria-label="Delete panel"
+                  title="Delete panel"
+                  onClick={() => onDeletePanel?.(panel)}
+                >
+                  <MaterialIcon name="delete" size={14} />
+                </IconButton>
+              </>
+            ) : (
+              <>
+                {primaryKind === 'metrics' && onOpenMetricsExplorer && (
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 w-6"
+                    aria-label="Open in Explorer"
+                    title="Open in Explorer"
+                    onClick={() => onOpenMetricsExplorer(panel)}
+                  >
+                    <MaterialIcon name="open_in_new" size={14} />
+                  </IconButton>
+                )}
+                {onOpenLogsExplorer && (
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 w-6"
+                    aria-label="Open Matching Logs"
+                    title="Open Matching Logs"
+                    onClick={() => onOpenLogsExplorer(panel)}
+                  >
+                    <MaterialIcon name="description" size={14} />
+                  </IconButton>
+                )}
+              </>
             )}
           </div>
         </div>
