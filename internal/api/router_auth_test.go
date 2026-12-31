@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lollinoo/theia/internal/domain"
+	"github.com/lollinoo/theia/internal/monitoringalerts/notifier"
 	"github.com/lollinoo/theia/internal/monitoringquery"
 	"github.com/lollinoo/theia/internal/service"
 	"github.com/lollinoo/theia/internal/ws"
@@ -62,6 +63,21 @@ func TestNewRouterRequiresUserSessionForProtectedSurface(t *testing.T) {
 		{name: "monitoring logs query", method: http.MethodPost, path: "/api/v1/monitoring/logs/query"},
 		{name: "monitoring logs tail", method: http.MethodGet, path: "/api/v1/monitoring/logs/tail"},
 		{name: "monitoring syslog settings", method: http.MethodGet, path: "/api/v1/monitoring/syslog/settings"},
+		{name: "monitoring alerts active", method: http.MethodGet, path: "/api/v1/monitoring/alerts/active"},
+		{name: "monitoring alerts history", method: http.MethodGet, path: "/api/v1/monitoring/alerts/history"},
+		{name: "monitoring alert rules list", method: http.MethodGet, path: "/api/v1/monitoring/alerts/rules"},
+		{name: "monitoring alert rules create", method: http.MethodPost, path: "/api/v1/monitoring/alerts/rules"},
+		{name: "monitoring alert rules draft test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/rules/test"},
+		{name: "monitoring alert rule test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/rules/r-1/test"},
+		{name: "monitoring alert rule get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/rules/r-1"},
+		{name: "monitoring alert silences list", method: http.MethodGet, path: "/api/v1/monitoring/alerts/silences"},
+		{name: "monitoring alert silences create", method: http.MethodPost, path: "/api/v1/monitoring/alerts/silences"},
+		{name: "monitoring alert silence expire", method: http.MethodDelete, path: "/api/v1/monitoring/alerts/silences/s-1"},
+		{name: "monitoring alert channels list", method: http.MethodGet, path: "/api/v1/monitoring/alerts/channels"},
+		{name: "monitoring alert channels create", method: http.MethodPost, path: "/api/v1/monitoring/alerts/channels"},
+		{name: "monitoring alert channels draft test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/channels/test"},
+		{name: "monitoring alert channel test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/channels/c-1/test"},
+		{name: "monitoring alert channel get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/channels/c-1"},
 	}
 
 	for _, tt := range tests {
@@ -268,6 +284,32 @@ func TestRequiredPermissionsForRegisteredProtectedRoutes(t *testing.T) {
 		{name: "monitoring syslog settings get", method: http.MethodGet, path: "/api/v1/monitoring/syslog/settings", want: []string{domain.PermissionDatasourcesManage}},
 		{name: "monitoring syslog settings head", method: http.MethodHead, path: "/api/v1/monitoring/syslog/settings", want: []string{domain.PermissionDatasourcesManage}},
 		{name: "monitoring syslog settings put", method: http.MethodPut, path: "/api/v1/monitoring/syslog/settings", want: []string{domain.PermissionDatasourcesManage}},
+		{name: "monitoring alerts active get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/active", want: []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}},
+		{name: "monitoring alerts active head", method: http.MethodHead, path: "/api/v1/monitoring/alerts/active", want: []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}},
+		{name: "monitoring alerts history get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/history", want: []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}},
+		{name: "monitoring alerts history head", method: http.MethodHead, path: "/api/v1/monitoring/alerts/history", want: []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert rules list", method: http.MethodGet, path: "/api/v1/monitoring/alerts/rules", want: []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert rules head", method: http.MethodHead, path: "/api/v1/monitoring/alerts/rules", want: []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert rules create", method: http.MethodPost, path: "/api/v1/monitoring/alerts/rules", want: []string{domain.PermissionAlertsManage}},
+		{name: "monitoring alert rules draft test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/rules/test", want: []string{domain.PermissionAlertsManage}},
+		{name: "monitoring alert rule item test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/rules/" + id + "/test", want: []string{domain.PermissionAlertsManage}},
+		{name: "monitoring alert rule get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/rules/" + id, want: []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert rule head", method: http.MethodHead, path: "/api/v1/monitoring/alerts/rules/" + id, want: []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert rule put", method: http.MethodPut, path: "/api/v1/monitoring/alerts/rules/" + id, want: []string{domain.PermissionAlertsManage}},
+		{name: "monitoring alert rule delete", method: http.MethodDelete, path: "/api/v1/monitoring/alerts/rules/" + id, want: []string{domain.PermissionAlertsManage}},
+		{name: "monitoring alert silences list", method: http.MethodGet, path: "/api/v1/monitoring/alerts/silences", want: []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert silences head", method: http.MethodHead, path: "/api/v1/monitoring/alerts/silences", want: []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert silences create", method: http.MethodPost, path: "/api/v1/monitoring/alerts/silences", want: []string{domain.PermissionAlertsManage}},
+		{name: "monitoring alert silence delete", method: http.MethodDelete, path: "/api/v1/monitoring/alerts/silences/" + id, want: []string{domain.PermissionAlertsManage}},
+		{name: "monitoring alert channels list", method: http.MethodGet, path: "/api/v1/monitoring/alerts/channels", want: []string{domain.PermissionDatasourcesManage, domain.PermissionAlertsManage}},
+		{name: "monitoring alert channels head", method: http.MethodHead, path: "/api/v1/monitoring/alerts/channels", want: []string{domain.PermissionDatasourcesManage, domain.PermissionAlertsManage}},
+		{name: "monitoring alert channels create", method: http.MethodPost, path: "/api/v1/monitoring/alerts/channels", want: []string{domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert channels draft test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/channels/test", want: []string{domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert channel item test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/channels/" + id + "/test", want: []string{domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert channel get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/channels/" + id, want: []string{domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert channel head", method: http.MethodHead, path: "/api/v1/monitoring/alerts/channels/" + id, want: []string{domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert channel put", method: http.MethodPut, path: "/api/v1/monitoring/alerts/channels/" + id, want: []string{domain.PermissionDatasourcesManage}},
+		{name: "monitoring alert channel delete", method: http.MethodDelete, path: "/api/v1/monitoring/alerts/channels/" + id, want: []string{domain.PermissionDatasourcesManage}},
 	}
 
 	for _, tt := range routeTests {
@@ -356,6 +398,9 @@ func TestRequiredPermissionsForUnknownProtectedRoutesFailClosed(t *testing.T) {
 		{name: "monitoring dashboards import extra child", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/import/extra"},
 		{name: "monitoring datasource extra child", method: http.MethodGet, path: "/api/v1/monitoring/datasources/" + id + "/extra"},
 		{name: "monitoring query unknown", method: http.MethodPost, path: "/api/v1/monitoring/query/unknown"},
+		{name: "monitoring alert rule extra child", method: http.MethodGet, path: "/api/v1/monitoring/alerts/rules/" + id + "/extra"},
+		{name: "monitoring alert silence extra child", method: http.MethodDelete, path: "/api/v1/monitoring/alerts/silences/" + id + "/extra"},
+		{name: "monitoring alert channel extra child", method: http.MethodGet, path: "/api/v1/monitoring/alerts/channels/" + id + "/extra"},
 		{name: "top level roles prefix", method: http.MethodGet, path: "/api/v1/roles-extra"},
 	}
 
@@ -402,6 +447,15 @@ func TestRequiredPermissionsForUnsupportedRouteMethodsFailClosed(t *testing.T) {
 		{name: "monitoring query instant get", method: http.MethodGet, path: "/api/v1/monitoring/query/instant"},
 		{name: "monitoring query logs get", method: http.MethodGet, path: "/api/v1/monitoring/query/logs"},
 		{name: "monitoring syslog settings post", method: http.MethodPost, path: "/api/v1/monitoring/syslog/settings"},
+		{name: "monitoring alerts active post", method: http.MethodPost, path: "/api/v1/monitoring/alerts/active"},
+		{name: "monitoring alerts history post", method: http.MethodPost, path: "/api/v1/monitoring/alerts/history"},
+		{name: "monitoring alert rules draft test get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/rules/test"},
+		{name: "monitoring alert rule item test get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/rules/" + id + "/test"},
+		{name: "monitoring alert silence item get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/silences/" + id},
+		{name: "monitoring alert silence item put", method: http.MethodPut, path: "/api/v1/monitoring/alerts/silences/" + id},
+		{name: "monitoring alert channels draft test get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/channels/test"},
+		{name: "monitoring alert channel item test get", method: http.MethodGet, path: "/api/v1/monitoring/alerts/channels/" + id + "/test"},
+		{name: "monitoring alert channel item post", method: http.MethodPost, path: "/api/v1/monitoring/alerts/channels/" + id},
 	}
 
 	for _, tt := range tests {
@@ -2088,6 +2142,339 @@ func TestMonitoringM5RouterRBACMatrix(t *testing.T) {
 			router.ServeHTTP(rec, req)
 			if rec.Code != http.StatusRequestEntityTooLarge {
 				t.Fatalf("%s >4MiB status=%d body=%s, want 413", path, rec.Code, rec.Body.String())
+			}
+		}
+	})
+}
+
+func TestMonitoringM6RouterRBACMatrix(t *testing.T) {
+	auth := newFakeAPIAuthProvider()
+	for _, role := range []string{domain.RoleViewer, domain.RoleUser, domain.RoleManager, domain.RoleAdmin, domain.RoleSuperAdmin} {
+		auth.setSession("tok-"+role, "csrf-"+role, testAPIUser(role, false, domain.SystemRolePermissionKeys(role)...))
+	}
+	auth.setSession("tok-read", "csrf-read", testAPIUser("read", false, domain.PermissionMonitoringRead))
+	auth.setSession("tok-alerts", "csrf-alerts", testAPIUser("alerts", false, domain.PermissionAlertsManage))
+	auth.setSession("tok-ds", "csrf-ds", testAPIUser("ds", false, domain.PermissionDatasourcesManage))
+	auth.setSession("tok-settings", "csrf-settings", testAPIUser("settings", false, domain.PermissionSettingsRead))
+
+	repo := newFakeMonitoringAlertingRepo()
+	pubRule := repo.seedRule(domain.AlertRule{
+		ID:                    "pub-rule",
+		UID:                   "pub-rule",
+		Name:                  "Public Rule",
+		RuleGroup:             "custom",
+		Kind:                  domain.AlertRuleKindMetric,
+		QueryExpr:             "up",
+		Condition:             domain.AlertCondition{Operator: domain.AlertConditionOpEQ, Threshold: testFloatPtr(0)},
+		EvalIntervalSeconds:   60,
+		RepeatIntervalSeconds: 3600,
+		Severity:              domain.AlertSeverityWarning,
+		Enabled:               true,
+	})
+	sysRule := repo.seedRule(domain.AlertRule{
+		ID:                    "sys-rule",
+		UID:                   "builtin-sys-rule",
+		Name:                  "System Builtin Rule",
+		RuleGroup:             "system",
+		Kind:                  domain.AlertRuleKindLog,
+		Condition:             domain.AlertCondition{Operator: domain.AlertConditionOpGTE, Threshold: testFloatPtr(5), LogSourceType: "theia_backend", LogWindowSeconds: 300},
+		EvalIntervalSeconds:   60,
+		RepeatIntervalSeconds: 3600,
+		Severity:              domain.AlertSeverityCritical,
+		Enabled:               true,
+		IsBuiltin:             true,
+		BuiltinVersion:        1,
+		RequiredPermission:    domain.PermissionMonitoringSystemRead,
+	})
+	sil := repo.seedSilence(domain.AlertSilence{
+		ID:       "sil-1",
+		Comment:  "Maint",
+		RuleID:   testStringPtr(pubRule.ID),
+		StartsAt: time.Now().UTC().Add(-time.Minute),
+		EndsAt:   time.Now().UTC().Add(time.Hour),
+	})
+	ch := repo.seedChannel(domain.NotificationChannel{
+		ID:      "ch-1",
+		Name:    "Ops Webhook",
+		Type:    domain.NotificationChannelTypeWebhook,
+		Enabled: true,
+		Config:  domain.NotificationChannelConfig{WebhookURL: "https://hooks.example.test/alerts", WebhookMethod: "POST"},
+	}, &domain.NotificationChannelSecrets{WebhookAuthHeader: "Bearer secret-tok"})
+
+	eval := &fakeMonitoringAlertsEvaluator{}
+	disp := notifier.NewDispatcher(notifier.Config{Store: repo})
+
+	router := NewRouter(
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "", nil, nil,
+		withAuthProvider(auth),
+		WithMonitoringAlerts(MonitoringAlertsRouterDeps{
+			Repo:      repo,
+			Evaluator: eval,
+			Notifier:  disp,
+		}),
+	)
+
+	readers := []string{"tok-viewer", "tok-user", "tok-manager", "tok-admin", "tok-super_admin", "tok-read", "tok-alerts", "tok-ds"}
+	managers := []string{"tok-manager", "tok-admin", "tok-super_admin", "tok-alerts"}
+	admins := []string{"tok-admin", "tok-super_admin"}
+	dsManagers := []string{"tok-admin", "tok-super_admin", "tok-ds"}
+
+	endpoints := []struct {
+		name      string
+		method    string
+		path      string
+		body      string
+		allowToks []string
+		denyToks  []string
+	}{
+		{
+			name:      "active_alerts",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/alerts/active",
+			allowToks: readers,
+			denyToks:  []string{"tok-settings"},
+		},
+		{
+			name:      "history",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/alerts/history",
+			allowToks: readers,
+			denyToks:  []string{"tok-settings"},
+		},
+		{
+			name:      "rules_list",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/alerts/rules",
+			allowToks: readers,
+			denyToks:  []string{"tok-settings"},
+		},
+		{
+			name:      "rules_get_public",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/alerts/rules/" + pubRule.ID,
+			allowToks: readers,
+			denyToks:  []string{"tok-settings"},
+		},
+		{
+			name:      "rules_get_system",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/alerts/rules/" + sysRule.ID,
+			allowToks: admins,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-alerts", "tok-ds", "tok-settings"},
+		},
+		{
+			name:      "rules_create",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/alerts/rules",
+			body:      `{}`,
+			allowToks: managers,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-ds", "tok-settings"},
+		},
+		{
+			name:      "rules_draft_test",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/alerts/rules/test",
+			body:      `{}`,
+			allowToks: managers,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-ds", "tok-settings"},
+		},
+		{
+			name:      "rules_saved_test_system",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/alerts/rules/" + sysRule.ID + "/test",
+			body:      `{}`,
+			allowToks: admins,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-alerts", "tok-ds", "tok-settings"},
+		},
+		{
+			name:      "rules_put_system_immutable",
+			method:    http.MethodPut,
+			path:      "/api/v1/monitoring/alerts/rules/" + sysRule.ID,
+			body:      `{"name":"Nope"}`,
+			allowToks: admins,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-alerts", "tok-ds", "tok-settings"},
+		},
+		{
+			name:      "rules_delete_system",
+			method:    http.MethodDelete,
+			path:      "/api/v1/monitoring/alerts/rules/" + sysRule.ID,
+			allowToks: []string{},
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-admin", "tok-super_admin", "tok-read", "tok-alerts", "tok-ds", "tok-settings"},
+		},
+		{
+			name:      "silences_list",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/alerts/silences",
+			allowToks: readers,
+			denyToks:  []string{"tok-settings"},
+		},
+		{
+			name:      "silences_create",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/alerts/silences",
+			body:      `{}`,
+			allowToks: managers,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-ds", "tok-settings"},
+		},
+		{
+			name:      "silences_expire",
+			method:    http.MethodDelete,
+			path:      "/api/v1/monitoring/alerts/silences/" + sil.ID,
+			allowToks: managers,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-ds", "tok-settings"},
+		},
+		{
+			name:      "channels_list",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/alerts/channels",
+			allowToks: []string{"tok-manager", "tok-admin", "tok-super_admin", "tok-alerts", "tok-ds"},
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-settings"},
+		},
+		{
+			name:      "channels_get",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/alerts/channels/" + ch.ID,
+			allowToks: dsManagers,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-alerts", "tok-settings"},
+		},
+		{
+			name:      "channels_create",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/alerts/channels",
+			body:      `{}`,
+			allowToks: dsManagers,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-alerts", "tok-settings"},
+		},
+		{
+			name:      "channels_update",
+			method:    http.MethodPut,
+			path:      "/api/v1/monitoring/alerts/channels/" + ch.ID,
+			body:      `{}`,
+			allowToks: dsManagers,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-alerts", "tok-settings"},
+		},
+		{
+			name:      "channels_draft_test",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/alerts/channels/test",
+			body:      `{}`,
+			allowToks: dsManagers,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-alerts", "tok-settings"},
+		},
+		{
+			name:      "channels_saved_test",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/alerts/channels/" + ch.ID + "/test",
+			body:      `{}`,
+			allowToks: dsManagers,
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-alerts", "tok-settings"},
+		},
+	}
+
+	for _, ep := range endpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			unauthReq := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+			unauthRec := httptest.NewRecorder()
+			router.ServeHTTP(unauthRec, unauthReq)
+			if unauthRec.Code != http.StatusUnauthorized {
+				t.Fatalf("unauthenticated %s %s got %d, want 401", ep.method, ep.path, unauthRec.Code)
+			}
+
+			for _, tok := range ep.allowToks {
+				req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+				addSessionCookie(req, tok)
+				if ep.method != http.MethodGet && ep.method != http.MethodHead {
+					addCSRFCookieAndHeader(req, strings.Replace(tok, "tok-", "csrf-", 1))
+				}
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+					t.Fatalf("%s %s with %s got %d, want allowed past RBAC; body=%s", ep.method, ep.path, tok, rec.Code, rec.Body.String())
+				}
+			}
+			for _, tok := range ep.denyToks {
+				req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+				addSessionCookie(req, tok)
+				if ep.method != http.MethodGet && ep.method != http.MethodHead {
+					addCSRFCookieAndHeader(req, strings.Replace(tok, "tok-", "csrf-", 1))
+				}
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s %s with %s got %d, want 403; body=%s", ep.method, ep.path, tok, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+
+	// Verify GET /channels returns redacted:true for manager/alerts:manage and redacted:false for admin/datasources:manage.
+	t.Run("channels_list_redaction_by_role", func(t *testing.T) {
+		for _, tc := range []struct {
+			tok          string
+			wantRedacted bool
+		}{
+			{"tok-manager", true},
+			{"tok-alerts", true},
+			{"tok-admin", false},
+			{"tok-ds", false},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/alerts/channels", nil)
+			addSessionCookie(req, tc.tok)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s status=%d body=%s", tc.tok, rec.Code, rec.Body.String())
+			}
+			var payload struct {
+				Redacted bool             `json:"redacted"`
+				Items    []map[string]any `json:"items"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("%s decode: %v", tc.tok, err)
+			}
+			if payload.Redacted != tc.wantRedacted {
+				t.Fatalf("%s redacted=%v, want %v", tc.tok, payload.Redacted, tc.wantRedacted)
+			}
+			if len(payload.Items) != 1 {
+				t.Fatalf("%s items len=%d, want 1", tc.tok, len(payload.Items))
+			}
+			if tc.wantRedacted {
+				if len(payload.Items[0]) != 4 {
+					t.Fatalf("%s redacted item unexpected keys: %+v", tc.tok, payload.Items[0])
+				}
+			} else {
+				if _, ok := payload.Items[0]["config"]; !ok {
+					t.Fatalf("%s full item missing config: %+v", tc.tok, payload.Items[0])
+				}
+			}
+		}
+	})
+
+	// Run channel delete RBAC checks after redaction assertions so ch-1 is still present.
+	t.Run("channels_delete", func(t *testing.T) {
+		unauthRec := httptest.NewRecorder()
+		router.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodDelete, "/api/v1/monitoring/alerts/channels/"+ch.ID, nil))
+		if unauthRec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated DELETE got %d, want 401", unauthRec.Code)
+		}
+		for _, tok := range []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-alerts", "tok-settings"} {
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/monitoring/alerts/channels/"+ch.ID, nil)
+			addSessionCookie(req, tok)
+			addCSRFCookieAndHeader(req, strings.Replace(tok, "tok-", "csrf-", 1))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("DELETE with %s got %d, want 403", tok, rec.Code)
+			}
+		}
+		for _, tok := range dsManagers {
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/monitoring/alerts/channels/"+ch.ID, nil)
+			addSessionCookie(req, tok)
+			addCSRFCookieAndHeader(req, strings.Replace(tok, "tok-", "csrf-", 1))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+				t.Fatalf("DELETE with %s got %d, want allowed past RBAC", tok, rec.Code)
 			}
 		}
 	})

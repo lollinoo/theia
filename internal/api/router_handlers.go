@@ -101,6 +101,10 @@ func buildRouteHandlers(deps routerDependencies, routerOpts routerOptions) map[r
 		routerOpts.syslogRuntimeInfo,
 		routerOpts.onSyslogSettingsUpdated,
 	)
+	monitoringAlertsHandler := NewMonitoringAlertsHandler(
+		routerOpts.monitoringAlerts,
+		routerOpts.auditLogs,
+	)
 
 	webSocketHandler := http.NotFoundHandler()
 	if deps.wsHandler != nil {
@@ -878,6 +882,111 @@ func buildRouteHandlers(deps routerDependencies, routerOpts routerOptions) map[r
 				monitoringSyslogSettingsHandler.HandleGet(w, r)
 			case http.MethodPut:
 				monitoringSyslogSettingsHandler.HandleUpdate(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringAlertsActive: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringAlertsHandler.HandleListActive(w, r)
+		}),
+		routeHandlerMonitoringAlertsHistory: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringAlertsHandler.HandleListHistory(w, r)
+		}),
+		routeHandlerMonitoringAlertRulesCollection: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringAlertsHandler.HandleListRules(w, r)
+			case http.MethodPost:
+				monitoringAlertsHandler.HandleCreateRule(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringAlertRulesTest: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringAlertsHandler.HandleTestRuleDraft(w, r)
+		}),
+		routeHandlerMonitoringAlertRuleItem: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/test") {
+				if r.Method != http.MethodPost {
+					writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+					return
+				}
+				monitoringAlertsHandler.HandleTestRuleByID(w, r)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringAlertsHandler.HandleGetRule(w, r)
+			case http.MethodPut:
+				monitoringAlertsHandler.HandleUpdateRule(w, r)
+			case http.MethodDelete:
+				monitoringAlertsHandler.HandleDeleteRule(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringAlertSilencesCollection: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringAlertsHandler.HandleListSilences(w, r)
+			case http.MethodPost:
+				monitoringAlertsHandler.HandleCreateSilence(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringAlertSilenceItem: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodDelete {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringAlertsHandler.HandleExpireSilence(w, r)
+		}),
+		routeHandlerMonitoringAlertChannelsCollection: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringAlertsHandler.HandleListChannels(w, r)
+			case http.MethodPost:
+				monitoringAlertsHandler.HandleCreateChannel(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringAlertChannelsTest: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringAlertsHandler.HandleTestChannelDraft(w, r)
+		}),
+		routeHandlerMonitoringAlertChannelItem: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/test") {
+				if r.Method != http.MethodPost {
+					writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+					return
+				}
+				monitoringAlertsHandler.HandleTestChannelByID(w, r)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringAlertsHandler.HandleGetChannel(w, r)
+			case http.MethodPut:
+				monitoringAlertsHandler.HandleUpdateChannel(w, r)
+			case http.MethodDelete:
+				monitoringAlertsHandler.HandleDeleteChannel(w, r)
 			default:
 				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			}

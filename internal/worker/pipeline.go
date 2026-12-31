@@ -832,6 +832,32 @@ func (p *PipelineOrchestrator) GetAlerts() ws.AlertMessagePayload {
 	return p.runtime.getAlerts()
 }
 
+// SetNativeAlerts replaces the native alerting engine's firing device alerts and
+// signals the broadcaster when the merged alert view changes.
+func (p *PipelineOrchestrator) SetNativeAlerts(alertsByDevice map[uuid.UUID][]domain.AlertState) {
+	if p == nil || p.runtime == nil {
+		return
+	}
+	if !p.runtime.setNativeAlerts(alertsByDevice) {
+		return
+	}
+	if p.alertNotify == nil {
+		return
+	}
+	select {
+	case p.alertNotify <- struct{}{}:
+	default:
+	}
+}
+
+// GetExternalAlerts returns a deterministic cloned snapshot of external Prometheus alerts.
+func (p *PipelineOrchestrator) GetExternalAlerts() []domain.AlertState {
+	if p == nil || p.runtime == nil {
+		return nil
+	}
+	return p.runtime.getExternalAlerts()
+}
+
 func (p *PipelineOrchestrator) Status() string {
 	if p.running.Load() {
 		return "running"

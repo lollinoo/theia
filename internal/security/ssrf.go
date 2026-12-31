@@ -107,6 +107,17 @@ func SystemDatasourceURLPolicy() URLPolicy {
 // ValidateHTTPURL parses and validates an HTTP(S) base URL against policy.
 // It normalizes the scheme to lowercase and strips trailing slashes from the path.
 func ValidateHTTPURL(raw string, policy URLPolicy) (*url.URL, error) {
+	return validateHTTPURL(raw, policy, false)
+}
+
+// ValidateWebhookURL parses and validates an HTTP(S) webhook URL against policy.
+// Unlike ValidateHTTPURL, it permits optional query parameters and preserves the exact path
+// while enforcing all SSRF, userinfo, fragment, control-character, port, IP, and hostname checks.
+func ValidateWebhookURL(raw string, policy URLPolicy) (*url.URL, error) {
+	return validateHTTPURL(raw, policy, true)
+}
+
+func validateHTTPURL(raw string, policy URLPolicy, allowQuery bool) (*url.URL, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, fmt.Errorf("%w: empty URL", ErrInvalidURL)
@@ -130,7 +141,13 @@ func ValidateHTTPURL(raw string, policy URLPolicy) (*url.URL, error) {
 	if u.User != nil {
 		return nil, fmt.Errorf("%w: embedded credentials are not allowed", ErrInvalidURL)
 	}
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || strings.Contains(trimmed, "#") {
+	if u.Fragment != "" || u.RawFragment != "" || strings.Contains(trimmed, "#") {
+		if !allowQuery {
+			return nil, fmt.Errorf("%w: query and fragment are not allowed", ErrInvalidURL)
+		}
+		return nil, fmt.Errorf("%w: fragment is not allowed", ErrInvalidURL)
+	}
+	if !allowQuery && (u.RawQuery != "" || u.ForceQuery) {
 		return nil, fmt.Errorf("%w: query and fragment are not allowed", ErrInvalidURL)
 	}
 
@@ -166,11 +183,27 @@ func ValidateHTTPURL(raw string, policy URLPolicy) (*url.URL, error) {
 	}
 
 	u.Scheme = scheme
-	u.Path = strings.TrimRight(u.Path, "/")
-	if u.RawPath != "" {
-		u.RawPath = strings.TrimRight(u.RawPath, "/")
+	if !allowQuery {
+		u.Path = strings.TrimRight(u.Path, "/")
+		if u.RawPath != "" {
+			u.RawPath = strings.TrimRight(u.RawPath, "/")
+		}
 	}
 	return u, nil
+}
+
+// RedactURLForLog returns scheme://host/path without userinfo, query parameters, or fragments.
+// It returns "[redacted-url]" when raw cannot be parsed as a URL with scheme and host.
+func RedactURLForLog(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "[redacted-url]"
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "[redacted-url]"
+	}
+	return strings.ToLower(u.Scheme) + "://" + u.Host + u.EscapedPath()
 }
 
 // ValidateIP checks whether addr is permitted under policy.
@@ -358,39 +391,12 @@ type SafeHTTPClientOptions struct {
 	DialContext           func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-// NewSafeHTTPClient builds an http.Client that blocks DNS rebinding, HTTP proxy bypasses,
-// and 3xx redirect SSRF while preserving TLS SNI and certificate verification.
-func NewSafeHTTPClient(opts SafeHTTPClientOptions) *http.Client {
-	clientTimeout := opts.Timeout
-	if opts.NoClientTimeout {
-		clientTimeout = 0
-	} else if clientTimeout <= 0 {
-		clientTimeout = defaultHTTPClientTimeout
-	}
-
+// NewSafeDialContext returns a DialContext function that validates literal IPs,
+// hostnames, and every resolved DNS record against opts.Policy before dialing.
+func NewSafeDialContext(opts SafeHTTPClientOptions) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	dialTimeout := opts.DialTimeout
 	if dialTimeout <= 0 {
 		dialTimeout = defaultDialTimeout
-	}
-
-	tlsHandshakeTimeout := opts.TLSHandshakeTimeout
-	if tlsHandshakeTimeout <= 0 {
-		tlsHandshakeTimeout = defaultTLSHandshakeTimeout
-	}
-
-	maxIdleConns := opts.MaxIdleConns
-	if maxIdleConns <= 0 {
-		maxIdleConns = defaultMaxIdleConns
-	}
-
-	maxIdleConnsPerHost := opts.MaxIdleConnsPerHost
-	if maxIdleConnsPerHost <= 0 {
-		maxIdleConnsPerHost = defaultMaxIdleConnsPerHost
-	}
-
-	idleConnTimeout := opts.IdleConnTimeout
-	if idleConnTimeout <= 0 {
-		idleConnTimeout = defaultIdleConnTimeout
 	}
 
 	resolver := opts.Resolver
@@ -407,7 +413,7 @@ func NewSafeHTTPClient(opts SafeHTTPClientOptions) *http.Client {
 		baseDial = dialer.DialContext
 	}
 
-	safeDialContext := func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidURL, err)
@@ -460,10 +466,41 @@ func NewSafeHTTPClient(opts SafeHTTPClientOptions) *http.Client {
 		}
 		return nil, lastErr
 	}
+}
+
+// NewSafeHTTPClient builds an http.Client that blocks DNS rebinding, HTTP proxy bypasses,
+// and 3xx redirect SSRF while preserving TLS SNI and certificate verification.
+func NewSafeHTTPClient(opts SafeHTTPClientOptions) *http.Client {
+	clientTimeout := opts.Timeout
+	if opts.NoClientTimeout {
+		clientTimeout = 0
+	} else if clientTimeout <= 0 {
+		clientTimeout = defaultHTTPClientTimeout
+	}
+
+	tlsHandshakeTimeout := opts.TLSHandshakeTimeout
+	if tlsHandshakeTimeout <= 0 {
+		tlsHandshakeTimeout = defaultTLSHandshakeTimeout
+	}
+
+	maxIdleConns := opts.MaxIdleConns
+	if maxIdleConns <= 0 {
+		maxIdleConns = defaultMaxIdleConns
+	}
+
+	maxIdleConnsPerHost := opts.MaxIdleConnsPerHost
+	if maxIdleConnsPerHost <= 0 {
+		maxIdleConnsPerHost = defaultMaxIdleConnsPerHost
+	}
+
+	idleConnTimeout := opts.IdleConnTimeout
+	if idleConnTimeout <= 0 {
+		idleConnTimeout = defaultIdleConnTimeout
+	}
 
 	transport := &http.Transport{
 		Proxy:                 nil, // Explicitly disable environment proxies to prevent SSRF bypass.
-		DialContext:           safeDialContext,
+		DialContext:           NewSafeDialContext(opts),
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          maxIdleConns,
 		MaxIdleConnsPerHost:   maxIdleConnsPerHost,

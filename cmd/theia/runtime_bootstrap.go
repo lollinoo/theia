@@ -35,6 +35,9 @@ import (
 	"github.com/lollinoo/theia/internal/logging"
 	"github.com/lollinoo/theia/internal/metrics"
 	"github.com/lollinoo/theia/internal/metrics/remotewrite"
+	alertevaluator "github.com/lollinoo/theia/internal/monitoringalerts/evaluator"
+	alertnotifier "github.com/lollinoo/theia/internal/monitoringalerts/notifier"
+	alertpresets "github.com/lollinoo/theia/internal/monitoringalerts/presets"
 	"github.com/lollinoo/theia/internal/monitoringdashboards/presets"
 	"github.com/lollinoo/theia/internal/monitoringquery"
 	"github.com/lollinoo/theia/internal/observability"
@@ -86,6 +89,123 @@ func (l cacheSyslogDeviceLookup) LookupDeviceByIP(ip string) (syslog.DeviceMatch
 		Hostname: match.Hostname,
 		Vendor:   match.Vendor,
 	}, true
+}
+
+// alertNotifierBridge adapts notifier.Dispatcher to evaluator.NotificationEnqueuer
+// without coupling the evaluator package to notifier.
+type alertNotifierBridge struct {
+	dispatcher *alertnotifier.Dispatcher
+}
+
+func (b alertNotifierBridge) EnqueueAlertNotification(
+	rule domain.AlertRule,
+	inst domain.AlertInstance,
+	eventType string,
+	channelIDs []string,
+) {
+	if b.dispatcher == nil || len(channelIDs) == 0 {
+		return
+	}
+	deviceID := ""
+	if inst.DeviceID != nil {
+		deviceID = *inst.DeviceID
+	}
+	ev := alertnotifier.NotificationEvent{
+		EventType:   eventType,
+		Timestamp:   time.Now().UTC(),
+		RuleID:      rule.ID,
+		RuleUID:     rule.UID,
+		RuleName:    rule.Name,
+		RuleGroup:   rule.RuleGroup,
+		RuleKind:    string(rule.Kind),
+		Fingerprint: inst.Fingerprint,
+		Severity:    string(inst.Severity),
+		State:       string(inst.State),
+		DeviceID:    deviceID,
+		Hostname:    inst.Hostname,
+		Summary:     inst.Summary,
+		Description: inst.Description,
+		Value:       inst.Value,
+		Labels:      inst.Labels,
+		Annotations: inst.Annotations,
+	}
+	for _, chID := range channelIDs {
+		b.dispatcher.Enqueue(alertnotifier.DeliveryJob{
+			ChannelID: chID,
+			Event:     ev,
+		})
+	}
+}
+
+func recordAlertNotificationDeliveryHistory(
+	repo domain.MonitoringAlertHistoryRepository,
+	cbCtx context.Context,
+	result alertnotifier.DeliveryResult,
+) {
+	if repo == nil || (cbCtx != nil && cbCtx.Err() != nil) || result.Event.EventType == alertnotifier.EventTypeTest {
+		return
+	}
+	eventType := domain.AlertHistoryEventNotificationFailed
+	if result.Status == alertnotifier.DeliveryStatusSent {
+		eventType = domain.AlertHistoryEventNotificationSent
+	}
+	var ruleID *string
+	if id := strings.TrimSpace(result.Event.RuleID); id != "" {
+		ruleID = &id
+	}
+	var deviceID *string
+	if id := strings.TrimSpace(result.Event.DeviceID); id != "" {
+		deviceID = &id
+	}
+	severity := domain.AlertSeverity(strings.TrimSpace(result.Event.Severity))
+	if severity == "" {
+		severity = domain.AlertSeverityWarning
+	}
+	fingerprint := strings.TrimSpace(result.Event.Fingerprint)
+	if fingerprint == "" {
+		fingerprint = "unknown"
+	}
+	occurredAt := result.OccurredAt
+	if occurredAt.IsZero() {
+		occurredAt = time.Now().UTC()
+	}
+	// Never persist secrets in delivery history details.
+	details := map[string]any{
+		"channel_id":   result.ChannelID,
+		"channel_name": result.ChannelName,
+		"channel_type": result.ChannelType,
+		"status":       result.Status,
+		"status_code":  result.StatusCode,
+		"attempts":     result.Attempts,
+		"latency_ms":   result.LatencyMS,
+	}
+	if result.Error != "" {
+		details["error"] = result.Error
+	}
+	historyEvent := domain.AlertHistoryEvent{
+		RuleID:      ruleID,
+		RuleUID:     result.Event.RuleUID,
+		RuleName:    result.Event.RuleName,
+		Fingerprint: fingerprint,
+		EventType:   eventType,
+		State:       result.Event.State,
+		Severity:    severity,
+		DeviceID:    deviceID,
+		Hostname:    result.Event.Hostname,
+		Summary:     result.Event.Summary,
+		Value:       result.Event.Value,
+		Labels:      result.Event.Labels,
+		Details:     details,
+		CreatedAt:   occurredAt,
+	}
+	if cbCtx == nil {
+		cbCtx = context.Background()
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(cbCtx), 5*time.Second)
+	defer cancel()
+	if err := repo.AppendAlertHistory(writeCtx, &historyEvent); err != nil {
+		log.Printf("Warning: failed to record alert notification delivery history: channel_id=%s rule_id=%s error=%v", result.ChannelID, result.Event.RuleID, err)
+	}
 }
 
 // syslogRuntimePolicy holds the live-reloadable syslog ingestion policy and backend app-log sink toggle.
@@ -964,8 +1084,20 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	var syslogReceiver *syslog.Receiver
 	var syslogPolicy *syslogRuntimePolicy
 	var monitoringQuerySvc *monitoringquery.Service
+	var alertDispatcher *alertnotifier.Dispatcher
+	var alertEvaluator *alertevaluator.Evaluator
+	var alertHistoryPruner *alertevaluator.HistoryPruner
 
 	stopMonitoringStartup := func() {
+		if alertEvaluator != nil {
+			alertEvaluator.Stop()
+		}
+		if alertDispatcher != nil {
+			alertDispatcher.Stop()
+		}
+		if alertHistoryPruner != nil {
+			alertHistoryPruner.Stop()
+		}
 		if monitoringQuerySvc != nil {
 			monitoringQuerySvc.Close()
 		}
@@ -1105,6 +1237,33 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 		},
 	)
 
+	monitoringAlertRepo := postgres.NewMonitoringAlertingRepo(db, encryptionKeyring)
+	if err := alertpresets.EnsureBuiltinAlertRules(ctx, monitoringAlertRepo); err != nil {
+		stopMonitoringStartup()
+		return fmt.Errorf("ensure builtin alert rules: %w", err)
+	}
+	alertDispatcher = alertnotifier.NewDispatcher(alertnotifier.Config{
+		Store: monitoringAlertRepo,
+		OnDeliveryResult: func(cbCtx context.Context, result alertnotifier.DeliveryResult) {
+			recordAlertNotificationDeliveryHistory(monitoringAlertRepo, cbCtx, result)
+		},
+	})
+	alertDispatcher.Start()
+
+	alertEvaluator = alertevaluator.NewEvaluator(alertevaluator.EvaluatorConfig{
+		Repo:         monitoringAlertRepo,
+		QueryService: monitoringQuerySvc,
+		DeviceLookup: deviceLinkCache,
+		Notifier:     alertNotifierBridge{dispatcher: alertDispatcher},
+		PipelineSink: pipeline,
+		Broadcaster:  hub,
+		EvalInterval: time.Duration(cfg.Monitoring.AlertEvalIntervalSeconds) * time.Second,
+	})
+	alertHistoryPruner = alertevaluator.NewHistoryPruner(alertevaluator.HistoryPrunerConfig{
+		Repo:          monitoringAlertRepo,
+		RetentionDays: cfg.Monitoring.AlertHistoryRetentionDays,
+	})
+
 	if err := startPipelineWithTopologyRecovery(ctx, pipeline, deviceImportTopologyCoordinator); err != nil {
 		stopMonitoringStartup()
 		return err
@@ -1119,6 +1278,8 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 		backupScheduler.Start(ctx)
 	}
 	deviceBackupScheduler.Start(ctx)
+	alertEvaluator.Start()
+	alertHistoryPruner.Start()
 
 	liveTailStopCh := make(chan struct{})
 	var liveTailStopOnce sync.Once
@@ -1160,6 +1321,9 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	children = append(children,
 		runtimeChild{name: "device-backup-scheduler", stopper: deviceBackupScheduler},
 		runtimeChild{name: "monitoring-query-proxy", stopper: runtimeStopFunc(monitoringQuerySvc.Close)},
+		runtimeChild{name: "alert-history-pruner", stopper: alertHistoryPruner},
+		runtimeChild{name: "alert-dispatcher", stopper: alertDispatcher},
+		runtimeChild{name: "alert-evaluator", stopper: alertEvaluator},
 		runtimeChild{name: "logs-live-tail", stopper: stopLiveTail},
 	)
 
@@ -1212,6 +1376,15 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 		api.WithMonitoringDashboardRepository(monitoringDashboardRepo),
 		api.WithMonitoringDatasourceRepository(monitoringDatasourceRepo),
 		api.WithMonitoringQueryService(monitoringQuerySvc),
+		api.WithMonitoringAlerts(api.MonitoringAlertsRouterDeps{
+			Repo:           monitoringAlertRepo,
+			Evaluator:      alertEvaluator,
+			Notifier:       alertDispatcher,
+			ExternalAlerts: pipeline.GetExternalAlerts,
+			BroadcastEvent: hub.Broadcast,
+			DeviceLookup:   deviceLinkCache,
+			RetentionDays:  cfg.Monitoring.AlertHistoryRetentionDays,
+		}),
 		api.WithSyslogSettingsRuntime(syslogRuntimeInfo, syslogPolicy.Apply),
 		api.WithShutdownSignal(liveTailStopCh),
 	}

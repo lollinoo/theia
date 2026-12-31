@@ -792,3 +792,283 @@ func generateSelfSignedCertForHost(t *testing.T, dnsName string) (tls.Certificat
 		Leaf:        x509Cert,
 	}, pool
 }
+
+func TestValidateWebhookURL(t *testing.T) {
+	external := ExternalDatasourceURLPolicy()
+	system := SystemDatasourceURLPolicy()
+	requirePath := URLPolicy{AllowLoopback: false, AllowPrivate: true, AllowEmptyPath: false}
+
+	validCases := []struct {
+		name      string
+		raw       string
+		policy    URLPolicy
+		wantURL   string
+		wantPath  string
+		wantQuery string
+	}{
+		{
+			name:      "query string allowed and exact path preserved",
+			raw:       "https://hooks.example.com/notify?token=abc&sig=123",
+			policy:    external,
+			wantURL:   "https://hooks.example.com/notify?token=abc&sig=123",
+			wantPath:  "/notify",
+			wantQuery: "token=abc&sig=123",
+		},
+		{
+			name:      "trailing slash preserved without query",
+			raw:       "https://hooks.example.com/webhook/v1/",
+			policy:    external,
+			wantURL:   "https://hooks.example.com/webhook/v1/",
+			wantPath:  "/webhook/v1/",
+			wantQuery: "",
+		},
+		{
+			name:      "trailing slash preserved with query and uppercase scheme",
+			raw:       "  HTTPS://10.20.30.40:8443/hook/v2/?key=val  ",
+			policy:    external,
+			wantURL:   "https://10.20.30.40:8443/hook/v2/?key=val",
+			wantPath:  "/hook/v2/",
+			wantQuery: "key=val",
+		},
+		{
+			name:      "system loopback allowed with query",
+			raw:       "http://127.0.0.1:8080/hook?env=dev",
+			policy:    system,
+			wantURL:   "http://127.0.0.1:8080/hook?env=dev",
+			wantPath:  "/hook",
+			wantQuery: "env=dev",
+		},
+		{
+			name:      "non-empty path accepted when AllowEmptyPath false",
+			raw:       "https://hooks.example.com/services/T1/B1?x=1",
+			policy:    requirePath,
+			wantURL:   "https://hooks.example.com/services/T1/B1?x=1",
+			wantPath:  "/services/T1/B1",
+			wantQuery: "x=1",
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			u, err := ValidateWebhookURL(tc.raw, tc.policy)
+			if err != nil {
+				t.Fatalf("expected valid webhook URL, got error: %v", err)
+			}
+			if u.String() != tc.wantURL {
+				t.Fatalf("got URL %q, want %q", u.String(), tc.wantURL)
+			}
+			if u.Path != tc.wantPath {
+				t.Fatalf("got Path %q, want %q", u.Path, tc.wantPath)
+			}
+			if u.RawQuery != tc.wantQuery {
+				t.Fatalf("got RawQuery %q, want %q", u.RawQuery, tc.wantQuery)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name   string
+		raw    string
+		policy URLPolicy
+		wantIs error
+	}{
+		{name: "userinfo rejected", raw: "https://user:pass@hooks.example.com/hook?token=1", policy: external, wantIs: ErrInvalidURL},
+		{name: "fragment rejected", raw: "https://hooks.example.com/hook?token=1#frag", policy: external, wantIs: ErrInvalidURL},
+		{name: "bare fragment rejected", raw: "https://hooks.example.com/hook#", policy: external, wantIs: ErrInvalidURL},
+		{name: "control char rejected", raw: "https://hooks.example.com/hook\n?token=1", policy: external, wantIs: ErrInvalidURL},
+		{name: "ftp scheme rejected", raw: "ftp://hooks.example.com/hook?token=1", policy: external, wantIs: ErrInvalidURL},
+		{name: "empty path rejected when disallowed", raw: "https://hooks.example.com/?token=1", policy: requirePath, wantIs: ErrInvalidURL},
+		{name: "external loopback ip blocked", raw: "http://127.0.0.1:8080/hook?token=1", policy: external, wantIs: ErrBlockedHost},
+		{name: "external localhost blocked", raw: "http://localhost:8080/hook?token=1", policy: external, wantIs: ErrBlockedHost},
+		{name: "aws imds ipv4 blocked", raw: "http://169.254.169.254/latest/meta-data?x=1", policy: system, wantIs: ErrBlockedHost},
+		{name: "aws imds ipv6 blocked", raw: "http://[fd00:ec2::254]/hook?x=1", policy: system, wantIs: ErrBlockedHost},
+		{name: "metadata hostname blocked", raw: "http://metadata.google.internal/hook?x=1", policy: system, wantIs: ErrBlockedHost},
+		{name: "decimal ipv4 loopback blocked", raw: "http://2130706433/hook?x=1", policy: external, wantIs: ErrBlockedHost},
+		{name: "octal ipv4 loopback blocked", raw: "http://0177.0.0.1/hook?x=1", policy: external, wantIs: ErrBlockedHost},
+		{name: "hex ipv4 loopback blocked", raw: "http://0x7f000001/hook?x=1", policy: external, wantIs: ErrBlockedHost},
+		{name: "short ipv4 loopback blocked", raw: "http://127.1/hook?x=1", policy: external, wantIs: ErrBlockedHost},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			u, err := ValidateWebhookURL(tc.raw, tc.policy)
+			if err == nil {
+				t.Fatalf("expected error %v, got valid URL %v", tc.wantIs, u)
+			}
+			if !errors.Is(err, tc.wantIs) {
+				t.Fatalf("expected errors.Is(%v), got %v", tc.wantIs, err)
+			}
+		})
+	}
+
+	t.Run("malformed URL does not leak embedded userinfo", func(t *testing.T) {
+		_, err := ValidateWebhookURL("https://admin:topsecret@[::1:443/hook?token=1", external)
+		if !errors.Is(err, ErrInvalidURL) {
+			t.Fatalf("expected ErrInvalidURL, got %v", err)
+		}
+		if strings.Contains(err.Error(), "topsecret") || strings.Contains(err.Error(), "admin") {
+			t.Fatalf("ValidateWebhookURL leaked userinfo in error: %v", err)
+		}
+	})
+}
+
+func TestRedactURLForLog(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "strips userinfo query and fragment",
+			raw:  "HTTPS://admin:secret@hooks.example.com:8443/services/T1/B1?token=xyz#section",
+			want: "https://hooks.example.com:8443/services/T1/B1",
+		},
+		{
+			name: "preserves trailing slash",
+			raw:  "https://hooks.example.com/webhook/?sig=abc",
+			want: "https://hooks.example.com/webhook/",
+		},
+		{
+			name: "empty path with query",
+			raw:  "https://hooks.example.com?token=secret",
+			want: "https://hooks.example.com",
+		},
+		{
+			name: "empty input",
+			raw:  "   ",
+			want: "[redacted-url]",
+		},
+		{
+			name: "malformed url",
+			raw:  "http://user:pass@[::1:8080/hook",
+			want: "[redacted-url]",
+		},
+		{
+			name: "missing scheme",
+			raw:  "hooks.example.com/path?token=1",
+			want: "[redacted-url]",
+		},
+		{
+			name: "missing host",
+			raw:  "https:///only/path?token=1",
+			want: "[redacted-url]",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RedactURLForLog(tc.raw); got != tc.want {
+				t.Fatalf("RedactURLForLog(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNewSafeDialContext(t *testing.T) {
+	t.Run("rejects split-record DNS rebinding before dialing", func(t *testing.T) {
+		resolver := &stubIPResolver{
+			records: map[string][]netip.Addr{
+				"smtp-rebind.example.com": {
+					netip.MustParseAddr("93.184.216.34"),
+					netip.MustParseAddr("169.254.169.254"),
+				},
+			},
+		}
+		var dialed atomic.Int32
+		dial := NewSafeDialContext(SafeHTTPClientOptions{
+			Policy:   ExternalDatasourceURLPolicy(),
+			Resolver: resolver,
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				dialed.Add(1)
+				return nil, errors.New("should not dial")
+			},
+		})
+
+		conn, err := dial(context.Background(), "tcp", "smtp-rebind.example.com:587")
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if !errors.Is(err, ErrBlockedHost) {
+			t.Fatalf("expected ErrBlockedHost, got %v", err)
+		}
+		if dialed.Load() != 0 {
+			t.Fatalf("expected 0 dial calls on split-record rejection, got %d", dialed.Load())
+		}
+	})
+
+	t.Run("rejects IPv6 zone identifier", func(t *testing.T) {
+		var dialed atomic.Int32
+		dial := NewSafeDialContext(SafeHTTPClientOptions{
+			Policy: SystemDatasourceURLPolicy(),
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				dialed.Add(1)
+				return nil, errors.New("should not dial")
+			},
+		})
+
+		for _, addr := range []string{"[fe80::1%eth0]:587", "[2001:db8::1%eth0]:443"} {
+			conn, err := dial(context.Background(), "tcp", addr)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if !errors.Is(err, ErrBlockedHost) {
+				t.Fatalf("addr %q: expected ErrBlockedHost, got %v", addr, err)
+			}
+		}
+		if dialed.Load() != 0 {
+			t.Fatalf("expected 0 dial calls for zoned IPv6, got %d", dialed.Load())
+		}
+	})
+
+	t.Run("validates literal IP and unmaps IPv4-mapped IPv6", func(t *testing.T) {
+		var dialedAddrs []string
+		dial := NewSafeDialContext(SafeHTTPClientOptions{
+			Policy: ExternalDatasourceURLPolicy(),
+			DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+				dialedAddrs = append(dialedAddrs, addr)
+				clientConn, serverConn := net.Pipe()
+				_ = serverConn.Close()
+				return clientConn, nil
+			},
+		})
+
+		conn, err := dial(context.Background(), "tcp", "[::ffff:10.1.2.3]:587")
+		if err != nil {
+			t.Fatalf("expected private literal IP to dial, got %v", err)
+		}
+		_ = conn.Close()
+
+		if len(dialedAddrs) != 1 || dialedAddrs[0] != "10.1.2.3:587" {
+			t.Fatalf("expected unmapped literal IP dial 10.1.2.3:587, got %v", dialedAddrs)
+		}
+
+		// Loopback and IMDS literals must be blocked without invoking baseDial.
+		for _, addr := range []string{"127.0.0.1:587", "169.254.169.254:80", "[::1]:587"} {
+			blockedConn, blockErr := dial(context.Background(), "tcp", addr)
+			if blockedConn != nil {
+				_ = blockedConn.Close()
+			}
+			if !errors.Is(blockErr, ErrBlockedHost) {
+				t.Fatalf("addr %q: expected ErrBlockedHost, got %v", addr, blockErr)
+			}
+		}
+		if len(dialedAddrs) != 1 {
+			t.Fatalf("expected blocked literal IPs not to dial, got %v", dialedAddrs)
+		}
+	})
+
+	t.Run("rejects invalid host port", func(t *testing.T) {
+		dial := NewSafeDialContext(SafeHTTPClientOptions{
+			Policy: ExternalDatasourceURLPolicy(),
+		})
+		for _, addr := range []string{"no-port", ":587", "smtp.example.com:"} {
+			conn, err := dial(context.Background(), "tcp", addr)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if !errors.Is(err, ErrInvalidURL) {
+				t.Fatalf("addr %q: expected ErrInvalidURL, got %v", addr, err)
+			}
+		}
+	})
+}

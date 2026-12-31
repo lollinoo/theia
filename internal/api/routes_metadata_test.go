@@ -96,6 +96,18 @@ func TestPublicAndSpecialMiddlewareRoutesAreDeclaredInRouteMetadata(t *testing.T
 		{name: "monitoring logs saved queries", method: http.MethodGet, path: "/api/v1/monitoring/logs/saved-queries", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring logs saved query item", method: http.MethodPut, path: "/api/v1/monitoring/logs/saved-queries/q-1", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring syslog settings", method: http.MethodPut, path: "/api/v1/monitoring/syslog/settings", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alerts active", method: http.MethodGet, path: "/api/v1/monitoring/alerts/active", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alerts history", method: http.MethodGet, path: "/api/v1/monitoring/alerts/history", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alert rules collection", method: http.MethodGet, path: "/api/v1/monitoring/alerts/rules", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alert rules draft test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/rules/test", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alert rule test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/rules/r-1/test", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alert rule item", method: http.MethodPut, path: "/api/v1/monitoring/alerts/rules/r-1", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alert silences collection", method: http.MethodGet, path: "/api/v1/monitoring/alerts/silences", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alert silence item", method: http.MethodDelete, path: "/api/v1/monitoring/alerts/silences/s-1", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alert channels collection", method: http.MethodGet, path: "/api/v1/monitoring/alerts/channels", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alert channels draft test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/channels/test", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alert channel test", method: http.MethodPost, path: "/api/v1/monitoring/alerts/channels/c-1/test", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring alert channel item", method: http.MethodPut, path: "/api/v1/monitoring/alerts/channels/c-1", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 	}
 
 	for _, tt := range tests {
@@ -377,7 +389,6 @@ func TestRouteMetadataMonitoringMethodPoliciesAndHandlerKeys(t *testing.T) {
 		})
 	}
 }
-
 func TestRouteMetadataMonitoringM3OrderingAndPolicies(t *testing.T) {
 	if err := apiRouteMetadata.validate(); err != nil {
 		t.Fatalf("apiRouteMetadata.validate() error = %v", err)
@@ -516,7 +527,6 @@ func TestRouteMetadataMonitoringM3OrderingAndPolicies(t *testing.T) {
 		})
 	}
 }
-
 func TestRouteMetadataMonitoringM4OrderingAndPolicies(t *testing.T) {
 	if err := apiRouteMetadata.validate(); err != nil {
 		t.Fatalf("apiRouteMetadata.validate() error = %v", err)
@@ -616,7 +626,6 @@ func TestRouteMetadataMonitoringM4OrderingAndPolicies(t *testing.T) {
 		})
 	}
 }
-
 func TestRouteMetadataMonitoringM5OrderingAndPolicies(t *testing.T) {
 	if err := apiRouteMetadata.validate(); err != nil {
 		t.Fatalf("apiRouteMetadata.validate() error = %v", err)
@@ -707,6 +716,189 @@ func TestRouteMetadataMonitoringM5OrderingAndPolicies(t *testing.T) {
 				}
 				if spec.handlerKey != tt.handlerKey || spec.middlewareProfile != tt.profile {
 					t.Fatalf("%s %s = handler:%s profile:%v, want %s / %v", method, tt.path, spec.handlerKey, spec.middlewareProfile, tt.handlerKey, tt.profile)
+				}
+				got := spec.methodPolicies[method]
+				if len(got) != len(wantPerms) {
+					t.Fatalf("%s %s permissions = %#v, want %#v", method, tt.path, got, wantPerms)
+				}
+				for i := range wantPerms {
+					if got[i] != wantPerms[i] {
+						t.Fatalf("%s %s permissions = %#v, want %#v", method, tt.path, got, wantPerms)
+					}
+				}
+			}
+			spec, ok := apiRouteMetadata.matchPath(tt.path)
+			if !ok {
+				t.Fatalf("route metadata did not match path %s", tt.path)
+			}
+			for _, method := range tt.disallowed {
+				if spec.supportsMethod(method) {
+					t.Fatalf("route %s unexpectedly allows disallowed method %s", spec.pattern, method)
+				}
+			}
+		})
+	}
+}
+
+func TestRouteMetadataMonitoringM6OrderingAndPolicies(t *testing.T) {
+	if err := apiRouteMetadata.validate(); err != nil {
+		t.Fatalf("apiRouteMetadata.validate() error = %v", err)
+	}
+
+	indexByPattern := make(map[string]int, len(apiRouteSpecs))
+	for i, spec := range apiRouteSpecs {
+		indexByPattern[spec.pattern] = i
+	}
+	ruleItemIdx := indexByPattern["/api/v1/monitoring/alerts/rules/{ruleID}"]
+	for _, specific := range []string{
+		"/api/v1/monitoring/alerts/rules/test",
+		"/api/v1/monitoring/alerts/rules/{ruleID}/test",
+	} {
+		if idx, ok := indexByPattern[specific]; !ok || idx >= ruleItemIdx {
+			t.Fatalf("%s index=%d (present=%v) must precede rule item index=%d", specific, idx, ok, ruleItemIdx)
+		}
+	}
+	channelItemIdx := indexByPattern["/api/v1/monitoring/alerts/channels/{channelID}"]
+	for _, specific := range []string{
+		"/api/v1/monitoring/alerts/channels/test",
+		"/api/v1/monitoring/alerts/channels/{channelID}/test",
+	} {
+		if idx, ok := indexByPattern[specific]; !ok || idx >= channelItemIdx {
+			t.Fatalf("%s index=%d (present=%v) must precede channel item index=%d", specific, idx, ok, channelItemIdx)
+		}
+	}
+
+	readAlertPerms := []string{domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage}
+	tests := []struct {
+		name       string
+		path       string
+		handlerKey routeHandlerKey
+		allowed    map[string][]string
+		disallowed []string
+	}{
+		{
+			name:       "alerts active",
+			path:       "/api/v1/monitoring/alerts/active",
+			handlerKey: routeHandlerMonitoringAlertsActive,
+			allowed: map[string][]string{
+				http.MethodGet:  readAlertPerms,
+				http.MethodHead: readAlertPerms,
+			},
+			disallowed: []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "alerts history",
+			path:       "/api/v1/monitoring/alerts/history",
+			handlerKey: routeHandlerMonitoringAlertsHistory,
+			allowed: map[string][]string{
+				http.MethodGet:  readAlertPerms,
+				http.MethodHead: readAlertPerms,
+			},
+			disallowed: []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "alert rules collection",
+			path:       "/api/v1/monitoring/alerts/rules",
+			handlerKey: routeHandlerMonitoringAlertRulesCollection,
+			allowed: map[string][]string{
+				http.MethodGet:  readAlertPerms,
+				http.MethodHead: readAlertPerms,
+				http.MethodPost: {domain.PermissionAlertsManage},
+			},
+			disallowed: []string{http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "alert rules draft test",
+			path:       "/api/v1/monitoring/alerts/rules/test",
+			handlerKey: routeHandlerMonitoringAlertRulesTest,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionAlertsManage}},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "alert rule item test",
+			path:       "/api/v1/monitoring/alerts/rules/r-1/test",
+			handlerKey: routeHandlerMonitoringAlertRuleItem,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionAlertsManage}},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "alert rule item",
+			path:       "/api/v1/monitoring/alerts/rules/r-1",
+			handlerKey: routeHandlerMonitoringAlertRuleItem,
+			allowed: map[string][]string{
+				http.MethodGet:    readAlertPerms,
+				http.MethodHead:   readAlertPerms,
+				http.MethodPut:    {domain.PermissionAlertsManage},
+				http.MethodDelete: {domain.PermissionAlertsManage},
+			},
+			disallowed: []string{http.MethodPost, http.MethodPatch},
+		},
+		{
+			name:       "alert silences collection",
+			path:       "/api/v1/monitoring/alerts/silences",
+			handlerKey: routeHandlerMonitoringAlertSilencesCollection,
+			allowed: map[string][]string{
+				http.MethodGet:  readAlertPerms,
+				http.MethodHead: readAlertPerms,
+				http.MethodPost: {domain.PermissionAlertsManage},
+			},
+			disallowed: []string{http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "alert silence item",
+			path:       "/api/v1/monitoring/alerts/silences/s-1",
+			handlerKey: routeHandlerMonitoringAlertSilenceItem,
+			allowed:    map[string][]string{http.MethodDelete: {domain.PermissionAlertsManage}},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch},
+		},
+		{
+			name:       "alert channels collection",
+			path:       "/api/v1/monitoring/alerts/channels",
+			handlerKey: routeHandlerMonitoringAlertChannelsCollection,
+			allowed: map[string][]string{
+				http.MethodGet:  {domain.PermissionDatasourcesManage, domain.PermissionAlertsManage},
+				http.MethodHead: {domain.PermissionDatasourcesManage, domain.PermissionAlertsManage},
+				http.MethodPost: {domain.PermissionDatasourcesManage},
+			},
+			disallowed: []string{http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "alert channels draft test",
+			path:       "/api/v1/monitoring/alerts/channels/test",
+			handlerKey: routeHandlerMonitoringAlertChannelsTest,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionDatasourcesManage}},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "alert channel item test",
+			path:       "/api/v1/monitoring/alerts/channels/c-1/test",
+			handlerKey: routeHandlerMonitoringAlertChannelItem,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionDatasourcesManage}},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "alert channel item",
+			path:       "/api/v1/monitoring/alerts/channels/c-1",
+			handlerKey: routeHandlerMonitoringAlertChannelItem,
+			allowed: map[string][]string{
+				http.MethodGet:    {domain.PermissionDatasourcesManage},
+				http.MethodHead:   {domain.PermissionDatasourcesManage},
+				http.MethodPut:    {domain.PermissionDatasourcesManage},
+				http.MethodDelete: {domain.PermissionDatasourcesManage},
+			},
+			disallowed: []string{http.MethodPost, http.MethodPatch},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for method, wantPerms := range tt.allowed {
+				spec, ok := apiRouteMetadata.match(method, tt.path)
+				if !ok {
+					t.Fatalf("route metadata did not match %s %s", method, tt.path)
+				}
+				if spec.handlerKey != tt.handlerKey || spec.middlewareProfile != routeMiddlewareNormalJSON {
+					t.Fatalf("%s %s = handler:%s profile:%v, want %s / normalJSON", method, tt.path, spec.handlerKey, spec.middlewareProfile, tt.handlerKey)
 				}
 				got := spec.methodPolicies[method]
 				if len(got) != len(wantPerms) {

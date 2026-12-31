@@ -42,6 +42,8 @@ const (
 	MessageTypeLinkMetrics = "link_metrics"
 	// MessageTypeAlert carries alert-only payloads.
 	MessageTypeAlert = "alert"
+	// MessageTypeMonitoringAlertEvent notifies clients of native alerting state, silence, or rule changes.
+	MessageTypeMonitoringAlertEvent = "monitoring_alert_event"
 	// MessageTypePrometheusStatus notifies clients of Prometheus availability changes.
 	MessageTypePrometheusStatus = "prometheus_status"
 	// MessageTypeResyncRequired tells overview clients which recovery strategy and barrier to expect.
@@ -186,6 +188,16 @@ type AlertMessagePayload struct {
 	Alerts  []AlertDTO `json:"alerts"`
 }
 
+// MonitoringAlertEventPayload carries lightweight live-refresh metadata for native alerting events.
+type MonitoringAlertEventPayload struct {
+	EventType  string `json:"event_type,omitempty"`
+	RuleID     string `json:"rule_id,omitempty"`
+	DeviceID   string `json:"device_id,omitempty"`
+	Severity   string `json:"severity,omitempty"`
+	State      string `json:"state,omitempty"`
+	OccurredAt string `json:"occurred_at,omitempty"`
+}
+
 // Message is the WebSocket envelope used for all server pushes.
 type Message struct {
 	Type    string `json:"type"`
@@ -322,6 +334,14 @@ func NewAlertMessage(alerts []AlertDTO, version uint64) Message {
 			Version: version,
 			Alerts:  append([]AlertDTO{}, alerts...),
 		},
+	}
+}
+
+// NewMonitoringAlertEventMessage builds an additive live-signal envelope for native alerting transitions.
+func NewMonitoringAlertEventMessage(payload MonitoringAlertEventPayload) Message {
+	return Message{
+		Type:    MessageTypeMonitoringAlertEvent,
+		Payload: payload,
 	}
 }
 

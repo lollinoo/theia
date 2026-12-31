@@ -4,6 +4,8 @@ package worker
 
 import (
 	"reflect"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +28,8 @@ type pipelineRuntimeState struct {
 	promStatus           ws.PrometheusStatusPayload
 	hostnames            map[uuid.UUID]string
 	hostnameObservedAt   map[uuid.UUID]time.Time
+	externalPromAlerts   map[uuid.UUID][]domain.AlertState
+	nativeAlerts         map[uuid.UUID][]domain.AlertState
 	alerts               map[uuid.UUID][]domain.AlertState
 	previousAlertRuntime map[uuid.UUID]ws.DeviceRuntimeDTO
 	lastPollingHealth    polling.HealthSnapshot
@@ -53,6 +57,8 @@ func newPipelineRuntimeState(initialPromStatus ws.PrometheusStatusPayload) *pipe
 		promStatus:           initialPromStatus,
 		hostnames:            make(map[uuid.UUID]string),
 		hostnameObservedAt:   make(map[uuid.UUID]time.Time),
+		externalPromAlerts:   make(map[uuid.UUID][]domain.AlertState),
+		nativeAlerts:         make(map[uuid.UUID][]domain.AlertState),
 		alerts:               make(map[uuid.UUID][]domain.AlertState),
 		previousAlertRuntime: make(map[uuid.UUID]ws.DeviceRuntimeDTO),
 		prevCounters:         make(map[uuid.UUID]map[string]collector.CounterBaseline),
@@ -93,13 +99,145 @@ func (s *pipelineRuntimeState) setAlerts(next map[uuid.UUID][]domain.AlertState)
 	defer s.mu.Unlock()
 
 	previous := ws.AlertsToDTOs(flattenAlerts(cloneAlertGroups(s.alerts)))
-	current := ws.AlertsToDTOs(flattenAlerts(cloneAlertGroups(next)))
+	s.externalPromAlerts = cloneAlertGroups(next)
+	merged := mergeAlertGroups(s.externalPromAlerts, s.nativeAlerts)
+	current := ws.AlertsToDTOs(flattenAlerts(cloneAlertGroups(merged)))
 	changed := !reflect.DeepEqual(previous, current)
-	s.alerts = next
+	s.alerts = merged
 	if changed {
 		s.alertVersion++
 	}
 	return changed
+}
+
+func (s *pipelineRuntimeState) setNativeAlerts(next map[uuid.UUID][]domain.AlertState) bool {
+	filtered := filterNativeFiringAlertGroups(next)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	previous := ws.AlertsToDTOs(flattenAlerts(cloneAlertGroups(s.alerts)))
+	s.nativeAlerts = filtered
+	merged := mergeAlertGroups(s.externalPromAlerts, s.nativeAlerts)
+	current := ws.AlertsToDTOs(flattenAlerts(cloneAlertGroups(merged)))
+	changed := !reflect.DeepEqual(previous, current)
+	s.alerts = merged
+	if changed {
+		s.alertVersion++
+	}
+	return changed
+}
+
+func (s *pipelineRuntimeState) getExternalAlerts() []domain.AlertState {
+	s.mu.RLock()
+	flattened := flattenAlerts(cloneAlertGroups(s.externalPromAlerts))
+	s.mu.RUnlock()
+
+	sort.Slice(flattened, func(i, j int) bool {
+		if flattened[i].DeviceID != flattened[j].DeviceID {
+			return flattened[i].DeviceID.String() < flattened[j].DeviceID.String()
+		}
+		if flattened[i].Severity != flattened[j].Severity {
+			return flattened[i].Severity < flattened[j].Severity
+		}
+		if flattened[i].AlertName != flattened[j].AlertName {
+			return flattened[i].AlertName < flattened[j].AlertName
+		}
+		if flattened[i].State != flattened[j].State {
+			return flattened[i].State < flattened[j].State
+		}
+		if flattened[i].Summary != flattened[j].Summary {
+			return flattened[i].Summary < flattened[j].Summary
+		}
+		return flattened[i].Instance < flattened[j].Instance
+	})
+
+	return flattened
+}
+
+type alertDedupeKey struct {
+	deviceID  uuid.UUID
+	alertName string
+}
+
+// filterNativeFiringAlertGroups keeps only device-scoped firing alerts so pending
+// or resolved native incidents never leak into MessageTypeAlert.
+func filterNativeFiringAlertGroups(in map[uuid.UUID][]domain.AlertState) map[uuid.UUID][]domain.AlertState {
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make(map[uuid.UUID][]domain.AlertState, len(in))
+	for deviceID, alerts := range in {
+		if deviceID == uuid.Nil {
+			continue
+		}
+		for _, alert := range alerts {
+			mapped := alert
+			if mapped.DeviceID == uuid.Nil {
+				mapped.DeviceID = deviceID
+			}
+			if mapped.DeviceID == uuid.Nil {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(mapped.State), "firing") {
+				continue
+			}
+			mapped.State = "firing"
+			out[mapped.DeviceID] = append(out[mapped.DeviceID], mapped)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// mergeAlertGroups combines native firing alerts with external Prometheus alerts,
+// giving native alerts precedence on matching (deviceID, alertName) pairs.
+func mergeAlertGroups(
+	external map[uuid.UUID][]domain.AlertState,
+	native map[uuid.UUID][]domain.AlertState,
+) map[uuid.UUID][]domain.AlertState {
+	if len(external) == 0 && len(native) == 0 {
+		return make(map[uuid.UUID][]domain.AlertState)
+	}
+
+	merged := make(map[uuid.UUID][]domain.AlertState, len(external)+len(native))
+	nativeSeen := make(map[alertDedupeKey]struct{})
+
+	for deviceID, alerts := range native {
+		if deviceID == uuid.Nil {
+			continue
+		}
+		for _, alert := range alerts {
+			mapped := alert
+			if mapped.DeviceID == uuid.Nil {
+				mapped.DeviceID = deviceID
+			}
+			if mapped.DeviceID == uuid.Nil || !strings.EqualFold(strings.TrimSpace(mapped.State), "firing") {
+				continue
+			}
+			mapped.State = "firing"
+			merged[mapped.DeviceID] = append(merged[mapped.DeviceID], mapped)
+			nativeSeen[alertDedupeKey{deviceID: mapped.DeviceID, alertName: mapped.AlertName}] = struct{}{}
+		}
+	}
+
+	for deviceID, alerts := range external {
+		for _, alert := range alerts {
+			mapped := alert
+			if mapped.DeviceID == uuid.Nil {
+				mapped.DeviceID = deviceID
+			}
+			if _, shadowed := nativeSeen[alertDedupeKey{deviceID: mapped.DeviceID, alertName: mapped.AlertName}]; shadowed {
+				continue
+			}
+			merged[mapped.DeviceID] = append(merged[mapped.DeviceID], mapped)
+		}
+	}
+
+	return merged
 }
 
 func (s *pipelineRuntimeState) setPrometheusStatus(status ws.PrometheusStatusPayload) bool {

@@ -1700,16 +1700,24 @@ func TestRuntimeBootstrapStopRuntimeOrdersLogsChildrenInReverse(t *testing.T) {
 	idxSyslog := strings.Index(block, `name: "syslog-receiver"`)
 	idxPipeline := strings.Index(block, `name: "pipeline"`)
 	idxDeviceBackup := strings.Index(block, `name: "device-backup-scheduler"`)
+	idxQueryProxy := strings.Index(block, `name: "monitoring-query-proxy"`)
+	idxAlertPruner := strings.Index(block, `name: "alert-history-pruner"`)
+	idxAlertDispatcher := strings.Index(block, `name: "alert-dispatcher"`)
+	idxAlertEvaluator := strings.Index(block, `name: "alert-evaluator"`)
 	idxLiveTail := strings.Index(block, `name: "logs-live-tail"`)
-	if idxLogsWriter < 0 || idxAppLogSink < 0 || idxSyslog < 0 || idxPipeline < 0 || idxDeviceBackup < 0 || idxLiveTail < 0 {
-		t.Fatalf("missing log child registrations: logs-writer=%d app-log-sink=%d syslog-receiver=%d pipeline=%d device-backup-scheduler=%d logs-live-tail=%d",
-			idxLogsWriter, idxAppLogSink, idxSyslog, idxPipeline, idxDeviceBackup, idxLiveTail)
+	if idxLogsWriter < 0 || idxAppLogSink < 0 || idxSyslog < 0 || idxPipeline < 0 || idxDeviceBackup < 0 ||
+		idxQueryProxy < 0 || idxAlertPruner < 0 || idxAlertDispatcher < 0 || idxAlertEvaluator < 0 || idxLiveTail < 0 {
+		t.Fatalf("missing monitoring child registrations: logs-writer=%d app-log-sink=%d syslog-receiver=%d pipeline=%d device-backup-scheduler=%d monitoring-query-proxy=%d alert-history-pruner=%d alert-dispatcher=%d alert-evaluator=%d logs-live-tail=%d",
+			idxLogsWriter, idxAppLogSink, idxSyslog, idxPipeline, idxDeviceBackup, idxQueryProxy, idxAlertPruner, idxAlertDispatcher, idxAlertEvaluator, idxLiveTail)
 	}
-	// Registration order must be logs-writer < app-log-sink < syslog-receiver < pipeline < ... < device-backup-scheduler < logs-live-tail
-	// so reverse shutdown closes live tail first, stops producers, and drains logs-writer last.
-	if !(idxLogsWriter < idxAppLogSink && idxAppLogSink < idxSyslog && idxSyslog < idxPipeline && idxPipeline < idxDeviceBackup && idxDeviceBackup < idxLiveTail) {
-		t.Fatalf("invalid registration order: logs-writer=%d app-log-sink=%d syslog-receiver=%d pipeline=%d device-backup-scheduler=%d logs-live-tail=%d",
-			idxLogsWriter, idxAppLogSink, idxSyslog, idxPipeline, idxDeviceBackup, idxLiveTail)
+	// Registration order must be logs-writer < app-log-sink < syslog-receiver < pipeline < ... < device-backup-scheduler < monitoring-query-proxy < alert-history-pruner < alert-dispatcher < alert-evaluator < logs-live-tail
+	// so reverse shutdown closes live tail first, stops alert-evaluator -> alert-dispatcher -> alert-history-pruner -> monitoring-query-proxy, stops producers, and drains logs-writer last.
+	if !(idxLogsWriter < idxAppLogSink && idxAppLogSink < idxSyslog && idxSyslog < idxPipeline &&
+		idxPipeline < idxDeviceBackup && idxDeviceBackup < idxQueryProxy &&
+		idxQueryProxy < idxAlertPruner && idxAlertPruner < idxAlertDispatcher &&
+		idxAlertDispatcher < idxAlertEvaluator && idxAlertEvaluator < idxLiveTail) {
+		t.Fatalf("invalid registration order: logs-writer=%d app-log-sink=%d syslog-receiver=%d pipeline=%d device-backup-scheduler=%d monitoring-query-proxy=%d alert-history-pruner=%d alert-dispatcher=%d alert-evaluator=%d logs-live-tail=%d",
+			idxLogsWriter, idxAppLogSink, idxSyslog, idxPipeline, idxDeviceBackup, idxQueryProxy, idxAlertPruner, idxAlertDispatcher, idxAlertEvaluator, idxLiveTail)
 	}
 
 	bootstrap := &runtimeBootstrap{}

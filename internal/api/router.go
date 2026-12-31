@@ -30,6 +30,7 @@ type routerOptions struct {
 	monitoringDashboardRepo  domain.MonitoringDashboardRepository
 	monitoringDatasourceRepo domain.MonitoringDatasourceRepository
 	monitoringQueryService   *monitoringquery.Service
+	monitoringAlerts         MonitoringAlertsRouterDeps
 	savedLogQueryRepo        SavedLogQueryRepository
 	syslogRuntimeInfo       SyslogRuntimeInfo
 	onSyslogSettingsUpdated func(domain.SyslogRuntimeSettings)
@@ -118,6 +119,13 @@ func WithMonitoringDatasourceRepository(repo domain.MonitoringDatasourceReposito
 func WithMonitoringQueryService(svc *monitoringquery.Service) RouterOption {
 	return func(options *routerOptions) {
 		options.monitoringQueryService = svc
+	}
+}
+
+// WithMonitoringAlerts configures native alerting repositories, evaluator, notifier, and realtime hooks.
+func WithMonitoringAlerts(deps MonitoringAlertsRouterDeps) RouterOption {
+	return func(options *routerOptions) {
+		options.monitoringAlerts = deps
 	}
 }
 
