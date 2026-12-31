@@ -75,6 +75,9 @@ const (
 	routeHandlerInstanceBackupRestoreStatus    routeHandlerKey = "instanceBackupRestoreStatus"
 	routeHandlerLinkCollection                  routeHandlerKey = "linkCollection"
 	routeHandlerLinkItem                        routeHandlerKey = "linkItem"
+	routeHandlerMonitoringDashboardsCollection  routeHandlerKey = "monitoringDashboardsCollection"
+	routeHandlerMonitoringDashboardsPresets     routeHandlerKey = "monitoringDashboardsPresets"
+	routeHandlerMonitoringDashboardsItem        routeHandlerKey = "monitoringDashboardsItem"
 	routeHandlerMonitoringDatasourcesCollection routeHandlerKey = "monitoringDatasourcesCollection"
 	routeHandlerMonitoringDatasourcesTest       routeHandlerKey = "monitoringDatasourcesTest"
 	routeHandlerMonitoringDatasourcesItem       routeHandlerKey = "monitoringDatasourcesItem"
@@ -638,6 +641,20 @@ var apiRouteSpecs = []apiRouteSpec{
 	protectedRoute("admin roles", "/api/v1/admin/roles", "/api/v1/admin/", routeHandlerAdmin, routeMiddlewareNormalJSON, readPolicy(domain.PermissionRolesRead)),
 	protectedRoute("admin permissions", "/api/v1/admin/permissions", "/api/v1/admin/", routeHandlerAdmin, routeMiddlewareNormalJSON, readPolicy(domain.PermissionRolesRead)),
 	protectedRoute("admin audit logs", "/api/v1/admin/audit-logs", "/api/v1/admin/", routeHandlerAdmin, routeMiddlewareNormalJSON, readPolicy(domain.PermissionAuditLogsRead)),
+
+	protectedRoute("monitoring dashboards collection", "/api/v1/monitoring/dashboards", "/api/v1/monitoring/dashboards", routeHandlerMonitoringDashboardsCollection, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead),
+		methodPolicy(http.MethodHead, domain.PermissionMonitoringRead),
+		methodPolicy(http.MethodPost, domain.PermissionDashboardsWrite),
+	)),
+	protectedRoute("monitoring dashboards presets", "/api/v1/monitoring/dashboards/presets", "/api/v1/monitoring/dashboards/presets", routeHandlerMonitoringDashboardsPresets, routeMiddlewareNormalJSON, readPolicy(domain.PermissionMonitoringRead)),
+	protectedRoute("monitoring dashboard clone", "/api/v1/monitoring/dashboards/{dashboardID}/clone", "/api/v1/monitoring/dashboards/", routeHandlerMonitoringDashboardsItem, routeMiddlewareNormalJSON, postPolicy(domain.PermissionDashboardsWrite)),
+	protectedRoute("monitoring dashboard item", "/api/v1/monitoring/dashboards/{dashboardID}", "/api/v1/monitoring/dashboards/", routeHandlerMonitoringDashboardsItem, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead),
+		methodPolicy(http.MethodHead, domain.PermissionMonitoringRead),
+		methodPolicy(http.MethodPut, domain.PermissionDashboardsWrite),
+		methodPolicy(http.MethodDelete, domain.PermissionDashboardsWrite),
+	)),
 
 	protectedRoute("monitoring datasources collection", "/api/v1/monitoring/datasources", "/api/v1/monitoring/datasources", routeHandlerMonitoringDatasourcesCollection, routeMiddlewareNormalJSON, policy(
 		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage),

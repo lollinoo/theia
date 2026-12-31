@@ -1,0 +1,557 @@
+{
+  "uid": "builtin-fleet-overview",
+  "title": "Network Fleet Overview",
+  "description": "Fleet-wide and area-scoped network availability, capacity trends, resource hotspots, and interface health backed by canonical Theia rollup series.",
+  "folder": "Built-in",
+  "tags": [
+    "builtin",
+    "fleet",
+    "overview",
+    "operations"
+  ],
+  "is_builtin": true,
+  "builtin_version": 1,
+  "required_permission": "",
+  "schema_version": 1,
+  "spec": {
+    "time_range": {
+      "from": "now-1h",
+      "to": "now"
+    },
+    "refresh": "30s",
+    "timezone": "browser",
+    "variables": [
+      {
+        "name": "datasource",
+        "label": "Metrics Datasource",
+        "type": "datasource",
+        "datasource_kind": "metrics"
+      },
+      {
+        "name": "area_id",
+        "label": "Area",
+        "type": "topology",
+        "topology_source": "area",
+        "include_all": true,
+        "all_value": ".*",
+        "default_value": "__all__"
+      }
+    ],
+    "panels": [
+      {
+        "id": "row-kpi",
+        "type": "row",
+        "title": "KPI Summary",
+        "description": "Fleet-wide monitored device counts, availability percentage, and aggregate throughput.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 0, "w": 24, "h": 1 }
+      },
+      {
+        "id": "fleet-devices-total",
+        "type": "stat",
+        "title": "Monitored Devices",
+        "description": "Total monitored devices across the fleet.",
+        "grid_pos": { "x": 0, "y": 1, "w": 6, "h": 4 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum(theia_fleet_devices_total)",
+            "instant": true,
+            "legend_format": "Devices"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "decimals": 0,
+          "text_mode": "value",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "fleet-devices-down",
+        "type": "stat",
+        "title": "Devices Down / Degraded",
+        "description": "Count of fleet devices currently down or degraded.",
+        "grid_pos": { "x": 6, "y": 1, "w": 6, "h": 4 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum(theia_fleet_devices_total{status=~\"down|degraded\"})",
+            "instant": true,
+            "legend_format": "Down / Degraded"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "decimals": 0,
+          "text_mode": "value",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" },
+              { "value": 1, "color": "red" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "fleet-availability",
+        "type": "gauge",
+        "title": "Fleet Availability",
+        "description": "Percentage of monitored devices currently reachable.",
+        "grid_pos": { "x": 12, "y": 1, "w": 6, "h": 4 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_fleet_availability_percent",
+            "instant": true,
+            "legend_format": "Availability"
+          }
+        ],
+        "options": {
+          "unit": "percent",
+          "decimals": 2,
+          "min": 0,
+          "max": 100,
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "red" },
+              { "value": 95, "color": "yellow" },
+              { "value": 99, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "fleet-throughput",
+        "type": "stat",
+        "title": "Aggregate Throughput",
+        "description": "Total deduplicated topology link RX and TX throughput across the fleet.",
+        "grid_pos": { "x": 18, "y": 1, "w": 6, "h": 4 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_fleet_traffic_rx_bps",
+            "instant": true,
+            "legend_format": "RX"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "theia_fleet_traffic_tx_bps",
+            "instant": true,
+            "legend_format": "TX"
+          }
+        ],
+        "options": {
+          "unit": "bps",
+          "text_mode": "value_and_name",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "row-trends",
+        "type": "row",
+        "title": "Availability & Capacity Trends",
+        "description": "Fleet and area availability history, per-area device status, and aggregate traffic.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 5, "w": 24, "h": 1 }
+      },
+      {
+        "id": "fleet-availability-trend",
+        "type": "timeseries",
+        "title": "Availability Over Time",
+        "description": "Fleet-wide and area-scoped availability percentage over time.",
+        "grid_pos": { "x": 0, "y": 6, "w": 8, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_fleet_availability_percent",
+            "legend_format": "Fleet"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "theia_area_availability_percent{area_id=~\"$area_id\"}",
+            "legend_format": "Area {{area_id}}"
+          }
+        ],
+        "options": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "draw_style": "line",
+          "fill_opacity": 15,
+          "line_width": 2,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": { "mode": "multi", "sort": "desc" },
+          "thresholds": {
+            "mode": "absolute",
+            "style": "line",
+            "steps": [
+              { "value": 0, "color": "red" },
+              { "value": 95, "color": "yellow" },
+              { "value": 99, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "area-status-breakdown",
+        "type": "barchart",
+        "title": "Device Status by Area",
+        "description": "Stacked device operational status breakdown per area.",
+        "grid_pos": { "x": 8, "y": 6, "w": 8, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_area_devices_total{area_id=~\"$area_id\"}",
+            "instant": true,
+            "legend_format": "{{area_id}} ({{status}})"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "decimals": 0,
+          "stacking": "normal",
+          "bar_orientation": "auto",
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": { "mode": "multi", "sort": "desc" }
+        }
+      },
+      {
+        "id": "fleet-traffic-trend",
+        "type": "timeseries",
+        "title": "Aggregate Fleet Traffic",
+        "description": "Aggregate deduplicated link RX and TX throughput over time.",
+        "grid_pos": { "x": 16, "y": 6, "w": 8, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_fleet_traffic_rx_bps",
+            "legend_format": "Fleet RX"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "theia_fleet_traffic_tx_bps",
+            "legend_format": "Fleet TX"
+          }
+        ],
+        "options": {
+          "unit": "bps",
+          "min": 0,
+          "draw_style": "line",
+          "fill_opacity": 15,
+          "line_width": 2,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "table",
+            "calcs": ["lastNotNull", "mean", "max"]
+          },
+          "tooltip": { "mode": "multi", "sort": "desc" }
+        }
+      },
+      {
+        "id": "row-hotspots",
+        "type": "row",
+        "title": "Resource Hotspots",
+        "description": "Fleet-wide CPU/memory trends and top resource-consuming devices.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 14, "w": 24, "h": 1 }
+      },
+      {
+        "id": "fleet-resource-utilization",
+        "type": "timeseries",
+        "title": "Fleet CPU & Memory Utilization",
+        "description": "Fleet-wide CPU (avg, p95, max) and memory (avg, max) utilization trends.",
+        "grid_pos": { "x": 0, "y": 15, "w": 12, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_fleet_cpu_percent_avg",
+            "legend_format": "CPU Avg"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "theia_fleet_cpu_percent_p95",
+            "legend_format": "CPU P95"
+          },
+          {
+            "ref_id": "C",
+            "kind": "metrics",
+            "expr": "theia_fleet_cpu_percent_max",
+            "legend_format": "CPU Max"
+          },
+          {
+            "ref_id": "D",
+            "kind": "metrics",
+            "expr": "theia_fleet_memory_percent_avg",
+            "legend_format": "RAM Avg"
+          },
+          {
+            "ref_id": "E",
+            "kind": "metrics",
+            "expr": "theia_fleet_memory_percent_max",
+            "legend_format": "RAM Max"
+          }
+        ],
+        "options": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "draw_style": "line",
+          "fill_opacity": 10,
+          "line_width": 2,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "table",
+            "calcs": ["lastNotNull", "max"]
+          },
+          "tooltip": { "mode": "multi", "sort": "desc" }
+        }
+      },
+      {
+        "id": "hotspot-top-devices",
+        "type": "table",
+        "title": "Top 10 Devices by CPU / RAM / Temp",
+        "description": "Highest CPU, memory, and temperature devices. Click a row to open Device / MikroTik Operations.",
+        "grid_pos": { "x": 12, "y": 15, "w": 12, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "topk(10, theia_device_cpu_utilization_percent)",
+            "instant": true,
+            "format": "table",
+            "legend_format": "CPU %"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "topk(10, theia_device_memory_utilization_percent)",
+            "instant": true,
+            "format": "table",
+            "legend_format": "RAM %"
+          },
+          {
+            "ref_id": "C",
+            "kind": "metrics",
+            "expr": "topk(10, theia_device_temperature_celsius)",
+            "instant": true,
+            "format": "table",
+            "legend_format": "Temp C"
+          }
+        ],
+        "options": {
+          "decimals": 1,
+          "transformations": [
+            { "id": "seriesToRows", "options": {} },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true
+                }
+              }
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [{ "field": "Value", "desc": true }]
+              }
+            }
+          ]
+        },
+        "drilldown": {
+          "target_dashboard_uid": "builtin-device-operations",
+          "target_tab": "dashboards",
+          "params": {
+            "device_id": "${label.device_id}"
+          }
+        }
+      },
+      {
+        "id": "row-health",
+        "type": "row",
+        "title": "Interface & Vendor Health",
+        "description": "Fleet vendor distribution, top flapping/erroring interfaces, and recent critical syslog volume.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 23, "w": 24, "h": 1 }
+      },
+      {
+        "id": "fleet-devices-by-vendor",
+        "type": "bargauge",
+        "title": "Devices by Vendor",
+        "description": "Monitored device counts grouped by vendor.",
+        "grid_pos": { "x": 0, "y": 24, "w": 8, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (vendor) (theia_fleet_devices_by_vendor)",
+            "instant": true,
+            "legend_format": "{{vendor}}"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "bar_orientation": "horizontal",
+          "bar_display_mode": "gradient",
+          "show_unfilled": true,
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "hotspot-flapping-interfaces",
+        "type": "table",
+        "title": "Top Erroring & Flapping Interfaces",
+        "description": "Top 10 interfaces by link-down events and FCS errors over the selected range.",
+        "grid_pos": { "x": 8, "y": 24, "w": 10, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "topk(10, increase(theia_interface_link_downs_total[$__range]))",
+            "instant": true,
+            "format": "table",
+            "legend_format": "Link Downs"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "topk(10, increase(theia_interface_rx_fcs_errors_total[$__range]) + increase(theia_interface_tx_fcs_errors_total[$__range]))",
+            "instant": true,
+            "format": "table",
+            "legend_format": "FCS Errors"
+          }
+        ],
+        "options": {
+          "decimals": 0,
+          "transformations": [
+            { "id": "seriesToRows", "options": {} },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true
+                }
+              }
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [{ "field": "Value", "desc": true }]
+              }
+            }
+          ]
+        },
+        "drilldown": {
+          "target_dashboard_uid": "builtin-device-operations",
+          "target_tab": "dashboards",
+          "params": {
+            "device_id": "${label.device_id}"
+          }
+        }
+      },
+      {
+        "id": "fleet-syslog-errors",
+        "type": "stat",
+        "title": "Critical / Error Syslog Events",
+        "description": "Recent critical and error syslog count across the selected area. Click to open Device Logs.",
+        "grid_pos": { "x": 18, "y": 24, "w": 6, "h": 8 },
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "logs",
+            "instant": true,
+            "legend_format": "Critical / Error",
+            "log_query": {
+              "mode": "count",
+              "source_type": "syslog",
+              "area_id": "$area_id",
+              "severities": ["critical", "error"]
+            }
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "decimals": 0,
+          "text_mode": "value",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" },
+              { "value": 1, "color": "red" }
+            ]
+          }
+        },
+        "drilldown": {
+          "target_dashboard_uid": "builtin-device-logs",
+          "target_tab": "dashboards",
+          "params": {}
+        }
+      }
+    ]
+  }
+}

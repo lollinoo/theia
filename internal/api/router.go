@@ -27,6 +27,7 @@ type routerOptions struct {
 	bulkDownloadLeases      domain.BulkOperationLeaseRepository
 	runtimeEnvironment      string
 	monitoringLogsClient     MonitoringLogsClient
+	monitoringDashboardRepo  domain.MonitoringDashboardRepository
 	monitoringDatasourceRepo domain.MonitoringDatasourceRepository
 	monitoringQueryService   *monitoringquery.Service
 	savedLogQueryRepo        SavedLogQueryRepository
@@ -96,6 +97,13 @@ func WithRuntimeEnvironment(environment string) RouterOption {
 func WithMonitoringLogsClient(client MonitoringLogsClient) RouterOption {
 	return func(options *routerOptions) {
 		options.monitoringLogsClient = client
+	}
+}
+
+// WithMonitoringDashboardRepository configures persistence for monitoring dashboards.
+func WithMonitoringDashboardRepository(repo domain.MonitoringDashboardRepository) RouterOption {
+	return func(options *routerOptions) {
+		options.monitoringDashboardRepo = repo
 	}
 }
 

@@ -1,6 +1,7 @@
 package remotewrite
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -320,5 +321,199 @@ func TestSchema_AdversarialSNMPLabelHygiene(t *testing.T) {
 	trunc := truncateLabel("bad-\xff\xfe-val", maxInfoLabelBytes)
 	if !utf8.ValidString(trunc) || trunc != "bad-\uFFFD-val" {
 		t.Fatalf("truncateLabel invalid UTF-8 = %q, want bad-\\uFFFD-val", trunc)
+	}
+}
+
+func TestSchema_BuildFleetRollupSamples(t *testing.T) {
+	ts := time.Date(2026, 12, 31, 4, 30, 0, 0, time.UTC)
+	snap := FleetRollupSnapshot{
+		Devices: RollupDeviceCounts{Up: 42, Down: 3, Degraded: 5, Unknown: 1},
+		DevicesByVendor: map[string]RollupDeviceCounts{
+			"MikroTik": {Up: 30, Down: 2, Degraded: 4, Unknown: 0},
+			"mikrotik": {Up: 2, Down: 0, Degraded: 1, Unknown: 0}, // merges case-insensitively
+			"Cisco":    {Up: 10, Down: 1, Degraded: 0, Unknown: 1},
+			"   ":      {Up: 0, Down: 0, Degraded: 0, Unknown: 2}, // normalizes to "default"
+		},
+		AvailabilityPercent: ptrFloat(92.15),
+		CPUPercentAvg:       ptrFloat(28.4),
+		CPUPercentMax:       ptrFloat(88.0),
+		CPUPercentP95:       ptrFloat(74.5),
+		MemoryPercentAvg:    ptrFloat(51.2),
+		MemoryPercentMax:    ptrFloat(79.9),
+		TemperatureMaxC:     ptrFloat(62.5),
+		TrafficRxBps:        1_250_000_000,
+		TrafficTxBps:        980_000_000,
+		Links:               RollupLinkCounts{Up: 60, Down: 4, Unknown: 2},
+	}
+
+	samples := BuildFleetRollupSamples(snap, ts)
+	byName := samplesByName(samples)
+
+	wantMetrics := []string{
+		MetricFleetDevicesTotal,
+		MetricFleetDevicesByVendor,
+		MetricFleetAvailabilityPercent,
+		MetricFleetCPUPercentAvg,
+		MetricFleetCPUPercentMax,
+		MetricFleetCPUPercentP95,
+		MetricFleetMemoryPercentAvg,
+		MetricFleetMemoryPercentMax,
+		MetricFleetTemperatureCelsiusMax,
+		MetricFleetTrafficRxBps,
+		MetricFleetTrafficTxBps,
+		MetricFleetLinksTotal,
+	}
+	for _, name := range wantMetrics {
+		if len(byName[name]) == 0 {
+			t.Fatalf("missing fleet rollup metric %s", name)
+		}
+	}
+
+	// Verify exact label hygiene (no area_id, area_name, or device_id).
+	for _, s := range samples {
+		m := sampleLabelMap(s)
+		if s.TimestampMs != ts.UnixMilli() {
+			t.Fatalf("timestamp = %d, want %d", s.TimestampMs, ts.UnixMilli())
+		}
+		for k := range m {
+			if k != "__name__" && k != "status" && k != "vendor" {
+				t.Fatalf("unexpected label %q on fleet rollup metric %s", k, m["__name__"])
+			}
+		}
+	}
+
+	// Verify deterministic sorted vendor emission and case-insensitive merge.
+	vendorSamples := byName[MetricFleetDevicesByVendor]
+	if len(vendorSamples) != 12 { // 3 vendors (cisco, default, mikrotik) * 4 statuses
+		t.Fatalf("vendorSamples len = %d, want 12", len(vendorSamples))
+	}
+	if sampleLabelMap(vendorSamples[0])["vendor"] != "cisco" ||
+		sampleLabelMap(vendorSamples[4])["vendor"] != "default" ||
+		sampleLabelMap(vendorSamples[8])["vendor"] != "mikrotik" {
+		t.Fatalf("vendor samples not sorted deterministically")
+	}
+	if vendorSamples[8].Value != 32 || vendorSamples[10].Value != 5 {
+		t.Fatalf("mikrotik merged counts up=%v degraded=%v, want 32 and 5", vendorSamples[8].Value, vendorSamples[10].Value)
+	}
+
+	// Verify nil and non-finite optional metrics are omitted, and zero timestamp falls back.
+	sparse := BuildFleetRollupSamples(FleetRollupSnapshot{
+		Devices:             RollupDeviceCounts{Up: -1},
+		AvailabilityPercent: nil,
+		CPUPercentAvg:       ptrFloat(math.NaN()),
+		CPUPercentMax:       ptrFloat(math.Inf(1)),
+		CPUPercentP95:       ptrFloat(math.Inf(-1)),
+		TrafficRxBps:        math.NaN(),
+		TrafficTxBps:        -50,
+	}, time.Time{})
+	sparseByName := samplesByName(sparse)
+	for _, omitted := range []string{
+		MetricFleetAvailabilityPercent,
+		MetricFleetCPUPercentAvg,
+		MetricFleetCPUPercentMax,
+		MetricFleetCPUPercentP95,
+		MetricFleetMemoryPercentAvg,
+		MetricFleetMemoryPercentMax,
+		MetricFleetTemperatureCelsiusMax,
+		MetricFleetTrafficRxBps,
+	} {
+		if len(sparseByName[omitted]) != 0 {
+			t.Fatalf("expected %s to be omitted for nil/non-finite input", omitted)
+		}
+	}
+	if sparseByName[MetricFleetDevicesTotal][0].Value != 0 {
+		t.Fatalf("negative device count should clamp to 0")
+	}
+	if sparseByName[MetricFleetTrafficTxBps][0].Value != 0 {
+		t.Fatalf("negative traffic should clamp to 0")
+	}
+	if sparse[0].TimestampMs <= 0 {
+		t.Fatalf("expected positive fallback timestamp")
+	}
+}
+
+func TestSchema_BuildAreaRollupSamples(t *testing.T) {
+	ts := time.Date(2026, 12, 31, 4, 30, 0, 0, time.UTC)
+
+	// Empty or control-only AreaID produces nil.
+	if got := BuildAreaRollupSamples(AreaRollupSnapshot{AreaID: " \r\n\x00 "}, ts); len(got) != 0 {
+		t.Fatalf("expected nil for empty area_id, got %d samples", len(got))
+	}
+
+	snap := AreaRollupSnapshot{
+		AreaID:              "area-dc-1\n",
+		Devices:             RollupDeviceCounts{Up: 10, Down: 1, Degraded: 2, Unknown: 0},
+		AvailabilityPercent: ptrFloat(92.3),
+		CPUPercentAvg:       ptrFloat(15.0),
+		CPUPercentMax:       ptrFloat(45.0),
+		MemoryPercentAvg:    ptrFloat(40.0),
+		MemoryPercentMax:    ptrFloat(60.0),
+		TemperatureMaxC:     ptrFloat(-12.5), // sub-zero outdoor enclosure
+		TrafficRxBps:        500_000,
+		TrafficTxBps:        250_000,
+		Links:               RollupLinkCounts{Up: 12, Down: 1, Unknown: 0},
+	}
+
+	samples := BuildAreaRollupSamples(snap, ts)
+	byName := samplesByName(samples)
+
+	wantMetrics := []string{
+		MetricAreaDevicesTotal,
+		MetricAreaAvailabilityPercent,
+		MetricAreaCPUPercentAvg,
+		MetricAreaCPUPercentMax,
+		MetricAreaMemoryPercentAvg,
+		MetricAreaMemoryPercentMax,
+		MetricAreaTemperatureCelsiusMax,
+		MetricAreaTrafficRxBps,
+		MetricAreaTrafficTxBps,
+		MetricAreaLinksTotal,
+	}
+	for _, name := range wantMetrics {
+		if len(byName[name]) == 0 {
+			t.Fatalf("missing area rollup metric %s", name)
+		}
+	}
+
+	// Verify stable area_id label ONLY (no area_name) and control-char stripping.
+	for _, s := range samples {
+		m := sampleLabelMap(s)
+		if m["area_id"] != "area-dc-1" {
+			t.Fatalf("area_id = %q, want area-dc-1", m["area_id"])
+		}
+		if _, hasName := m["area_name"]; hasName {
+			t.Fatalf("area rollup must never emit mutable area_name label")
+		}
+		for k := range m {
+			if k != "__name__" && k != "area_id" && k != "status" {
+				t.Fatalf("unexpected label %q on area rollup metric %s", k, m["__name__"])
+			}
+		}
+	}
+	if byName[MetricAreaTemperatureCelsiusMax][0].Value != -12.5 {
+		t.Fatalf("area max temperature = %v, want -12.5", byName[MetricAreaTemperatureCelsiusMax][0].Value)
+	}
+
+	// Nil and non-finite optional area gauges are omitted.
+	sparse := BuildAreaRollupSamples(AreaRollupSnapshot{
+		AreaID:              "area-empty",
+		AvailabilityPercent: ptrFloat(math.NaN()),
+		CPUPercentAvg:       ptrFloat(math.Inf(1)),
+		MemoryPercentMax:    ptrFloat(math.Inf(-1)),
+		TrafficRxBps:        math.Inf(1),
+	}, ts)
+	sparseByName := samplesByName(sparse)
+	for _, omitted := range []string{
+		MetricAreaAvailabilityPercent,
+		MetricAreaCPUPercentAvg,
+		MetricAreaCPUPercentMax,
+		MetricAreaMemoryPercentAvg,
+		MetricAreaMemoryPercentMax,
+		MetricAreaTemperatureCelsiusMax,
+		MetricAreaTrafficRxBps,
+	} {
+		if len(sparseByName[omitted]) != 0 {
+			t.Fatalf("expected %s to be omitted for nil/non-finite input", omitted)
+		}
 	}
 }

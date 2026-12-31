@@ -2,6 +2,8 @@ package remotewrite
 
 import (
 	"fmt"
+	"math"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,14 +27,44 @@ const (
 
 // Canonical interface metric names (8 series).
 const (
-	MetricInterfaceRxBytesTotal      = "theia_interface_rx_bytes_total"
-	MetricInterfaceTxBytesTotal      = "theia_interface_tx_bytes_total"
-	MetricInterfaceOperStatus        = "theia_interface_oper_status"
-	MetricInterfaceAdminStatus       = "theia_interface_admin_status"
-	MetricInterfaceSpeedBps          = "theia_interface_speed_bps"
-	MetricInterfaceLinkDownsTotal    = "theia_interface_link_downs_total"
-	MetricInterfaceRxFCSErrorsTotal  = "theia_interface_rx_fcs_errors_total"
-	MetricInterfaceTxFCSErrorsTotal  = "theia_interface_tx_fcs_errors_total"
+	MetricInterfaceRxBytesTotal     = "theia_interface_rx_bytes_total"
+	MetricInterfaceTxBytesTotal     = "theia_interface_tx_bytes_total"
+	MetricInterfaceOperStatus       = "theia_interface_oper_status"
+	MetricInterfaceAdminStatus      = "theia_interface_admin_status"
+	MetricInterfaceSpeedBps         = "theia_interface_speed_bps"
+	MetricInterfaceLinkDownsTotal   = "theia_interface_link_downs_total"
+	MetricInterfaceRxFCSErrorsTotal = "theia_interface_rx_fcs_errors_total"
+	MetricInterfaceTxFCSErrorsTotal = "theia_interface_tx_fcs_errors_total"
+)
+
+// Canonical fleet rollup metric names (12 series).
+const (
+	MetricFleetDevicesTotal          = "theia_fleet_devices_total"
+	MetricFleetDevicesByVendor       = "theia_fleet_devices_by_vendor"
+	MetricFleetAvailabilityPercent   = "theia_fleet_availability_percent"
+	MetricFleetCPUPercentAvg         = "theia_fleet_cpu_percent_avg"
+	MetricFleetCPUPercentMax         = "theia_fleet_cpu_percent_max"
+	MetricFleetCPUPercentP95         = "theia_fleet_cpu_percent_p95"
+	MetricFleetMemoryPercentAvg      = "theia_fleet_memory_percent_avg"
+	MetricFleetMemoryPercentMax      = "theia_fleet_memory_percent_max"
+	MetricFleetTemperatureCelsiusMax = "theia_fleet_temperature_celsius_max"
+	MetricFleetTrafficRxBps          = "theia_fleet_traffic_rx_bps"
+	MetricFleetTrafficTxBps          = "theia_fleet_traffic_tx_bps"
+	MetricFleetLinksTotal            = "theia_fleet_links_total"
+)
+
+// Canonical area rollup metric names (10 series; labeled strictly by stable area_id).
+const (
+	MetricAreaDevicesTotal          = "theia_area_devices_total"
+	MetricAreaAvailabilityPercent   = "theia_area_availability_percent"
+	MetricAreaCPUPercentAvg         = "theia_area_cpu_percent_avg"
+	MetricAreaCPUPercentMax         = "theia_area_cpu_percent_max"
+	MetricAreaMemoryPercentAvg      = "theia_area_memory_percent_avg"
+	MetricAreaMemoryPercentMax      = "theia_area_memory_percent_max"
+	MetricAreaTemperatureCelsiusMax = "theia_area_temperature_celsius_max"
+	MetricAreaTrafficRxBps          = "theia_area_traffic_rx_bps"
+	MetricAreaTrafficTxBps          = "theia_area_traffic_tx_bps"
+	MetricAreaLinksTotal            = "theia_area_links_total"
 )
 
 const (
@@ -358,4 +390,263 @@ func normalizeTimestampMs(ts time.Time) int64 {
 		return time.Now().UnixMilli()
 	}
 	return ts.UnixMilli()
+}
+
+// RollupDeviceCounts holds mutually exclusive device counts by operational status.
+type RollupDeviceCounts struct {
+	Up       int
+	Down     int
+	Degraded int
+	Unknown  int
+}
+
+// RollupLinkCounts holds topology link counts by derived endpoint status.
+type RollupLinkCounts struct {
+	Up      int
+	Down    int
+	Unknown int
+}
+
+// FleetRollupSnapshot holds one point-in-time fleet-wide aggregation ready for remote_write encoding.
+type FleetRollupSnapshot struct {
+	Devices             RollupDeviceCounts
+	DevicesByVendor     map[string]RollupDeviceCounts
+	AvailabilityPercent *float64
+	CPUPercentAvg       *float64
+	CPUPercentMax       *float64
+	CPUPercentP95       *float64
+	MemoryPercentAvg    *float64
+	MemoryPercentMax    *float64
+	TemperatureMaxC     *float64
+	TrafficRxBps        float64
+	TrafficTxBps        float64
+	Links               RollupLinkCounts
+}
+
+// AreaRollupSnapshot holds one point-in-time area aggregation keyed strictly by stable AreaID.
+type AreaRollupSnapshot struct {
+	AreaID              string
+	Devices             RollupDeviceCounts
+	AvailabilityPercent *float64
+	CPUPercentAvg       *float64
+	CPUPercentMax       *float64
+	MemoryPercentAvg    *float64
+	MemoryPercentMax    *float64
+	TemperatureMaxC     *float64
+	TrafficRxBps        float64
+	TrafficTxBps        float64
+	Links               RollupLinkCounts
+}
+
+// BuildFleetRollupSamples encodes fleet-wide rollup metrics for remote_write.
+// Optional aggregate gauges (availability, avg/max/p95 CPU/RAM/temp) are omitted when nil or non-finite.
+func BuildFleetRollupSamples(snap FleetRollupSnapshot, ts time.Time) []Sample {
+	tsMs := normalizeTimestampMs(ts)
+	out := make([]Sample, 0, 16+len(snap.DevicesByVendor)*4)
+
+	out = append(out,
+		rollupStatusSample(MetricFleetDevicesTotal, "up", snap.Devices.Up, tsMs),
+		rollupStatusSample(MetricFleetDevicesTotal, "down", snap.Devices.Down, tsMs),
+		rollupStatusSample(MetricFleetDevicesTotal, "degraded", snap.Devices.Degraded, tsMs),
+		rollupStatusSample(MetricFleetDevicesTotal, "unknown", snap.Devices.Unknown, tsMs),
+	)
+
+	if len(snap.DevicesByVendor) > 0 {
+		merged := make(map[string]RollupDeviceCounts, len(snap.DevicesByVendor))
+		for rawVendor, counts := range snap.DevicesByVendor {
+			vendor := normalizeRollupVendor(rawVendor)
+			cur := merged[vendor]
+			cur.Up += clampNonNegativeInt(counts.Up)
+			cur.Down += clampNonNegativeInt(counts.Down)
+			cur.Degraded += clampNonNegativeInt(counts.Degraded)
+			cur.Unknown += clampNonNegativeInt(counts.Unknown)
+			merged[vendor] = cur
+		}
+		vendors := make([]string, 0, len(merged))
+		for v := range merged {
+			vendors = append(vendors, v)
+		}
+		sort.Strings(vendors)
+		for _, vendor := range vendors {
+			c := merged[vendor]
+			out = append(out,
+				rollupVendorStatusSample(vendor, "up", c.Up, tsMs),
+				rollupVendorStatusSample(vendor, "down", c.Down, tsMs),
+				rollupVendorStatusSample(vendor, "degraded", c.Degraded, tsMs),
+				rollupVendorStatusSample(vendor, "unknown", c.Unknown, tsMs),
+			)
+		}
+	}
+
+	out = appendOptionalFleetSample(out, MetricFleetAvailabilityPercent, snap.AvailabilityPercent, tsMs)
+	out = appendOptionalFleetSample(out, MetricFleetCPUPercentAvg, snap.CPUPercentAvg, tsMs)
+	out = appendOptionalFleetSample(out, MetricFleetCPUPercentMax, snap.CPUPercentMax, tsMs)
+	out = appendOptionalFleetSample(out, MetricFleetCPUPercentP95, snap.CPUPercentP95, tsMs)
+	out = appendOptionalFleetSample(out, MetricFleetMemoryPercentAvg, snap.MemoryPercentAvg, tsMs)
+	out = appendOptionalFleetSample(out, MetricFleetMemoryPercentMax, snap.MemoryPercentMax, tsMs)
+	out = appendOptionalFleetSample(out, MetricFleetTemperatureCelsiusMax, snap.TemperatureMaxC, tsMs)
+
+	if isFiniteRollupFloat(snap.TrafficRxBps) {
+		out = append(out, Sample{
+			Labels:      []Label{{Name: "__name__", Value: MetricFleetTrafficRxBps}},
+			Value:       clampNonNegativeFloat(snap.TrafficRxBps),
+			TimestampMs: tsMs,
+		})
+	}
+	if isFiniteRollupFloat(snap.TrafficTxBps) {
+		out = append(out, Sample{
+			Labels:      []Label{{Name: "__name__", Value: MetricFleetTrafficTxBps}},
+			Value:       clampNonNegativeFloat(snap.TrafficTxBps),
+			TimestampMs: tsMs,
+		})
+	}
+
+	out = append(out,
+		rollupStatusSample(MetricFleetLinksTotal, "up", snap.Links.Up, tsMs),
+		rollupStatusSample(MetricFleetLinksTotal, "down", snap.Links.Down, tsMs),
+		rollupStatusSample(MetricFleetLinksTotal, "unknown", snap.Links.Unknown, tsMs),
+	)
+
+	return out
+}
+
+// BuildAreaRollupSamples encodes per-area rollup metrics labeled strictly by stable area_id.
+// Returns nil when AreaID is empty after sanitization. Optional gauges are omitted when nil or non-finite.
+func BuildAreaRollupSamples(snap AreaRollupSnapshot, ts time.Time) []Sample {
+	areaID := sanitizeInterfaceName(snap.AreaID)
+	if areaID == "" {
+		return nil
+	}
+
+	tsMs := normalizeTimestampMs(ts)
+	out := make([]Sample, 0, 15)
+
+	out = append(out,
+		rollupAreaStatusSample(MetricAreaDevicesTotal, areaID, "up", snap.Devices.Up, tsMs),
+		rollupAreaStatusSample(MetricAreaDevicesTotal, areaID, "down", snap.Devices.Down, tsMs),
+		rollupAreaStatusSample(MetricAreaDevicesTotal, areaID, "degraded", snap.Devices.Degraded, tsMs),
+		rollupAreaStatusSample(MetricAreaDevicesTotal, areaID, "unknown", snap.Devices.Unknown, tsMs),
+	)
+
+	out = appendOptionalAreaSample(out, MetricAreaAvailabilityPercent, areaID, snap.AvailabilityPercent, tsMs)
+	out = appendOptionalAreaSample(out, MetricAreaCPUPercentAvg, areaID, snap.CPUPercentAvg, tsMs)
+	out = appendOptionalAreaSample(out, MetricAreaCPUPercentMax, areaID, snap.CPUPercentMax, tsMs)
+	out = appendOptionalAreaSample(out, MetricAreaMemoryPercentAvg, areaID, snap.MemoryPercentAvg, tsMs)
+	out = appendOptionalAreaSample(out, MetricAreaMemoryPercentMax, areaID, snap.MemoryPercentMax, tsMs)
+	out = appendOptionalAreaSample(out, MetricAreaTemperatureCelsiusMax, areaID, snap.TemperatureMaxC, tsMs)
+
+	if isFiniteRollupFloat(snap.TrafficRxBps) {
+		out = append(out, Sample{
+			Labels: []Label{
+				{Name: "__name__", Value: MetricAreaTrafficRxBps},
+				{Name: "area_id", Value: areaID},
+			},
+			Value:       clampNonNegativeFloat(snap.TrafficRxBps),
+			TimestampMs: tsMs,
+		})
+	}
+	if isFiniteRollupFloat(snap.TrafficTxBps) {
+		out = append(out, Sample{
+			Labels: []Label{
+				{Name: "__name__", Value: MetricAreaTrafficTxBps},
+				{Name: "area_id", Value: areaID},
+			},
+			Value:       clampNonNegativeFloat(snap.TrafficTxBps),
+			TimestampMs: tsMs,
+		})
+	}
+
+	out = append(out,
+		rollupAreaStatusSample(MetricAreaLinksTotal, areaID, "up", snap.Links.Up, tsMs),
+		rollupAreaStatusSample(MetricAreaLinksTotal, areaID, "down", snap.Links.Down, tsMs),
+		rollupAreaStatusSample(MetricAreaLinksTotal, areaID, "unknown", snap.Links.Unknown, tsMs),
+	)
+
+	return out
+}
+
+func rollupStatusSample(metric, status string, count int, tsMs int64) Sample {
+	return Sample{
+		Labels: []Label{
+			{Name: "__name__", Value: metric},
+			{Name: "status", Value: status},
+		},
+		Value:       float64(clampNonNegativeInt(count)),
+		TimestampMs: tsMs,
+	}
+}
+
+func rollupVendorStatusSample(vendor, status string, count int, tsMs int64) Sample {
+	return Sample{
+		Labels: []Label{
+			{Name: "__name__", Value: MetricFleetDevicesByVendor},
+			{Name: "vendor", Value: vendor},
+			{Name: "status", Value: status},
+		},
+		Value:       float64(clampNonNegativeInt(count)),
+		TimestampMs: tsMs,
+	}
+}
+
+func rollupAreaStatusSample(metric, areaID, status string, count int, tsMs int64) Sample {
+	return Sample{
+		Labels: []Label{
+			{Name: "__name__", Value: metric},
+			{Name: "area_id", Value: areaID},
+			{Name: "status", Value: status},
+		},
+		Value:       float64(clampNonNegativeInt(count)),
+		TimestampMs: tsMs,
+	}
+}
+
+func appendOptionalFleetSample(dst []Sample, metric string, val *float64, tsMs int64) []Sample {
+	if val == nil || !isFiniteRollupFloat(*val) {
+		return dst
+	}
+	return append(dst, Sample{
+		Labels:      []Label{{Name: "__name__", Value: metric}},
+		Value:       *val,
+		TimestampMs: tsMs,
+	})
+}
+
+func appendOptionalAreaSample(dst []Sample, metric, areaID string, val *float64, tsMs int64) []Sample {
+	if val == nil || !isFiniteRollupFloat(*val) {
+		return dst
+	}
+	return append(dst, Sample{
+		Labels: []Label{
+			{Name: "__name__", Value: metric},
+			{Name: "area_id", Value: areaID},
+		},
+		Value:       *val,
+		TimestampMs: tsMs,
+	})
+}
+
+func normalizeRollupVendor(raw string) string {
+	v := strings.ToLower(sanitizeInterfaceName(raw))
+	if v == "" {
+		return "default"
+	}
+	return v
+}
+
+func isFiniteRollupFloat(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func clampNonNegativeInt(v int) int {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+func clampNonNegativeFloat(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	return v
 }

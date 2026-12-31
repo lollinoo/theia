@@ -71,6 +71,10 @@ func TestPublicAndSpecialMiddlewareRoutesAreDeclaredInRouteMetadata(t *testing.T
 		{name: "health", method: http.MethodGet, path: "/api/v1/health", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "prometheus health", method: http.MethodGet, path: "/api/v1/prometheus/health", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "runtime overview", method: http.MethodGet, path: "/api/v1/runtime/overview", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring dashboards collection", method: http.MethodGet, path: "/api/v1/monitoring/dashboards", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring dashboards presets", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/presets", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring dashboard clone", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/dash-1/clone", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring dashboard item", method: http.MethodPut, path: "/api/v1/monitoring/dashboards/dash-1", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring datasources collection", method: http.MethodGet, path: "/api/v1/monitoring/datasources", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring datasources test", method: http.MethodPost, path: "/api/v1/monitoring/datasources/test", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring datasource test", method: http.MethodPost, path: "/api/v1/monitoring/datasources/ds-1/test", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
@@ -474,6 +478,106 @@ func TestRouteMetadataMonitoringM3OrderingAndPolicies(t *testing.T) {
 			handlerKey: routeHandlerMonitoringQueryLogs,
 			allowed:    map[string][]string{http.MethodPost: {domain.PermissionLogsRead}},
 			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for method, wantPerms := range tt.allowed {
+				spec, ok := apiRouteMetadata.match(method, tt.path)
+				if !ok {
+					t.Fatalf("route metadata did not match %s %s", method, tt.path)
+				}
+				if spec.handlerKey != tt.handlerKey || spec.middlewareProfile != routeMiddlewareNormalJSON {
+					t.Fatalf("%s %s = handler:%s profile:%v, want %s / normalJSON", method, tt.path, spec.handlerKey, spec.middlewareProfile, tt.handlerKey)
+				}
+				got := spec.methodPolicies[method]
+				if len(got) != len(wantPerms) {
+					t.Fatalf("%s %s permissions = %#v, want %#v", method, tt.path, got, wantPerms)
+				}
+				for i := range wantPerms {
+					if got[i] != wantPerms[i] {
+						t.Fatalf("%s %s permissions = %#v, want %#v", method, tt.path, got, wantPerms)
+					}
+				}
+			}
+			spec, ok := apiRouteMetadata.matchPath(tt.path)
+			if !ok {
+				t.Fatalf("route metadata did not match path %s", tt.path)
+			}
+			for _, method := range tt.disallowed {
+				if spec.supportsMethod(method) {
+					t.Fatalf("route %s unexpectedly allows disallowed method %s", spec.pattern, method)
+				}
+			}
+		})
+	}
+}
+
+func TestRouteMetadataMonitoringM4OrderingAndPolicies(t *testing.T) {
+	if err := apiRouteMetadata.validate(); err != nil {
+		t.Fatalf("apiRouteMetadata.validate() error = %v", err)
+	}
+
+	// Ensure /dashboards/presets and /dashboards/{dashboardID}/clone precede /dashboards/{dashboardID}.
+	indexByPattern := make(map[string]int, len(apiRouteSpecs))
+	for i, spec := range apiRouteSpecs {
+		indexByPattern[spec.pattern] = i
+	}
+	itemIdx := indexByPattern["/api/v1/monitoring/dashboards/{dashboardID}"]
+	if presetsIdx := indexByPattern["/api/v1/monitoring/dashboards/presets"]; presetsIdx >= itemIdx {
+		t.Fatalf("/dashboards/presets index=%d must precede item index=%d", presetsIdx, itemIdx)
+	}
+	if cloneIdx := indexByPattern["/api/v1/monitoring/dashboards/{dashboardID}/clone"]; cloneIdx >= itemIdx {
+		t.Fatalf("/dashboards/{dashboardID}/clone index=%d must precede item index=%d", cloneIdx, itemIdx)
+	}
+
+	tests := []struct {
+		name       string
+		path       string
+		handlerKey routeHandlerKey
+		allowed    map[string][]string
+		disallowed []string
+	}{
+		{
+			name:       "dashboards collection",
+			path:       "/api/v1/monitoring/dashboards",
+			handlerKey: routeHandlerMonitoringDashboardsCollection,
+			allowed: map[string][]string{
+				http.MethodGet:  {domain.PermissionMonitoringRead},
+				http.MethodHead: {domain.PermissionMonitoringRead},
+				http.MethodPost: {domain.PermissionDashboardsWrite},
+			},
+			disallowed: []string{http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "dashboards presets",
+			path:       "/api/v1/monitoring/dashboards/presets",
+			handlerKey: routeHandlerMonitoringDashboardsPresets,
+			allowed: map[string][]string{
+				http.MethodGet:  {domain.PermissionMonitoringRead},
+				http.MethodHead: {domain.PermissionMonitoringRead},
+			},
+			disallowed: []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "dashboard clone",
+			path:       "/api/v1/monitoring/dashboards/dash-1/clone",
+			handlerKey: routeHandlerMonitoringDashboardsItem,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionDashboardsWrite}},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "dashboard item",
+			path:       "/api/v1/monitoring/dashboards/dash-1",
+			handlerKey: routeHandlerMonitoringDashboardsItem,
+			allowed: map[string][]string{
+				http.MethodGet:    {domain.PermissionMonitoringRead},
+				http.MethodHead:   {domain.PermissionMonitoringRead},
+				http.MethodPut:    {domain.PermissionDashboardsWrite},
+				http.MethodDelete: {domain.PermissionDashboardsWrite},
+			},
+			disallowed: []string{http.MethodPost, http.MethodPatch},
 		},
 	}
 

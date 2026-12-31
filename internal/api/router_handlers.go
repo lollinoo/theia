@@ -77,6 +77,14 @@ func buildRouteHandlers(deps routerDependencies, routerOpts routerOptions) map[r
 		routerOpts.shutdownSignal,
 	)
 	monitoringLogsHandler.SetQueryService(routerOpts.monitoringQueryService)
+	monitoringDashboardRepo := routerOpts.monitoringDashboardRepo
+	if monitoringDashboardRepo == nil && deps.db != nil {
+		monitoringDashboardRepo = postgres.NewMonitoringDashboardRepo(deps.db)
+	}
+	monitoringDashboardsHandler := NewMonitoringDashboardsHandler(
+		monitoringDashboardRepo,
+		routerOpts.auditLogs,
+	)
 	monitoringDatasourcesHandler := NewMonitoringDatasourcesHandler(
 		routerOpts.monitoringDatasourceRepo,
 		routerOpts.monitoringQueryService,
@@ -668,6 +676,44 @@ func buildRouteHandlers(deps routerDependencies, routerOpts routerOptions) map[r
 				return
 			}
 			prometheusHandler.HandleHealth(w, r)
+		}),
+		routeHandlerMonitoringDashboardsCollection: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringDashboardsHandler.HandleList(w, r)
+			case http.MethodPost:
+				monitoringDashboardsHandler.HandleCreate(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringDashboardsPresets: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringDashboardsHandler.HandlePresets(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringDashboardsItem: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(strings.TrimPrefix(r.URL.Path, monitoringDashboardsPathPrefix), "/clone") {
+				if r.Method != http.MethodPost {
+					writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+					return
+				}
+				monitoringDashboardsHandler.HandleClone(w, r)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringDashboardsHandler.HandleGet(w, r)
+			case http.MethodPut:
+				monitoringDashboardsHandler.HandleUpdate(w, r)
+			case http.MethodDelete:
+				monitoringDashboardsHandler.HandleDelete(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
 		}),
 		routeHandlerMonitoringDatasourcesCollection: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.Method {

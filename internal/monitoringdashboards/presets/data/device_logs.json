@@ -1,0 +1,365 @@
+{
+  "uid": "builtin-device-logs",
+  "title": "Device Logs",
+  "description": "Operational device syslog summary, topic trends, top topics, and searchable log explorer backed by VictoriaLogs.",
+  "folder": "Built-in",
+  "tags": [
+    "builtin",
+    "device",
+    "logs",
+    "syslog",
+    "operations"
+  ],
+  "is_builtin": true,
+  "builtin_version": 1,
+  "required_permission": "",
+  "schema_version": 1,
+  "spec": {
+    "time_range": {
+      "from": "now-1h",
+      "to": "now"
+    },
+    "refresh": "30s",
+    "timezone": "browser",
+    "variables": [
+      {
+        "name": "datasource",
+        "label": "Logs Datasource",
+        "type": "datasource",
+        "datasource_kind": "logs"
+      },
+      {
+        "name": "device_id",
+        "label": "Device",
+        "type": "topology",
+        "topology_source": "device",
+        "include_all": true,
+        "all_value": "",
+        "default_value": "__all__"
+      },
+      {
+        "name": "topics",
+        "label": "Topics",
+        "type": "custom",
+        "multi": true,
+        "include_all": true,
+        "all_value": ".*",
+        "default_value": "__all__",
+        "options": [
+          { "label": "account", "value": "account" },
+          { "label": "caps", "value": "caps" },
+          { "label": "critical", "value": "critical" },
+          { "label": "error", "value": "error" },
+          { "label": "firewall", "value": "firewall" },
+          { "label": "info", "value": "info" },
+          { "label": "warning", "value": "warning" },
+          { "label": "wireless", "value": "wireless" },
+          { "label": "dns", "value": "dns" },
+          { "label": "health", "value": "health" },
+          { "label": "dhcp", "value": "dhcp" },
+          { "label": "interface", "value": "interface" },
+          { "label": "ipsec", "value": "ipsec" },
+          { "label": "l2tp", "value": "l2tp" },
+          { "label": "ppp", "value": "ppp" },
+          { "label": "raw", "value": "raw" },
+          { "label": "ssh", "value": "ssh" },
+          { "label": "system", "value": "system" },
+          { "label": "ups", "value": "ups" }
+        ]
+      },
+      {
+        "name": "search",
+        "label": "Search",
+        "type": "textbox",
+        "default_value": ""
+      },
+      {
+        "name": "exclude",
+        "label": "Exclude",
+        "type": "textbox",
+        "default_value": ""
+      },
+      {
+        "name": "smooth",
+        "label": "Smooth",
+        "type": "custom",
+        "default_value": "5m",
+        "options": [
+          { "label": "30s", "value": "30s" },
+          { "label": "1m", "value": "1m" },
+          { "label": "2m", "value": "2m" },
+          { "label": "5m", "value": "5m" },
+          { "label": "10m", "value": "10m" },
+          { "label": "15m", "value": "15m" },
+          { "label": "30m", "value": "30m" },
+          { "label": "1h", "value": "1h" },
+          { "label": "2h", "value": "2h" }
+        ]
+      }
+    ],
+    "panels": [
+      {
+        "id": "200",
+        "type": "row",
+        "title": "Log Summary",
+        "description": "Selected-range totals reflecting the active device, topic, search, and exclusion filters.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 0, "w": 24, "h": 1 }
+      },
+      {
+        "id": "201",
+        "type": "stat",
+        "title": "Filtered Logs",
+        "description": "Total matching log lines across the selected dashboard range.",
+        "grid_pos": { "x": 0, "y": 1, "w": 8, "h": 5 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "logs",
+            "instant": true,
+            "legend_format": "Filtered logs",
+            "log_query": {
+              "mode": "count",
+              "source_type": "syslog",
+              "device_id": "$device_id",
+              "topics": ["$topics"],
+              "search": "$search",
+              "exclude_regex": "$exclude"
+            }
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "decimals": 0,
+          "text_mode": "auto",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "202",
+        "type": "stat",
+        "title": "Critical / Error Logs",
+        "description": "Critical or error lines matching all active filters across the selected dashboard range.",
+        "grid_pos": { "x": 8, "y": 1, "w": 8, "h": 5 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "logs",
+            "instant": true,
+            "legend_format": "Critical / error",
+            "log_query": {
+              "mode": "count",
+              "source_type": "syslog",
+              "device_id": "$device_id",
+              "severities": ["critical", "error"],
+              "topics": ["$topics"],
+              "search": "$search",
+              "exclude_regex": "$exclude"
+            }
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "decimals": 0,
+          "text_mode": "auto",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" },
+              { "value": 1, "color": "red" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "203",
+        "type": "stat",
+        "title": "Warning Logs",
+        "description": "Warning lines matching all active filters across the selected dashboard range.",
+        "grid_pos": { "x": 16, "y": 1, "w": 8, "h": 5 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "logs",
+            "instant": true,
+            "legend_format": "Warnings",
+            "log_query": {
+              "mode": "count",
+              "source_type": "syslog",
+              "device_id": "$device_id",
+              "severities": ["warning"],
+              "topics": ["$topics"],
+              "search": "$search",
+              "exclude_regex": "$exclude"
+            }
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "decimals": 0,
+          "text_mode": "auto",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" },
+              { "value": 1, "color": "yellow" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "204",
+        "type": "row",
+        "title": "Log Trends",
+        "description": "Topic volume over time and selected-range topic ranking.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 6, "w": 24, "h": 1 }
+      },
+      {
+        "id": "205",
+        "type": "timeseries",
+        "title": "Logs by Topic",
+        "description": "Filtered log volume over time grouped by parsed syslog topic.",
+        "grid_pos": { "x": 0, "y": 7, "w": 16, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "logs",
+            "format": "time_series",
+            "legend_format": "{{topic}}",
+            "log_query": {
+              "mode": "histogram",
+              "source_type": "syslog",
+              "device_id": "$device_id",
+              "topics": ["$topics"],
+              "search": "$search",
+              "exclude_regex": "$exclude",
+              "group_by": "topic",
+              "step": "$smooth"
+            }
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "draw_style": "line",
+          "stacking": "normal",
+          "fill_opacity": 30,
+          "line_width": 1,
+          "span_nulls": true,
+          "legend": {
+            "show": true,
+            "placement": "right",
+            "display_mode": "table",
+            "calcs": ["mean", "sum"]
+          },
+          "tooltip": { "mode": "multi", "sort": "none" },
+          "thresholds": {
+            "mode": "absolute",
+            "style": "off",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "206",
+        "type": "bargauge",
+        "title": "Top Topics",
+        "description": "Highest-volume parsed syslog topics across the selected dashboard range.",
+        "grid_pos": { "x": 16, "y": 7, "w": 8, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "logs",
+            "instant": true,
+            "legend_format": "{{topic}}",
+            "log_query": {
+              "mode": "top_stats",
+              "source_type": "syslog",
+              "device_id": "$device_id",
+              "topics": ["$topics"],
+              "search": "$search",
+              "exclude_regex": "$exclude",
+              "group_by": "topic",
+              "limit": 10
+            }
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "bar_orientation": "horizontal",
+          "bar_display_mode": "gradient",
+          "show_unfilled": true,
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "207",
+        "type": "row",
+        "title": "Log Explorer",
+        "description": "Searchable newest-first device syslog stream for detailed investigation.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 15, "w": 24, "h": 1 }
+      },
+      {
+        "id": "208",
+        "type": "logs",
+        "title": "Log Explorer",
+        "description": "Full device syslog stream matching the active topic, search, and exclusion filters.",
+        "grid_pos": { "x": 0, "y": 16, "w": 24, "h": 14 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "logs",
+            "format": "logs",
+            "log_query": {
+              "mode": "stream",
+              "source_type": "syslog",
+              "device_id": "$device_id",
+              "topics": ["$topics"],
+              "search": "$search",
+              "exclude_regex": "$exclude",
+              "limit": 200
+            }
+          }
+        ],
+        "options": {
+          "logs_options": {
+            "show_time": true,
+            "show_labels": false,
+            "wrap_log_message": false,
+            "sort_order": "desc",
+            "enable_details": true,
+            "page_size": 200
+          }
+        }
+      }
+    ]
+  }
+}

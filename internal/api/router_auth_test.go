@@ -39,6 +39,13 @@ func TestNewRouterRequiresUserSessionForProtectedSurface(t *testing.T) {
 		{name: "health", method: http.MethodGet, path: "/api/v1/health"},
 		{name: "websocket", method: http.MethodGet, path: "/api/v1/ws"},
 		{name: "admin users", method: http.MethodGet, path: "/api/v1/admin/users"},
+		{name: "monitoring dashboards list", method: http.MethodGet, path: "/api/v1/monitoring/dashboards"},
+		{name: "monitoring dashboards create", method: http.MethodPost, path: "/api/v1/monitoring/dashboards"},
+		{name: "monitoring dashboards presets", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/presets"},
+		{name: "monitoring dashboard get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/dash-1"},
+		{name: "monitoring dashboard update", method: http.MethodPut, path: "/api/v1/monitoring/dashboards/dash-1"},
+		{name: "monitoring dashboard delete", method: http.MethodDelete, path: "/api/v1/monitoring/dashboards/dash-1"},
+		{name: "monitoring dashboard clone", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/dash-1/clone"},
 		{name: "monitoring datasources list", method: http.MethodGet, path: "/api/v1/monitoring/datasources"},
 		{name: "monitoring datasources create", method: http.MethodPost, path: "/api/v1/monitoring/datasources"},
 		{name: "monitoring datasources draft test", method: http.MethodPost, path: "/api/v1/monitoring/datasources/test"},
@@ -216,6 +223,16 @@ func TestRequiredPermissionsForRegisteredProtectedRoutes(t *testing.T) {
 		{name: "admin permissions list", method: http.MethodGet, path: "/api/v1/admin/permissions", want: []string{domain.PermissionRolesRead}},
 		{name: "admin audit logs", method: http.MethodGet, path: "/api/v1/admin/audit-logs", want: []string{domain.PermissionAuditLogsRead}},
 
+		{name: "monitoring dashboards get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards", want: []string{domain.PermissionMonitoringRead}},
+		{name: "monitoring dashboards head", method: http.MethodHead, path: "/api/v1/monitoring/dashboards", want: []string{domain.PermissionMonitoringRead}},
+		{name: "monitoring dashboards create", method: http.MethodPost, path: "/api/v1/monitoring/dashboards", want: []string{domain.PermissionDashboardsWrite}},
+		{name: "monitoring dashboards presets get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/presets", want: []string{domain.PermissionMonitoringRead}},
+		{name: "monitoring dashboards presets head", method: http.MethodHead, path: "/api/v1/monitoring/dashboards/presets", want: []string{domain.PermissionMonitoringRead}},
+		{name: "monitoring dashboard clone", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/" + id + "/clone", want: []string{domain.PermissionDashboardsWrite}},
+		{name: "monitoring dashboard get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/" + id, want: []string{domain.PermissionMonitoringRead}},
+		{name: "monitoring dashboard head", method: http.MethodHead, path: "/api/v1/monitoring/dashboards/" + id, want: []string{domain.PermissionMonitoringRead}},
+		{name: "monitoring dashboard put", method: http.MethodPut, path: "/api/v1/monitoring/dashboards/" + id, want: []string{domain.PermissionDashboardsWrite}},
+		{name: "monitoring dashboard delete", method: http.MethodDelete, path: "/api/v1/monitoring/dashboards/" + id, want: []string{domain.PermissionDashboardsWrite}},
 		{name: "monitoring datasources get", method: http.MethodGet, path: "/api/v1/monitoring/datasources", want: []string{domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage}},
 		{name: "monitoring datasources head", method: http.MethodHead, path: "/api/v1/monitoring/datasources", want: []string{domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage}},
 		{name: "monitoring datasources create", method: http.MethodPost, path: "/api/v1/monitoring/datasources", want: []string{domain.PermissionDatasourcesManage}},
@@ -327,6 +344,7 @@ func TestRequiredPermissionsForUnknownProtectedRoutesFailClosed(t *testing.T) {
 		{name: "top level users not registered", method: http.MethodGet, path: "/api/v1/users"},
 		{name: "top level users prefix", method: http.MethodGet, path: "/api/v1/usersettings"},
 		{name: "top level roles not registered", method: http.MethodGet, path: "/api/v1/roles"},
+		{name: "monitoring dashboard extra child", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/" + id + "/extra"},
 		{name: "monitoring datasource extra child", method: http.MethodGet, path: "/api/v1/monitoring/datasources/" + id + "/extra"},
 		{name: "monitoring query unknown", method: http.MethodPost, path: "/api/v1/monitoring/query/unknown"},
 		{name: "top level roles prefix", method: http.MethodGet, path: "/api/v1/roles-extra"},
@@ -362,6 +380,10 @@ func TestRequiredPermissionsForUnsupportedRouteMethodsFailClosed(t *testing.T) {
 		{name: "monitoring logs query get", method: http.MethodGet, path: "/api/v1/monitoring/logs/query"},
 		{name: "monitoring logs tail post", method: http.MethodPost, path: "/api/v1/monitoring/logs/tail"},
 		{name: "monitoring saved query get", method: http.MethodGet, path: "/api/v1/monitoring/logs/saved-queries/" + id},
+		{name: "monitoring dashboards presets post", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/presets"},
+		{name: "monitoring dashboard clone get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/" + id + "/clone"},
+		{name: "monitoring dashboard item post", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/" + id},
+		{name: "monitoring dashboard item patch", method: http.MethodPatch, path: "/api/v1/monitoring/dashboards/" + id},
 		{name: "monitoring datasources draft test get", method: http.MethodGet, path: "/api/v1/monitoring/datasources/test"},
 		{name: "monitoring datasource item post", method: http.MethodPost, path: "/api/v1/monitoring/datasources/" + id},
 		{name: "monitoring datasource item test put", method: http.MethodPut, path: "/api/v1/monitoring/datasources/" + id + "/test"},
@@ -1780,6 +1802,129 @@ func TestMonitoringM3RouterRBACMatrix(t *testing.T) {
 
 	for _, ep := range endpoints {
 		t.Run(ep.name, func(t *testing.T) {
+			for _, tok := range ep.allowToks {
+				req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+				addSessionCookie(req, tok)
+				if ep.method != http.MethodGet && ep.method != http.MethodHead {
+					addCSRFCookieAndHeader(req, strings.Replace(tok, "tok-", "csrf-", 1))
+				}
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+					t.Fatalf("%s %s with %s got %d, want allowed past RBAC; body=%s", ep.method, ep.path, tok, rec.Code, rec.Body.String())
+				}
+			}
+			for _, tok := range ep.denyToks {
+				req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+				addSessionCookie(req, tok)
+				if ep.method != http.MethodGet && ep.method != http.MethodHead {
+					addCSRFCookieAndHeader(req, strings.Replace(tok, "tok-", "csrf-", 1))
+				}
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s %s with %s got %d, want 403; body=%s", ep.method, ep.path, tok, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestMonitoringM4RouterRBACMatrix(t *testing.T) {
+	auth := newFakeAPIAuthProvider()
+	for _, role := range []string{domain.RoleViewer, domain.RoleUser, domain.RoleManager, domain.RoleAdmin, domain.RoleSuperAdmin} {
+		auth.setSession("tok-"+role, "csrf-"+role, testAPIUser(role, false, domain.SystemRolePermissionKeys(role)...))
+	}
+	auth.setSession("tok-read", "csrf-read", testAPIUser("read", false, domain.PermissionMonitoringRead))
+	auth.setSession("tok-write", "csrf-write", testAPIUser("write", false, domain.PermissionDashboardsWrite))
+	auth.setSession("tok-logs", "csrf-logs", testAPIUser("logs", false, domain.PermissionLogsRead))
+	auth.setSession("tok-settings", "csrf-settings", testAPIUser("settings", false, domain.PermissionSettingsRead))
+
+	dashRepo := seedDashboardsForHandlerTests()
+	router := NewRouter(
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "", nil, nil,
+		withAuthProvider(auth),
+		WithMonitoringDashboardRepository(dashRepo),
+	)
+
+	endpoints := []struct {
+		name      string
+		method    string
+		path      string
+		body      string
+		allowToks []string
+		denyToks  []string
+	}{
+		{
+			name:      "list_dashboards",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/dashboards",
+			allowToks: []string{"tok-viewer", "tok-user", "tok-manager", "tok-admin", "tok-super_admin", "tok-read"},
+			denyToks:  []string{"tok-write", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "list_presets",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/dashboards/presets",
+			allowToks: []string{"tok-viewer", "tok-user", "tok-manager", "tok-admin", "tok-super_admin", "tok-read"},
+			denyToks:  []string{"tok-write", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "get_custom_dashboard",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/dashboards/custom-core",
+			allowToks: []string{"tok-viewer", "tok-user", "tok-manager", "tok-admin", "tok-super_admin", "tok-read"},
+			denyToks:  []string{"tok-write", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "get_system_dashboard",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/dashboards/" + domain.BuiltinDashboardUIDTheiaMetrics,
+			allowToks: []string{"tok-admin", "tok-super_admin"},
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-write", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "create_dashboard",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/dashboards",
+			body:      `{}`,
+			allowToks: []string{"tok-manager", "tok-admin", "tok-super_admin", "tok-write"},
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "update_dashboard",
+			method:    http.MethodPut,
+			path:      "/api/v1/monitoring/dashboards/" + domain.BuiltinDashboardUIDDeviceOperations,
+			body:      `{"title":"x"}`,
+			allowToks: []string{"tok-manager", "tok-admin", "tok-super_admin", "tok-write"},
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "delete_dashboard",
+			method:    http.MethodDelete,
+			path:      "/api/v1/monitoring/dashboards/" + domain.BuiltinDashboardUIDDeviceOperations,
+			allowToks: []string{"tok-manager", "tok-admin", "tok-super_admin", "tok-write"},
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "clone_dashboard",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/dashboards/" + domain.BuiltinDashboardUIDDeviceOperations + "/clone",
+			body:      `{}`,
+			allowToks: []string{"tok-manager", "tok-admin", "tok-super_admin", "tok-write"},
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-logs", "tok-settings"},
+		},
+	}
+
+	for _, ep := range endpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			unauthReq := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+			unauthRec := httptest.NewRecorder()
+			router.ServeHTTP(unauthRec, unauthReq)
+			if unauthRec.Code != http.StatusUnauthorized {
+				t.Fatalf("unauthenticated %s %s got %d, want 401", ep.method, ep.path, unauthRec.Code)
+			}
+
 			for _, tok := range ep.allowToks {
 				req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
 				addSessionCookie(req, tok)

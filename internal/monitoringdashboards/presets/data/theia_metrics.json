@@ -1,0 +1,3976 @@
+{
+  "uid": "builtin-theia-metrics",
+  "title": "Theia Metrics",
+  "description": "Internal Theia backend observability covering scheduler health, polling, SNMP collectors, WebSocket traffic, topology snapshots, CPU correlations, and runtime telemetry.",
+  "folder": "Built-in",
+  "tags": [
+    "builtin",
+    "theia",
+    "backend",
+    "prometheus",
+    "observability"
+  ],
+  "is_builtin": true,
+  "builtin_version": 1,
+  "required_permission": "monitoring:system:read",
+  "schema_version": 1,
+  "spec": {
+    "time_range": {
+      "from": "now-1h",
+      "to": "now"
+    },
+    "refresh": "30s",
+    "timezone": "browser",
+    "variables": [
+      {
+        "name": "datasource",
+        "label": "Metrics Datasource",
+        "type": "datasource",
+        "datasource_kind": "metrics"
+      },
+      {
+        "name": "job",
+        "label": "Job",
+        "type": "query",
+        "datasource_kind": "metrics",
+        "datasource_uid": "$datasource",
+        "query": "label_values(theia_scheduler_in_flight_tasks,job)",
+        "refresh_on_time_change": true
+      },
+      {
+        "name": "instance",
+        "label": "Instance",
+        "type": "query",
+        "datasource_kind": "metrics",
+        "datasource_uid": "$datasource",
+        "query": "label_values(theia_scheduler_in_flight_tasks{job=\"$job\"},instance)",
+        "refresh_on_time_change": true
+      },
+      {
+        "name": "volatility_class",
+        "label": "Volatility class",
+        "type": "query",
+        "datasource_kind": "metrics",
+        "datasource_uid": "$datasource",
+        "query": "label_values(theia_poll_results_total{job=~\"$job\", instance=~\"$instance\"},volatility_class)",
+        "refresh_on_time_change": true,
+        "multi": true,
+        "include_all": true,
+        "all_value": ".*",
+        "default_value": "__all__"
+      },
+      {
+        "name": "task_kind",
+        "label": "Task kind",
+        "type": "query",
+        "datasource_kind": "metrics",
+        "datasource_uid": "$datasource",
+        "query": "label_values(theia_scheduler_task_dispatch_total{job=~\"$job\", instance=~\"$instance\"},task_kind)",
+        "refresh_on_time_change": true,
+        "multi": true,
+        "include_all": true,
+        "all_value": ".*",
+        "default_value": "__all__"
+      },
+      {
+        "name": "collector",
+        "label": "SNMP collector",
+        "type": "query",
+        "datasource_kind": "metrics",
+        "datasource_uid": "$datasource",
+        "query": "label_values(theia_snmp_collector_operations_total{job=~\"$job\", instance=~\"$instance\"},collector)",
+        "refresh_on_time_change": true,
+        "multi": true,
+        "include_all": true,
+        "all_value": ".*",
+        "default_value": "__all__"
+      },
+      {
+        "name": "operation",
+        "label": "SNMP operation",
+        "type": "query",
+        "datasource_kind": "metrics",
+        "datasource_uid": "$datasource",
+        "query": "label_values(theia_snmp_collector_operations_total{job=~\"$job\", instance=~\"$instance\", collector=~\"$collector\"},operation)",
+        "refresh_on_time_change": true,
+        "multi": true,
+        "include_all": true,
+        "all_value": ".*",
+        "default_value": "__all__"
+      },
+      {
+        "name": "result",
+        "label": "Result",
+        "type": "query",
+        "datasource_kind": "metrics",
+        "datasource_uid": "$datasource",
+        "query": "label_values(theia_snmp_collector_operations_total{job=~\"$job\", instance=~\"$instance\"},result)",
+        "refresh_on_time_change": true,
+        "multi": true,
+        "include_all": true,
+        "all_value": ".*",
+        "default_value": "__all__"
+      },
+      {
+        "name": "ws_scope",
+        "label": "WS scope",
+        "type": "query",
+        "datasource_kind": "metrics",
+        "datasource_uid": "$datasource",
+        "query": "label_values(theia_ws_messages_total{job=~\"$job\", instance=~\"$instance\"},scope)",
+        "refresh_on_time_change": true,
+        "multi": true,
+        "include_all": true,
+        "all_value": ".*",
+        "default_value": "__all__"
+      },
+      {
+        "name": "bulk_operation",
+        "label": "Bulk operation",
+        "type": "query",
+        "datasource_kind": "metrics",
+        "datasource_uid": "$datasource",
+        "query": "label_values(theia_bulk_operation_completions_total{job=~\"$job\", instance=~\"$instance\"},operation)",
+        "refresh_on_time_change": true,
+        "multi": true,
+        "include_all": true,
+        "all_value": ".*",
+        "default_value": "__all__"
+      }
+    ],
+    "panels": [
+      {
+        "id": "22",
+        "type": "row",
+        "title": "Executive Overview",
+        "grid_pos": {
+          "x": 0,
+          "y": 0,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "26",
+        "type": "timeseries",
+        "title": "CPU Usage",
+        "grid_pos": {
+          "x": 0,
+          "y": 1,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Backend process CPU usage derived from process_cpu_seconds_total.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(process_cpu_seconds_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]) * 100",
+            "legend_format": "CPU %"
+          }
+        ],
+        "options": {
+          "unit": "percent",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 60,
+                "color": "yellow"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "1",
+        "type": "timeseries",
+        "title": "Scheduler dispatch rate",
+        "grid_pos": {
+          "x": 12,
+          "y": 1,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Per-second scheduler task dispatch rate by task kind and volatility class.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (task_kind, volatility_class) (\n  rate(theia_scheduler_task_dispatch_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    task_kind=~\"$task_kind\",\n    volatility_class=~\"$volatility_class\"\n  }[$__rate_interval])\n)",
+            "legend_format": "{{task_kind}} - {{volatility_class}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "2",
+        "type": "timeseries",
+        "title": "Scheduler in-flight tasks",
+        "grid_pos": {
+          "x": 0,
+          "y": 9,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Current number of scheduler tasks running.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_scheduler_in_flight_tasks{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}",
+            "legend_format": "in flight"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "7",
+        "type": "stat",
+        "title": "Essential overloaded",
+        "grid_pos": {
+          "x": 12,
+          "y": 9,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Whether the essential polling lane is overloaded. 1 requires attention.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_polling_essential_overloaded{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}"
+          }
+        ],
+        "options": {
+          "text_mode": "auto",
+          "graph_mode": "area",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "red"
+              }
+            ]
+          },
+          "value_mappings": [
+            {
+              "type": "value",
+              "match": "0",
+              "text": "OK"
+            },
+            {
+              "type": "value",
+              "match": "1",
+              "text": "OVERLOADED"
+            }
+          ]
+        }
+      },
+      {
+        "id": "27",
+        "type": "timeseries",
+        "title": "Deadline Misses",
+        "grid_pos": {
+          "x": 0,
+          "y": 17,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Essential polling deadline misses over the selected rate interval.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "increase(theia_polling_deadline_miss_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[$__rate_interval])",
+            "legend_format": "Deadline misses"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": false,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "65",
+        "type": "stat",
+        "title": "Backend scrape health",
+        "grid_pos": {
+          "x": 12,
+          "y": 17,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Prometheus target health for the selected Theia backend instance. A value of 1 means Prometheus can scrape /metrics.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "up{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "text_mode": "auto",
+          "graph_mode": "area",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "red"
+              },
+              {
+                "value": 1,
+                "color": "green"
+              }
+            ]
+          },
+          "value_mappings": [
+            {
+              "type": "value",
+              "match": "0",
+              "text": "DOWN"
+            },
+            {
+              "type": "value",
+              "match": "1",
+              "text": "UP"
+            }
+          ]
+        }
+      },
+      {
+        "id": "66",
+        "type": "timeseries",
+        "title": "Prometheus scrape duration",
+        "grid_pos": {
+          "x": 0,
+          "y": 25,
+          "w": 24,
+          "h": 8
+        },
+        "description": "How long Prometheus spends scraping the selected backend target. Rising scrape duration can point to expensive metrics collection or target pressure.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "scrape_duration_seconds{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}",
+            "legend_format": "{{instance}}"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "yellow"
+              },
+              {
+                "value": 5,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "28",
+        "type": "row",
+        "title": "Scheduler & Queue Health",
+        "grid_pos": {
+          "x": 0,
+          "y": 33,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "29",
+        "type": "timeseries",
+        "title": "Ready queue depth by class",
+        "grid_pos": {
+          "x": 0,
+          "y": 34,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Current ready queue depth by volatility class.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_scheduler_ready_queue_depth{\n  job=~\"$job\",\n  instance=~\"$instance\",\n  volatility_class=~\"$volatility_class\"\n}",
+            "legend_format": "{{volatility_class}}"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "30",
+        "type": "timeseries",
+        "title": "Queue lag by class",
+        "grid_pos": {
+          "x": 12,
+          "y": 34,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Current overdue scheduler queue lag by volatility class.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_scheduler_queue_lag_seconds{\n  job=~\"$job\",\n  instance=~\"$instance\",\n  volatility_class=~\"$volatility_class\"\n}",
+            "legend_format": "{{volatility_class}}"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 10,
+                "color": "yellow"
+              },
+              {
+                "value": 30,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "31",
+        "type": "timeseries",
+        "title": "Scheduler task duration p95",
+        "grid_pos": {
+          "x": 0,
+          "y": 42,
+          "w": 12,
+          "h": 8
+        },
+        "description": "95th percentile scheduler task completion duration by volatility class.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.95,\n  sum by (le, volatility_class) (\n    rate(theia_scheduler_task_duration_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      volatility_class=~\"$volatility_class\"\n    }[$__rate_interval])\n  )\n)"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 15,
+                "color": "yellow"
+              },
+              {
+                "value": 30,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "32",
+        "type": "timeseries",
+        "title": "Scheduler task duration p99",
+        "grid_pos": {
+          "x": 12,
+          "y": 42,
+          "w": 12,
+          "h": 8
+        },
+        "description": "99th percentile scheduler task completion duration by volatility class.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.99,\n  sum by (le, volatility_class) (\n    rate(theia_scheduler_task_duration_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      volatility_class=~\"$volatility_class\"\n    }[$__rate_interval])\n  )\n)"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 20,
+                "color": "yellow"
+              },
+              {
+                "value": 45,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "33",
+        "type": "timeseries",
+        "title": "Scheduler backpressure by reason",
+        "grid_pos": {
+          "x": 0,
+          "y": 50,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Scheduler throttling events by volatility class and reason.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (volatility_class, reason) (\n  rate(theia_scheduler_backpressure_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    volatility_class=~\"$volatility_class\"\n  }[$__rate_interval])\n)",
+            "legend_format": "{{reason}} - {{volatility_class}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "34",
+        "type": "heatmap",
+        "title": "Dispatch heatmap",
+        "grid_pos": {
+          "x": 12,
+          "y": 50,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Short-window task dispatch bursts by task kind and volatility class.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (task_kind, volatility_class) (\n  increase(theia_scheduler_task_dispatch_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[30s])\n)",
+            "legend_format": "{{task_kind}} - {{volatility_class}}"
+          }
+        ],
+        "options": {
+          "legend": {
+            "show": true
+          },
+          "tooltip": {
+            "mode": "single"
+          },
+          "heatmap_scale": {
+            "scale": "exponential",
+            "exponent": 0.5,
+            "steps": 64,
+            "cell_gap": 1,
+            "filter_le": 1e-09,
+            "color_scheme": "Oranges"
+          }
+        }
+      },
+      {
+        "id": "35",
+        "type": "row",
+        "title": "Polling Results",
+        "grid_pos": {
+          "x": 0,
+          "y": 58,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "6",
+        "type": "timeseries",
+        "title": "Poll failures",
+        "grid_pos": {
+          "x": 0,
+          "y": 59,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Polling success and failure rate by volatility class.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (volatility_class, outcome) (\n  rate(theia_poll_results_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    volatility_class=~\"$volatility_class\"\n  }[$__rate_interval])\n)",
+            "legend_format": "{{volatility_class}} - {{outcome}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "36",
+        "type": "timeseries",
+        "title": "Poll failure ratio",
+        "grid_pos": {
+          "x": 12,
+          "y": 59,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Polling failure percentage by volatility class.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "100 *\nsum by (volatility_class) (\n  rate(theia_poll_results_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    outcome=\"failure\",\n    volatility_class=~\"$volatility_class\"\n  }[$__rate_interval])\n)\n/\nclamp_min(\n  sum by (volatility_class) (\n    rate(theia_poll_results_total{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      volatility_class=~\"$volatility_class\"\n    }[$__rate_interval])\n  ),\n  0.001\n)",
+            "legend_format": "{{volatility_class}} - {{outcome}}"
+          }
+        ],
+        "options": {
+          "unit": "percent",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 5,
+                "color": "yellow"
+              },
+              {
+                "value": 20,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "38",
+        "type": "row",
+        "title": "SNMP Collector",
+        "grid_pos": {
+          "x": 0,
+          "y": 67,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "4",
+        "type": "timeseries",
+        "title": "SNMP operations rate",
+        "grid_pos": {
+          "x": 0,
+          "y": 68,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Theia internal SNMP collector operation rate by collector, operation, and result.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (collector, operation, result) (\n  rate(theia_snmp_collector_operations_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    collector=~\"$collector\",\n    operation=~\"$operation\",\n    result=~\"$result\"\n  }[$__rate_interval])\n)",
+            "legend_format": "{{collector}} - {{operation}} - {{result}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "39",
+        "type": "timeseries",
+        "title": "SNMP early exits",
+        "grid_pos": {
+          "x": 12,
+          "y": 68,
+          "w": 12,
+          "h": 8
+        },
+        "description": "SNMP collector early exits by collector and reason.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (collector, reason) (\n  rate(theia_snmp_collector_early_exit_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    collector=~\"$collector\"\n  }[$__rate_interval])\n)",
+            "legend_format": "{{collector}} - {{reason}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "37",
+        "type": "timeseries",
+        "title": "SNMP errors/timeouts",
+        "grid_pos": {
+          "x": 0,
+          "y": 76,
+          "w": 12,
+          "h": 8
+        },
+        "description": "True per-second SNMP collector error and timeout rate.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (collector, operation, result) (\n  rate(theia_snmp_collector_operations_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    collector=~\"$collector\",\n    operation=~\"$operation\",\n    result=~\"$result\",\n    result!=\"success\"\n  }[$__rate_interval])\n)",
+            "legend_format": "{{collector}} - {{operation}} - {{result}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "5",
+        "type": "timeseries",
+        "title": "SNMP latency p95",
+        "grid_pos": {
+          "x": 12,
+          "y": 76,
+          "w": 12,
+          "h": 8
+        },
+        "description": "95th percentile SNMP collector operation latency.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.95,\n  sum by (le, collector, operation, result) (\n    rate(theia_snmp_collector_operation_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      collector=~\"$collector\",\n      operation=~\"$operation\",\n      result=~\"$result\"\n    }[$__rate_interval])\n  )\n)",
+            "legend_format": "{{collector}} - {{operation}} - {{result}}"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "yellow"
+              },
+              {
+                "value": 2,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "40",
+        "type": "timeseries",
+        "title": "SNMP latency p99",
+        "grid_pos": {
+          "x": 0,
+          "y": 84,
+          "w": 12,
+          "h": 8
+        },
+        "description": "99th percentile SNMP collector operation latency.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.99,\n  sum by (le, collector, operation, result) (\n    rate(theia_snmp_collector_operation_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      collector=~\"$collector\",\n      operation=~\"$operation\",\n      result=~\"$result\"\n    }[$__rate_interval])\n  )\n)",
+            "legend_format": "{{collector}} - {{operation}} - {{result}}"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 2,
+                "color": "yellow"
+              },
+              {
+                "value": 5,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "41",
+        "type": "timeseries",
+        "title": "SNMP operation duration average",
+        "grid_pos": {
+          "x": 12,
+          "y": 84,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Average SNMP collector operation duration computed from histogram sum/count.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (collector, operation, result) (\n  rate(theia_snmp_collector_operation_seconds_sum{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    collector=~\"$collector\",\n    operation=~\"$operation\",\n    result=~\"$result\"\n  }[$__rate_interval])\n)\n/\nclamp_min(\n  sum by (collector, operation, result) (\n    rate(theia_snmp_collector_operation_seconds_count{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      collector=~\"$collector\",\n      operation=~\"$operation\",\n      result=~\"$result\"\n    }[$__rate_interval])\n  ),\n  0.001\n)",
+            "legend_format": "{{collector}} - {{operation}} - {{result}}"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "42",
+        "type": "row",
+        "title": "Websocket & Realtime UX",
+        "grid_pos": {
+          "x": 0,
+          "y": 92,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "8",
+        "type": "stat",
+        "title": "WebSocket connected clients",
+        "grid_pos": {
+          "x": 0,
+          "y": 93,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Current connected WebSocket clients.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_ws_connected_clients{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "text_mode": "auto",
+          "graph_mode": "area",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "43",
+        "type": "timeseries",
+        "title": "WebSocket messages rate",
+        "grid_pos": {
+          "x": 12,
+          "y": 93,
+          "w": 12,
+          "h": 8
+        },
+        "description": "WebSocket message emission rate by scope and message type.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (scope, type) (\n  rate(theia_ws_messages_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    scope=~\"$ws_scope\"\n  }[$__rate_interval])\n)",
+            "legend_format": "{{type}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "44",
+        "type": "timeseries",
+        "title": "WebSocket payload size p95",
+        "grid_pos": {
+          "x": 0,
+          "y": 101,
+          "w": 12,
+          "h": 8
+        },
+        "description": "95th percentile WebSocket payload size by scope and message type.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.95,\n  sum by (le, scope, type) (\n    rate(theia_ws_message_payload_bytes_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      scope=~\"$ws_scope\"\n    }[$__rate_interval])\n  )\n)",
+            "legend_format": "{{type}}"
+          }
+        ],
+        "options": {
+          "unit": "bytes",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "67",
+        "type": "timeseries",
+        "title": "WebSocket backpressure",
+        "grid_pos": {
+          "x": 12,
+          "y": 101,
+          "w": 12,
+          "h": 8
+        },
+        "description": "WebSocket backpressure events by hub/client scope and reason. Missing rare-event series are rendered as zero.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (scope, reason) (\n  rate(theia_ws_backpressure_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)\nor on() vector(0)",
+            "legend_format": "{{scope}} - {{reason}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "yellow"
+              },
+              {
+                "value": 5,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "68",
+        "type": "timeseries",
+        "title": "WebSocket resync required",
+        "grid_pos": {
+          "x": 0,
+          "y": 109,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Resync markers emitted when clients need to recover from missed realtime updates. Missing rare-event series are rendered as zero.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (scope, reason, bootstrap) (\n  rate(theia_ws_client_resync_required_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)\nor on() vector(0)",
+            "legend_format": "{{scope}} - {{reason}} - {{bootstrap}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "yellow"
+              },
+              {
+                "value": 5,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "69",
+        "type": "timeseries",
+        "title": "WebSocket overview mailbox clears",
+        "grid_pos": {
+          "x": 12,
+          "y": 109,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Overview mailbox messages cleared per second while stale backlog is replaced with fresher state. Missing rare-event series are rendered as zero.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (reason) (\n  rate(theia_ws_overview_mailbox_clear_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)\nor on() vector(0)",
+            "legend_format": "{{reason}}"
+          }
+        ],
+        "options": {
+          "unit": "mps",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "yellow"
+              },
+              {
+                "value": 5,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "70",
+        "type": "timeseries",
+        "title": "WebSocket overview resync suppressed",
+        "grid_pos": {
+          "x": 0,
+          "y": 117,
+          "w": 24,
+          "h": 8
+        },
+        "description": "Overview resync markers suppressed because a resync was already pending. Missing rare-event series are rendered as zero.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (reason) (\n  rate(theia_ws_overview_resync_suppressed_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)\nor on() vector(0)",
+            "legend_format": "{{reason}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "yellow"
+              },
+              {
+                "value": 5,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "45",
+        "type": "row",
+        "title": "Snapshot & Topology Refresh",
+        "grid_pos": {
+          "x": 0,
+          "y": 125,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "46",
+        "type": "timeseries",
+        "title": "Snapshot build p95",
+        "grid_pos": {
+          "x": 0,
+          "y": 126,
+          "w": 12,
+          "h": 8
+        },
+        "description": "95th percentile realtime refresh snapshot build duration.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.95,\n  sum by (le, mode, result) (\n    rate(theia_refresh_snapshot_build_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\"\n    }[$__rate_interval])\n  )\n)",
+            "legend_format": "{{mode}} - {{result}}"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "yellow"
+              },
+              {
+                "value": 5,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "47",
+        "type": "timeseries",
+        "title": "Full topology reload rate",
+        "grid_pos": {
+          "x": 12,
+          "y": 126,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Rate of full topology reload decisions by reason.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (reason) (\n  rate(theia_refresh_topology_reload_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "50",
+        "type": "timeseries",
+        "title": "Link upserts",
+        "grid_pos": {
+          "x": 0,
+          "y": 134,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Topology link upsert rate by discovery protocol and result.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (protocol, result) (\n  rate(theia_link_upserts_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)",
+            "legend_format": "{{protocol}} - {{result}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "49",
+        "type": "timeseries",
+        "title": "Unknown neighbors",
+        "grid_pos": {
+          "x": 12,
+          "y": 134,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Unknown neighbor observation rate by discovery protocol.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (protocol) (\n  rate(theia_unknown_neighbors_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "48",
+        "type": "timeseries",
+        "title": "Topology materialization p95",
+        "grid_pos": {
+          "x": 0,
+          "y": 142,
+          "w": 12,
+          "h": 8
+        },
+        "description": "95th percentile static topology materialization duration.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.95,\n  sum by (le, result) (\n    rate(theia_topology_materialization_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\"\n    }[$__rate_interval])\n  )\n)"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "yellow"
+              },
+              {
+                "value": 5,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "71",
+        "type": "timeseries",
+        "title": "Discovery neighbors",
+        "grid_pos": {
+          "x": 12,
+          "y": 142,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Current discovered neighbor count by local device and discovery protocol.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (protocol) (\n  theia_discovery_neighbors{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }\n)",
+            "legend_format": "{{protocol}}"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "75",
+        "type": "timeseries",
+        "title": "Static collection timeout skips",
+        "grid_pos": {
+          "x": 0,
+          "y": 150,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Rate of static discovery collection operations skipped because timeout-driven cooldown is active, grouped by operation and reason.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (operation, reason) (\n  rate(theia_static_collection_skips_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)\nor on() vector(0)",
+            "legend_format": "{{operation}} - {{reason}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "76",
+        "type": "timeseries",
+        "title": "Static persistence skips",
+        "grid_pos": {
+          "x": 12,
+          "y": 150,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Rate of static discovery persistence writes skipped by reason. Unchanged skips mean the result fingerprint matched the last persisted static discovery result.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (reason) (\n  rate(theia_static_persistence_skips_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)\nor on() vector(0)",
+            "legend_format": "{{reason}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "77",
+        "type": "timeseries",
+        "title": "Topology materialization skips",
+        "grid_pos": {
+          "x": 0,
+          "y": 158,
+          "w": 24,
+          "h": 8
+        },
+        "description": "Rate of topology materialization passes skipped because the static discovery topology fingerprint was unchanged.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (reason) (\n  rate(theia_topology_materialization_skips_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    reason=\"unchanged\"\n  }[$__rate_interval])\n)\nor on() vector(0)",
+            "legend_format": "{{reason}}"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "20",
+        "type": "row",
+        "title": "CPU Correlations",
+        "grid_pos": {
+          "x": 0,
+          "y": 166,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "11",
+        "type": "timeseries",
+        "title": "CPU vs Scheduler dispatch",
+        "grid_pos": {
+          "x": 0,
+          "y": 167,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Overlay CPU with scheduler dispatch to identify polling burst correlation.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(process_cpu_seconds_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[30s]) * 100",
+            "legend_format": "CPU %",
+            "axis_side": "right",
+            "unit": "percent"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "sum(rate(theia_scheduler_task_dispatch_total{\n  job=~\"$job\",\n  instance=~\"$instance\",\n  task_kind=~\"$task_kind\",\n  volatility_class=~\"$volatility_class\"\n}[30s]))",
+            "legend_format": "Scheduler dispatch/sec",
+            "axis_side": "left",
+            "unit": "ops"
+          }
+        ],
+        "options": {
+          "draw_style": "line",
+          "fill_opacity": 10,
+          "line_width": 2,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          },
+          "left_y_axis": {
+            "unit": "ops"
+          },
+          "right_y_axis": {
+            "unit": "percent"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "CPU %"
+            },
+            "unit": "percent",
+            "axis_side": "right"
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "Scheduler dispatch/sec"
+            },
+            "unit": "ops",
+            "axis_side": "left"
+          }
+        ]
+      },
+      {
+        "id": "15",
+        "type": "timeseries",
+        "title": "CPU vs In-flight tasks",
+        "grid_pos": {
+          "x": 12,
+          "y": 167,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Overlay CPU with current in-flight scheduler work.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(process_cpu_seconds_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[30s]) * 100",
+            "legend_format": "CPU %",
+            "axis_side": "right",
+            "unit": "percent"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "theia_scheduler_in_flight_tasks{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}",
+            "legend_format": "In-flight tasks",
+            "axis_side": "left",
+            "unit": "short"
+          }
+        ],
+        "options": {
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          },
+          "left_y_axis": {
+            "unit": "short"
+          },
+          "right_y_axis": {
+            "unit": "percent"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "CPU %"
+            },
+            "unit": "percent",
+            "axis_side": "right"
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "In-flight tasks"
+            },
+            "unit": "short",
+            "axis_side": "left"
+          }
+        ]
+      },
+      {
+        "id": "16",
+        "type": "timeseries",
+        "title": "CPU vs Queue lag",
+        "grid_pos": {
+          "x": 0,
+          "y": 175,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Overlay CPU with max scheduler queue lag.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(process_cpu_seconds_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[30s]) * 100",
+            "legend_format": "CPU %",
+            "axis_side": "right",
+            "unit": "percent"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "max(theia_scheduler_queue_lag_seconds{\n  job=~\"$job\",\n  instance=~\"$instance\",\n  volatility_class=~\"$volatility_class\"\n})",
+            "legend_format": "Max queue lag",
+            "axis_side": "left",
+            "unit": "s"
+          }
+        ],
+        "options": {
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          },
+          "left_y_axis": {
+            "unit": "s"
+          },
+          "right_y_axis": {
+            "unit": "percent"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "CPU %"
+            },
+            "unit": "percent",
+            "axis_side": "right"
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "Max queue lag"
+            },
+            "unit": "s",
+            "axis_side": "left"
+          }
+        ]
+      },
+      {
+        "id": "17",
+        "type": "timeseries",
+        "title": "CPU vs Snapshot build",
+        "grid_pos": {
+          "x": 12,
+          "y": 175,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Overlay CPU with successful snapshot build p95.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(process_cpu_seconds_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[30s]) * 100",
+            "legend_format": "CPU %",
+            "axis_side": "right",
+            "unit": "percent"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.95,\n  sum by (le, mode) (\n    rate(theia_refresh_snapshot_build_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      result=\"success\"\n    }[5m])\n  )\n)",
+            "legend_format": "Snapshot p95 - {{mode}}",
+            "axis_side": "left",
+            "unit": "s"
+          }
+        ],
+        "options": {
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          },
+          "left_y_axis": {
+            "unit": "s"
+          },
+          "right_y_axis": {
+            "unit": "percent"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "CPU %"
+            },
+            "unit": "percent",
+            "axis_side": "right"
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "Snapshot p95 - full"
+            },
+            "unit": "s",
+            "axis_side": "left"
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "Snapshot p95 - dirty"
+            },
+            "unit": "s",
+            "axis_side": "left"
+          }
+        ]
+      },
+      {
+        "id": "13",
+        "type": "timeseries",
+        "title": "CPU vs SNMP latency p95",
+        "grid_pos": {
+          "x": 0,
+          "y": 183,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Overlay CPU with SNMP collector p95 latency.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(process_cpu_seconds_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[30s]) * 100",
+            "legend_format": "CPU %",
+            "axis_side": "right",
+            "unit": "percent"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.95,\n  sum by (le) (\n    rate(theia_snmp_collector_operation_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      collector=~\"$collector\",\n      operation=~\"$operation\",\n      result=~\"$result\"\n    }[5m])\n  )\n)",
+            "legend_format": "SNMP p95 latency",
+            "axis_side": "left",
+            "unit": "s"
+          }
+        ],
+        "options": {
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          },
+          "left_y_axis": {
+            "unit": "s"
+          },
+          "right_y_axis": {
+            "unit": "percent"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "CPU %"
+            },
+            "unit": "percent",
+            "axis_side": "right"
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "SNMP p95 latency"
+            },
+            "unit": "s",
+            "axis_side": "left"
+          }
+        ]
+      },
+      {
+        "id": "12",
+        "type": "timeseries",
+        "title": "CPU vs SNMP operations",
+        "grid_pos": {
+          "x": 12,
+          "y": 183,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Overlay CPU with SNMP collector operation volume.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(process_cpu_seconds_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[30s]) * 100",
+            "legend_format": "CPU %",
+            "axis_side": "right",
+            "unit": "percent"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "sum(rate(theia_snmp_collector_operations_total{\n  job=~\"$job\",\n  instance=~\"$instance\",\n  collector=~\"$collector\",\n  operation=~\"$operation\",\n  result=~\"$result\"\n}[30s]))",
+            "legend_format": "SNMP ops/sec",
+            "axis_side": "left",
+            "unit": "ops"
+          }
+        ],
+        "options": {
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          },
+          "left_y_axis": {
+            "unit": "ops"
+          },
+          "right_y_axis": {
+            "unit": "percent"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "CPU %"
+            },
+            "unit": "percent",
+            "axis_side": "right"
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "SNMP ops/sec"
+            },
+            "unit": "ops",
+            "axis_side": "left"
+          }
+        ]
+      },
+      {
+        "id": "18",
+        "type": "timeseries",
+        "title": "CPU vs WebSocket messages",
+        "grid_pos": {
+          "x": 0,
+          "y": 191,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Overlay CPU with WebSocket message volume.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(process_cpu_seconds_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[30s]) * 100",
+            "legend_format": "CPU %",
+            "axis_side": "right",
+            "unit": "percent"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "sum(rate(theia_ws_messages_total{\n  job=~\"$job\",\n  instance=~\"$instance\",\n  scope=~\"$ws_scope\"\n}[30s]))",
+            "legend_format": "WS messages/sec",
+            "axis_side": "left",
+            "unit": "mps"
+          }
+        ],
+        "options": {
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          },
+          "left_y_axis": {
+            "unit": "mps"
+          },
+          "right_y_axis": {
+            "unit": "percent"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "CPU %"
+            },
+            "unit": "percent",
+            "axis_side": "right"
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "WS messages/sec"
+            },
+            "unit": "mps",
+            "axis_side": "left"
+          }
+        ]
+      },
+      {
+        "id": "14",
+        "type": "timeseries",
+        "title": "CPU vs GC",
+        "grid_pos": {
+          "x": 12,
+          "y": 191,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Overlay CPU with Go GC CPU fraction.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(process_cpu_seconds_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[30s]) * 100",
+            "legend_format": "CPU %",
+            "axis_side": "right",
+            "unit": "percent"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "go_memstats_gc_cpu_fraction{\n  job=~\"$job\",\n  instance=~\"$instance\"\n} * 100",
+            "legend_format": "GC CPU %",
+            "axis_side": "left",
+            "unit": "percent"
+          }
+        ],
+        "options": {
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          },
+          "left_y_axis": {
+            "unit": "percent"
+          },
+          "right_y_axis": {
+            "unit": "percent"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "CPU %"
+            },
+            "unit": "percent",
+            "axis_side": "right"
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "GC CPU %"
+            },
+            "unit": "percent",
+            "axis_side": "left"
+          }
+        ]
+      },
+      {
+        "id": "19",
+        "type": "timeseries",
+        "title": "Heap + Goroutines",
+        "grid_pos": {
+          "x": 0,
+          "y": 199,
+          "w": 24,
+          "h": 8
+        },
+        "description": "Go heap allocation and goroutine count for runtime pressure checks.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "go_memstats_heap_alloc_bytes{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}",
+            "legend_format": "Heap alloc",
+            "axis_side": "left",
+            "unit": "bytes"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "go_goroutines{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}",
+            "legend_format": "Goroutines",
+            "axis_side": "right",
+            "unit": "short"
+          }
+        ],
+        "options": {
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          },
+          "left_y_axis": {
+            "unit": "bytes"
+          },
+          "right_y_axis": {
+            "unit": "short"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "Heap alloc"
+            },
+            "unit": "bytes"
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "value": "Goroutines"
+            },
+            "unit": "short",
+            "axis_side": "right"
+          }
+        ]
+      },
+      {
+        "id": "64",
+        "type": "row",
+        "title": "SNMP Tables",
+        "grid_pos": {
+          "x": 0,
+          "y": 207,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "23",
+        "type": "table",
+        "title": "SNMP operations per Volume",
+        "grid_pos": {
+          "x": 0,
+          "y": 208,
+          "w": 12,
+          "h": 16
+        },
+        "description": "Table of SNMP operation volume by operation and result.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (operation, result) (\n  rate(theia_snmp_collector_operations_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    collector=~\"$collector\",\n    operation=~\"$operation\",\n    result=~\"$result\"\n  }[5m])\n)",
+            "instant": true,
+            "format": "table"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ]
+          },
+          "transformations": [
+            {
+              "id": "seriesToRows",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true
+                },
+                "includeByName": {},
+                "indexByName": {},
+                "renameByName": {}
+              }
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "24",
+        "type": "table",
+        "title": "Slow SNMP walks",
+        "grid_pos": {
+          "x": 12,
+          "y": 208,
+          "w": 12,
+          "h": 16
+        },
+        "description": "Table of high-p95 SNMP operation latency by operation.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.95,\n  sum by (le, operation) (\n    rate(theia_snmp_collector_operation_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      collector=~\"$collector\",\n      operation=~\"$operation\",\n      result=~\"$result\"\n    }[5m])\n  )\n)",
+            "instant": true,
+            "format": "table"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ]
+          },
+          "transformations": [
+            {
+              "id": "seriesToRows",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true
+                },
+                "includeByName": {},
+                "indexByName": {},
+                "renameByName": {
+                  "Time": "",
+                  "Value": "p95 latency"
+                }
+              }
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "fields": {},
+                "sort": [
+                  {
+                    "desc": false,
+                    "field": "p95 latency"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "25",
+        "type": "table",
+        "title": "SNMP Walks Timeout",
+        "grid_pos": {
+          "x": 0,
+          "y": 224,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Timeout percentage for scoped SNMP operations.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "100 *\n(\n  sum by (operation) (\n    rate(theia_snmp_collector_operations_total{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      collector=~\"$collector\",\n      operation=~\"$operation\",\n      result=\"timeout\"\n    }[5m])\n  )\n)\n/\nclamp_min(\n  sum by (operation) (\n    rate(theia_snmp_collector_operations_total{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      collector=~\"$collector\",\n      operation=~\"$operation\"\n    }[5m])\n  ),\n  0.001\n)",
+            "instant": true,
+            "format": "table"
+          }
+        ],
+        "options": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 5,
+                "color": "yellow"
+              },
+              {
+                "value": 20,
+                "color": "red"
+              }
+            ]
+          },
+          "transformations": [
+            {
+              "id": "seriesToRows",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true
+                },
+                "includeByName": {},
+                "indexByName": {},
+                "renameByName": {}
+              }
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Value",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "73",
+        "type": "table",
+        "title": "Slow SNMP devices",
+        "grid_pos": {
+          "x": 12,
+          "y": 224,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Devices with the highest most-recent SNMP operation duration, grouped by device, target, collector, operation, and result.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "topk(\n  20,\n  max by (device_id, device, target, collector, operation, result) (\n    theia_snmp_collector_device_operation_last_duration_seconds{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      collector=~\"$collector\",\n      operation=~\"$operation\",\n      result=~\"$result\"\n    }\n  )\n)",
+            "instant": true,
+            "format": "table"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "yellow"
+              },
+              {
+                "value": 2,
+                "color": "red"
+              }
+            ]
+          },
+          "transformations": [
+            {
+              "id": "seriesToRows",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true
+                },
+                "includeByName": {},
+                "indexByName": {},
+                "renameByName": {
+                  "Value": "Last duration"
+                }
+              }
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Last duration",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "74",
+        "type": "table",
+        "title": "SNMP device slow events",
+        "grid_pos": {
+          "x": 0,
+          "y": 232,
+          "w": 24,
+          "h": 8
+        },
+        "description": "Devices and SNMP operations currently producing slow-operation events. This appears only after operations exceed the backend slow threshold.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "topk(\n  20,\n  sum by (device_id, device, target, collector, operation, result) (\n    rate(theia_snmp_collector_device_slow_operations_total{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      collector=~\"$collector\",\n      operation=~\"$operation\",\n      result=~\"$result\"\n    }[$__rate_interval])\n  )\n)",
+            "instant": true,
+            "format": "table"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 0.01,
+                "color": "yellow"
+              },
+              {
+                "value": 0.1,
+                "color": "red"
+              }
+            ]
+          },
+          "transformations": [
+            {
+              "id": "seriesToRows",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true
+                },
+                "includeByName": {},
+                "indexByName": {},
+                "renameByName": {
+                  "Value": "Slow ops/sec"
+                }
+              }
+            },
+            {
+              "id": "sortBy",
+              "options": {
+                "sort": [
+                  {
+                    "field": "Slow ops/sec",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "60",
+        "type": "row",
+        "title": "Bulk Operations / Backup",
+        "grid_pos": {
+          "x": 0,
+          "y": 240,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "62",
+        "type": "timeseries",
+        "title": "Bulk operation duration p95",
+        "grid_pos": {
+          "x": 0,
+          "y": 241,
+          "w": 12,
+          "h": 8
+        },
+        "description": "95th percentile bulk operation completion duration.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.95,\n  sum by (le, operation, source, result) (\n    rate(theia_bulk_operation_duration_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\",\n      operation=~\"$bulk_operation\"\n    }[$__rate_interval])\n  )\n)"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 30,
+                "color": "yellow"
+              },
+              {
+                "value": 120,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "61",
+        "type": "timeseries",
+        "title": "Bulk operation completions",
+        "grid_pos": {
+          "x": 12,
+          "y": 241,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Bulk operation completion rate by operation, source, and result.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (operation, source, result) (\n  rate(theia_bulk_operation_completions_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    operation=~\"$bulk_operation\"\n  }[$__rate_interval])\n)"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "59",
+        "type": "timeseries",
+        "title": "Bulk operations in flight",
+        "grid_pos": {
+          "x": 0,
+          "y": 249,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Current active bulk operations by operation and source.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_bulk_operation_in_flight{\n  job=~\"$job\",\n  instance=~\"$instance\",\n  operation=~\"$bulk_operation\"\n}"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "63",
+        "type": "timeseries",
+        "title": "Bulk operation rejections",
+        "grid_pos": {
+          "x": 12,
+          "y": 249,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Bulk operation rejection rate by operation, reason, and source.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (operation, reason, source) (\n  rate(theia_bulk_operation_rejections_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    operation=~\"$bulk_operation\"\n  }[$__rate_interval])\n)"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "72",
+        "type": "timeseries",
+        "title": "Bulk operation saturation",
+        "grid_pos": {
+          "x": 0,
+          "y": 257,
+          "w": 24,
+          "h": 8
+        },
+        "description": "Current bulk operation concurrency usage divided by the configured global concurrency limit.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_bulk_operation_in_flight{\n  job=~\"$job\",\n  instance=~\"$instance\",\n  operation=~\"$bulk_operation\"\n}\n/\non(job, instance, operation, source)\ngroup_left(scope)\ntheia_bulk_operation_concurrency_limit{\n  job=~\"$job\",\n  instance=~\"$instance\",\n  operation=~\"$bulk_operation\",\n  scope=\"global\"\n}",
+            "legend_format": "{{operation}} - {{source}} - {{scope}}"
+          }
+        ],
+        "options": {
+          "unit": "percentunit",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 0.75,
+                "color": "yellow"
+              },
+              {
+                "value": 0.9,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "55",
+        "type": "row",
+        "title": "Prometheus Runtime Integration",
+        "grid_pos": {
+          "x": 0,
+          "y": 265,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "56",
+        "type": "timeseries",
+        "title": "Prometheus runtime requests",
+        "grid_pos": {
+          "x": 0,
+          "y": 266,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Theia backend requests to Prometheus by operation and result.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (operation, result) (\n  rate(theia_prometheus_runtime_requests_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "57",
+        "type": "timeseries",
+        "title": "Prometheus runtime errors",
+        "grid_pos": {
+          "x": 12,
+          "y": 266,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Theia backend Prometheus request failures.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (operation, result) (\n  rate(theia_prometheus_runtime_requests_total{\n    job=~\"$job\",\n    instance=~\"$instance\",\n    result!=\"success\"\n  }[$__rate_interval])\n)"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "58",
+        "type": "timeseries",
+        "title": "Prometheus runtime latency p95",
+        "grid_pos": {
+          "x": 6,
+          "y": 274,
+          "w": 12,
+          "h": 8
+        },
+        "description": "95th percentile latency for Theia backend Prometheus requests.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "histogram_quantile(\n  0.95,\n  sum by (le, operation, result) (\n    rate(theia_prometheus_runtime_request_seconds_bucket{\n      job=~\"$job\",\n      instance=~\"$instance\"\n    }[$__rate_interval])\n  )\n)"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "yellow"
+              },
+              {
+                "value": 5,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "51",
+        "type": "row",
+        "title": "Cache & State Store",
+        "grid_pos": {
+          "x": 0,
+          "y": 282,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "52",
+        "type": "timeseries",
+        "title": "Cache invalidations",
+        "grid_pos": {
+          "x": 0,
+          "y": 283,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Device/link cache invalidation signal rate by source.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (source) (\n  rate(theia_cache_invalidation_total{\n    job=~\"$job\",\n    instance=~\"$instance\"\n  }[$__rate_interval])\n)"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "53",
+        "type": "timeseries",
+        "title": "Cache reloads",
+        "grid_pos": {
+          "x": 12,
+          "y": 283,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Full device/link cache reload rate.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(theia_cache_reload_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[$__rate_interval])",
+            "legend_format": "reloads"
+          }
+        ],
+        "options": {
+          "unit": "ops",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "54",
+        "type": "stat",
+        "title": "State changes dropped",
+        "grid_pos": {
+          "x": 6,
+          "y": 291,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Dropped state-store change batches. Any value above zero requires investigation.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "increase(theia_state_changes_dropped_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[$__rate_interval])"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "text_mode": "auto",
+          "graph_mode": "area",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "red"
+              }
+            ]
+          },
+          "value_mappings": [
+            {
+              "type": "range",
+              "from": 1e-06,
+              "text": "> 0",
+              "color": "red"
+            }
+          ]
+        }
+      },
+      {
+        "id": "21",
+        "type": "row",
+        "title": "Metrics",
+        "grid_pos": {
+          "x": 0,
+          "y": 299,
+          "w": 24,
+          "h": 1
+        },
+        "collapsed": false
+      },
+      {
+        "id": "3",
+        "type": "timeseries",
+        "title": "Queue lag",
+        "grid_pos": {
+          "x": 0,
+          "y": 300,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Detailed scheduler queue lag by selected volatility class.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_scheduler_queue_lag_seconds{\n  job=~\"$job\",\n  instance=~\"$instance\",\n  volatility_class=~\"$volatility_class\"\n}",
+            "legend_format": "{{volatility_class}}"
+          }
+        ],
+        "options": {
+          "unit": "s",
+          "draw_style": "line",
+          "fill_opacity": 0,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 10,
+                "color": "yellow"
+              },
+              {
+                "value": 30,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      },
+      {
+        "id": "9",
+        "type": "stat",
+        "title": "State changes dropped",
+        "grid_pos": {
+          "x": 12,
+          "y": 300,
+          "w": 12,
+          "h": 8
+        },
+        "description": "Dropped state-store change batches. Any value above zero requires investigation.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "increase(theia_state_changes_dropped_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[5m])"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "text_mode": "auto",
+          "graph_mode": "area",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "red"
+              }
+            ]
+          },
+          "value_mappings": [
+            {
+              "type": "value",
+              "match": "0",
+              "text": "0",
+              "color": "green"
+            },
+            {
+              "type": "range",
+              "from": 1e-06,
+              "text": "> 0",
+              "color": "red"
+            }
+          ]
+        }
+      },
+      {
+        "id": "10",
+        "type": "barchart",
+        "title": "Burst detector",
+        "grid_pos": {
+          "x": 0,
+          "y": 308,
+          "w": 24,
+          "h": 8
+        },
+        "description": "Short-window scheduler dispatch count for spotting synchronized polling bursts.",
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum(increase(theia_scheduler_task_dispatch_total{\n  job=~\"$job\",\n  instance=~\"$instance\"\n}[30s]))"
+          }
+        ],
+        "options": {
+          "unit": "short",
+          "fill_opacity": 80,
+          "legend": {
+            "show": false,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          },
+          "bar_orientation": "auto",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": 0,
+                "color": "green"
+              },
+              {
+                "value": 80,
+                "color": "red"
+              }
+            ],
+            "style": "off"
+          }
+        }
+      }
+    ]
+  }
+}

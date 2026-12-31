@@ -35,6 +35,7 @@ import (
 	"github.com/lollinoo/theia/internal/logging"
 	"github.com/lollinoo/theia/internal/metrics"
 	"github.com/lollinoo/theia/internal/metrics/remotewrite"
+	"github.com/lollinoo/theia/internal/monitoringdashboards/presets"
 	"github.com/lollinoo/theia/internal/monitoringquery"
 	"github.com/lollinoo/theia/internal/observability"
 	"github.com/lollinoo/theia/internal/repository/postgres"
@@ -898,6 +899,7 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 
 	var remoteWriter *remotewrite.Writer
 	var selfMetricsPusher *remotewrite.SelfMetricsPusher
+	var fleetRollupPusher *worker.FleetRollupPusher
 	if cfg.Monitoring.RemoteWriteActive() {
 		rwCfg := remotewrite.DefaultConfig(cfg.Monitoring.RemoteWriteEndpoint())
 		rwCfg.BatchSize = cfg.Monitoring.RemoteWriteBatchSize
@@ -932,6 +934,12 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 			Interval: time.Duration(cfg.Monitoring.SelfMetricsIntervalSeconds) * time.Second,
 			Job:      remotewrite.DefaultSelfMetricsJob,
 			Instance: runtimeSelfMetricsInstance(cfg.ListenAddr),
+		})
+		fleetRollupPusher = worker.NewFleetRollupPusher(worker.FleetRollupConfig{
+			Sink:       remoteWriter,
+			StateStore: stateStore,
+			Topology:   deviceLinkCache,
+			AreaRepo:   areaRepo,
 		})
 
 		redactedEndpoint := cfg.Monitoring.RemoteWriteEndpoint()
@@ -1084,6 +1092,11 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 		stopMonitoringStartup()
 		return fmt.Errorf("ensure system monitoring datasources: %w", err)
 	}
+	monitoringDashboardRepo := postgres.NewMonitoringDashboardRepo(db)
+	if err := presets.EnsureBuiltinDashboards(ctx, monitoringDashboardRepo); err != nil {
+		stopMonitoringStartup()
+		return fmt.Errorf("ensure builtin monitoring dashboards: %w", err)
+	}
 	monitoringQuerySvc = monitoringquery.NewService(
 		monitoringDatasourceRepo,
 		monitoringquery.ServiceConfig{
@@ -1098,6 +1111,9 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	}
 	if selfMetricsPusher != nil {
 		selfMetricsPusher.Start(ctx)
+	}
+	if fleetRollupPusher != nil {
+		fleetRollupPusher.Start(ctx)
 	}
 	if backupScheduler != nil {
 		backupScheduler.Start(ctx)
@@ -1134,6 +1150,9 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	children = append(children, runtimeChild{name: "pipeline", stopper: pipeline})
 	if selfMetricsPusher != nil {
 		children = append(children, runtimeChild{name: "self-metrics-pusher", stopper: selfMetricsPusher})
+	}
+	if fleetRollupPusher != nil {
+		children = append(children, runtimeChild{name: "fleet-rollup-pusher", stopper: fleetRollupPusher})
 	}
 	if backupScheduler != nil {
 		children = append(children, runtimeChild{name: "instance-backup-scheduler", stopper: backupScheduler})
@@ -1190,6 +1209,7 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 		api.WithBulkDownloadLeases(postgres.NewBulkOperationLeaseRepo(leaseDB)),
 		api.WithRuntimeEnvironment(cfg.DeploymentEnv),
 		api.WithSavedLogQueryRepository(postgres.NewSavedLogQueryRepo(db)),
+		api.WithMonitoringDashboardRepository(monitoringDashboardRepo),
 		api.WithMonitoringDatasourceRepository(monitoringDatasourceRepo),
 		api.WithMonitoringQueryService(monitoringQuerySvc),
 		api.WithSyslogSettingsRuntime(syslogRuntimeInfo, syslogPolicy.Apply),
