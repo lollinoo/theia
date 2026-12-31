@@ -43,6 +43,8 @@ func clearMonitoringEnv(t *testing.T) {
 		"THEIA_MONITORING_LOGS_QUEUE_CAPACITY",
 		"THEIA_MONITORING_LOGS_TIMEOUT_SECONDS",
 		"THEIA_MONITORING_LOGS_RETRIES",
+		"THEIA_ALERT_HISTORY_RETENTION_DAYS",
+		"THEIA_ALERT_EVAL_INTERVAL_SECONDS",
 	}
 	for _, key := range keys {
 		prev, existed := os.LookupEnv(key)

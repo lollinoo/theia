@@ -13,7 +13,10 @@ import (
 	"github.com/lollinoo/theia/internal/domain"
 )
 
-const monitoringDatasourcesSchemaVersion = 32
+const (
+	monitoringDatasourcesSchemaVersion          = 32
+	monitoringNotificationChannelsSchemaVersion = 34
+)
 
 func (s *InstanceBackupService) collectRequiredCredentialKeyIDs(ctx context.Context) ([]string, error) {
 	if s == nil || s.db == nil || s.keyring == nil {
@@ -48,19 +51,28 @@ func (s *InstanceBackupService) collectSensitiveCredentialValues(ctx context.Con
 
 	datasourceValues, err := collectStringColumnValues(ctx, s.db, `SELECT encrypted_secret FROM monitoring_datasources WHERE encrypted_secret != ''`)
 	if err != nil {
-		if !isMissingPreV32MonitoringDatasourcesTable(ctx, s.db, err) {
+		if !isMissingTableBeforeSchemaVersion(ctx, s.db, err, monitoringDatasourcesSchemaVersion) {
 			return nil, fmt.Errorf("collecting monitoring datasource key ids: %w", err)
 		}
 		datasourceValues = nil
 	}
 	values = append(values, datasourceValues...)
+
+	channelValues, err := collectStringColumnValues(ctx, s.db, `SELECT encrypted_secret FROM monitoring_notification_channels WHERE encrypted_secret != ''`)
+	if err != nil {
+		if !isMissingTableBeforeSchemaVersion(ctx, s.db, err, monitoringNotificationChannelsSchemaVersion) {
+			return nil, fmt.Errorf("collecting monitoring notification channel key ids: %w", err)
+		}
+		channelValues = nil
+	}
+	values = append(values, channelValues...)
 	return values, nil
 }
 
-// isMissingPreV32MonitoringDatasourcesTable treats PostgreSQL 42P01 (undefined_table)
-// as zero rows only when schema_migrations confirms the database is still pre-v32
-// (e.g. during Maintenance.Resume on an interrupted M2->M3 upgrade).
-func isMissingPreV32MonitoringDatasourcesTable(ctx context.Context, db *sql.DB, queryErr error) bool {
+// isMissingTableBeforeSchemaVersion treats PostgreSQL 42P01 (undefined_table)
+// as zero rows only when schema_migrations confirms the database is still older
+// than introducedVersion (e.g. during Maintenance.Resume on an interrupted upgrade).
+func isMissingTableBeforeSchemaVersion(ctx context.Context, db *sql.DB, queryErr error, introducedVersion int) bool {
 	var pgErr *pgconn.PgError
 	if !errors.As(queryErr, &pgErr) || pgErr.Code != "42P01" {
 		return false
@@ -69,7 +81,7 @@ func isMissingPreV32MonitoringDatasourcesTable(ctx context.Context, db *sql.DB, 
 	if err := db.QueryRowContext(ctx, `SELECT version FROM schema_migrations`).Scan(&version); err != nil {
 		return false
 	}
-	return version < monitoringDatasourcesSchemaVersion
+	return version < introducedVersion
 }
 
 func collectSNMPCredentialJSONValues(ctx context.Context, db *sql.DB, query string) ([]string, error) {

@@ -138,9 +138,13 @@ func migrateEncryptSNMPCredentials(db *sql.DB, encryptionKey any) error {
 	if err != nil {
 		return fmt.Errorf("migrating monitoring datasource secrets: %w", err)
 	}
+	channelCount, err := migrateMonitoringNotificationChannelSecrets(db, encryptionKey)
+	if err != nil {
+		return fmt.Errorf("migrating monitoring notification channel secrets: %w", err)
+	}
 
-	if deviceCount > 0 || profileCount > 0 || credentialProfileCount > 0 || datasourceCount > 0 {
-		log.Printf("Credential encryption migration: %d devices, %d SNMP profiles, %d credential profiles, %d monitoring datasources updated", deviceCount, profileCount, credentialProfileCount, datasourceCount)
+	if deviceCount > 0 || profileCount > 0 || credentialProfileCount > 0 || datasourceCount > 0 || channelCount > 0 {
+		log.Printf("Credential encryption migration: %d devices, %d SNMP profiles, %d credential profiles, %d monitoring datasources, %d notification channels updated", deviceCount, profileCount, credentialProfileCount, datasourceCount, channelCount)
 	}
 	return nil
 }
@@ -341,6 +345,51 @@ func migrateMonitoringDatasourceSecrets(db *sql.DB, key any) (int, error) {
 		}
 		if _, err := queryDB.Exec("UPDATE monitoring_datasources SET encrypted_secret = ? WHERE id = ?", normalized, r.id); err != nil {
 			return updated, fmt.Errorf("updating monitoring datasource %s secret: %w", r.id, err)
+		}
+		updated++
+	}
+	return updated, nil
+}
+
+func migrateMonitoringNotificationChannelSecrets(db *sql.DB, key any) (int, error) {
+	queryDB := wrapDB(db)
+	rows, err := db.Query("SELECT id, encrypted_secret FROM monitoring_notification_channels WHERE encrypted_secret != ''")
+	if err != nil {
+		return 0, err
+	}
+
+	type row struct {
+		id              string
+		encryptedSecret string
+	}
+	var toUpdate []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.encryptedSecret); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		toUpdate = append(toUpdate, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+
+	updated := 0
+	for _, r := range toUpdate {
+		normalized, changed, err := normalizeSensitiveMigrationField(r.encryptedSecret, key)
+		if err != nil {
+			return updated, fmt.Errorf("monitoring notification channel %s secret cannot be normalized: %w", r.id, err)
+		}
+		if !changed {
+			continue
+		}
+		if _, err := queryDB.Exec("UPDATE monitoring_notification_channels SET encrypted_secret = ? WHERE id = ?", normalized, r.id); err != nil {
+			return updated, fmt.Errorf("updating monitoring notification channel %s secret: %w", r.id, err)
 		}
 		updated++
 	}

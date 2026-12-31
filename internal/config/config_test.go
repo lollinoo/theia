@@ -441,3 +441,65 @@ func TestLoad_RejectsInvalidAuthTTLOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_MonitoringAlertDefaultsOverridesAndValidation(t *testing.T) {
+	t.Setenv("THEIA_ALERT_HISTORY_RETENTION_DAYS", "")
+	t.Setenv("THEIA_ALERT_EVAL_INTERVAL_SECONDS", "")
+
+	cfg, err := Load("/nonexistent-config.yaml")
+	if err != nil {
+		t.Fatalf("Load() defaults error = %v", err)
+	}
+	if cfg.Monitoring.AlertHistoryRetentionDays != 90 {
+		t.Fatalf("AlertHistoryRetentionDays = %d, want 90", cfg.Monitoring.AlertHistoryRetentionDays)
+	}
+	if cfg.Monitoring.AlertEvalIntervalSeconds != 15 {
+		t.Fatalf("AlertEvalIntervalSeconds = %d, want 15", cfg.Monitoring.AlertEvalIntervalSeconds)
+	}
+
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	contents := "monitoring:\n  alert_history_retention_days: 180\n  alert_eval_interval_seconds: 30\n"
+	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	yamlCfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load(yaml) error = %v", err)
+	}
+	if yamlCfg.Monitoring.AlertHistoryRetentionDays != 180 || yamlCfg.Monitoring.AlertEvalIntervalSeconds != 30 {
+		t.Fatalf("YAML alert config = (%d, %d), want (180, 30)", yamlCfg.Monitoring.AlertHistoryRetentionDays, yamlCfg.Monitoring.AlertEvalIntervalSeconds)
+	}
+
+	t.Setenv("THEIA_ALERT_HISTORY_RETENTION_DAYS", "365")
+	t.Setenv("THEIA_ALERT_EVAL_INTERVAL_SECONDS", "60")
+	envCfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load(env) error = %v", err)
+	}
+	if envCfg.Monitoring.AlertHistoryRetentionDays != 365 || envCfg.Monitoring.AlertEvalIntervalSeconds != 60 {
+		t.Fatalf("env alert config = (%d, %d), want (365, 60)", envCfg.Monitoring.AlertHistoryRetentionDays, envCfg.Monitoring.AlertEvalIntervalSeconds)
+	}
+
+	invalidCases := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "retention zero", key: "THEIA_ALERT_HISTORY_RETENTION_DAYS", value: "0"},
+		{name: "retention above max", key: "THEIA_ALERT_HISTORY_RETENTION_DAYS", value: "3651"},
+		{name: "retention non-integer", key: "THEIA_ALERT_HISTORY_RETENTION_DAYS", value: "abc"},
+		{name: "eval interval below min", key: "THEIA_ALERT_EVAL_INTERVAL_SECONDS", value: "4"},
+		{name: "eval interval above max", key: "THEIA_ALERT_EVAL_INTERVAL_SECONDS", value: "301"},
+		{name: "eval interval non-integer", key: "THEIA_ALERT_EVAL_INTERVAL_SECONDS", value: "abc"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("THEIA_ALERT_HISTORY_RETENTION_DAYS", "")
+			t.Setenv("THEIA_ALERT_EVAL_INTERVAL_SECONDS", "")
+			t.Setenv(tc.key, tc.value)
+			if _, err := Load("/nonexistent-config.yaml"); err == nil {
+				t.Fatalf("Load() error = nil, want rejection for %s=%q", tc.key, tc.value)
+			}
+		})
+	}
+}

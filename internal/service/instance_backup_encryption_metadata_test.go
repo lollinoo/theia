@@ -18,11 +18,12 @@ import (
 )
 
 type credMetaStubQuery struct {
-	queries                  []string
-	tables                   map[string][]string
-	monitoringDatasourcesErr error
-	schemaVersion            int
-	schemaVersionErr         error
+	queries                           []string
+	tables                            map[string][]string
+	monitoringDatasourcesErr          error
+	monitoringNotificationChannelsErr error
+	schemaVersion                     int
+	schemaVersionErr                  error
 }
 
 func newCredMetaStubDB(t *testing.T, tables map[string][]string) (*sql.DB, *credMetaStubQuery) {
@@ -72,6 +73,11 @@ func (c *credMetaStubConn) QueryContext(_ context.Context, query string, _ []dri
 			return nil, c.state.monitoringDatasourcesErr
 		}
 		rows = c.state.tables["monitoring_datasources"]
+	case strings.Contains(query, "FROM monitoring_notification_channels"):
+		if c.state.monitoringNotificationChannelsErr != nil {
+			return nil, c.state.monitoringNotificationChannelsErr
+		}
+		rows = c.state.tables["monitoring_notification_channels"]
 	case strings.Contains(query, "FROM schema_migrations"):
 		if c.state.schemaVersionErr != nil {
 			return nil, c.state.schemaVersionErr
@@ -328,6 +334,130 @@ func TestCollectSensitiveCredentialValues_PreV32MissingTableHandling(t *testing.
 		svc := &InstanceBackupService{db: db, keyring: keyring}
 		if _, err := svc.collectSensitiveCredentialValues(ctx); err == nil {
 			t.Fatal("collectSensitiveCredentialValues(schema_migrations err) error = nil, want error")
+		}
+	})
+}
+
+func TestCollectSensitiveCredentialValuesAndVerify_MonitoringNotificationChannels(t *testing.T) {
+	oldKeyring := mustServiceTestKeyring(t, "kid-old", map[string]string{"kid-old": "old-channel-secret"})
+	activeKeyring := mustServiceTestKeyring(t, "kid-active", map[string]string{
+		"kid-old":    "old-channel-secret",
+		"kid-active": "active-channel-secret",
+	})
+	unknownKeyring := mustServiceTestKeyring(t, "kid-unknown", map[string]string{"kid-unknown": "unknown-channel-secret"})
+
+	activeEnv, err := activeKeyring.EncryptString(`{"telegram_bot_token":"123456:active-token"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldEnv, err := oldKeyring.EncryptString(`{"slack_webhook_url":"https://hooks.slack.com/services/T/B/OLD"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknownEnv, err := unknownKeyring.EncryptString(`{"smtp_password":"unknown"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+
+	t.Run("collects notification channel envelopes and key IDs", func(t *testing.T) {
+		db, state := newCredMetaStubDB(t, map[string][]string{
+			"monitoring_notification_channels": {oldEnv, activeEnv},
+		})
+		svc := &InstanceBackupService{db: db, keyring: activeKeyring}
+
+		values, err := svc.collectSensitiveCredentialValues(ctx)
+		if err != nil {
+			t.Fatalf("collectSensitiveCredentialValues() error = %v", err)
+		}
+		if want := []string{oldEnv, activeEnv}; !reflect.DeepEqual(values, want) {
+			t.Fatalf("values = %#v, want %#v", values, want)
+		}
+
+		foundQuery := false
+		for _, q := range state.queries {
+			if strings.Contains(q, "SELECT encrypted_secret FROM monitoring_notification_channels WHERE encrypted_secret != ''") {
+				foundQuery = true
+				break
+			}
+		}
+		if !foundQuery {
+			t.Fatalf("expected monitoring_notification_channels query, got %v", state.queries)
+		}
+
+		keyIDs, err := svc.collectRequiredCredentialKeyIDs(ctx)
+		if err != nil {
+			t.Fatalf("collectRequiredCredentialKeyIDs() error = %v", err)
+		}
+		if want := []string{"kid-active", "kid-old"}; !reflect.DeepEqual(keyIDs, want) {
+			t.Fatalf("required_key_ids = %v, want %v", keyIDs, want)
+		}
+	})
+
+	t.Run("VerifyStoredCredentials validates channel envelopes", func(t *testing.T) {
+		dbActive, _ := newCredMetaStubDB(t, map[string][]string{
+			"monitoring_notification_channels": {activeEnv},
+		})
+		if err := VerifyStoredCredentials(ctx, dbActive, activeKeyring, true); err != nil {
+			t.Fatalf("active envelope requireActive=true error = %v", err)
+		}
+
+		dbOld, _ := newCredMetaStubDB(t, map[string][]string{
+			"monitoring_notification_channels": {oldEnv},
+		})
+		if err := VerifyStoredCredentials(ctx, dbOld, activeKeyring, false); err != nil {
+			t.Fatalf("historical envelope requireActive=false error = %v", err)
+		}
+		if err := VerifyStoredCredentials(ctx, dbOld, activeKeyring, true); err == nil {
+			t.Fatal("historical envelope requireActive=true error = nil, want error")
+		}
+
+		dbUnknown, _ := newCredMetaStubDB(t, map[string][]string{
+			"monitoring_notification_channels": {unknownEnv},
+		})
+		if err := VerifyStoredCredentials(ctx, dbUnknown, activeKeyring, false); err == nil {
+			t.Fatal("unknown key envelope error = nil, want error")
+		}
+
+		dbCorrupt, _ := newCredMetaStubDB(t, map[string][]string{
+			"monitoring_notification_channels": {"not-an-envelope"},
+		})
+		if err := VerifyStoredCredentials(ctx, dbCorrupt, activeKeyring, false); err == nil {
+			t.Fatal("corrupt envelope error = nil, want error")
+		}
+	})
+
+	t.Run("42P01 on pre-v34 treats missing table as zero rows, v34+ fails loudly", func(t *testing.T) {
+		errUndefinedTable := &pgconn.PgError{Code: "42P01", Message: `relation "monitoring_notification_channels" does not exist`}
+
+		dbPre34, statePre34 := newCredMetaStubDB(t, map[string][]string{
+			"monitoring_datasources": {activeEnv},
+		})
+		statePre34.monitoringNotificationChannelsErr = errUndefinedTable
+		statePre34.schemaVersion = 33
+
+		svcPre34 := &InstanceBackupService{db: dbPre34, keyring: activeKeyring}
+		values, err := svcPre34.collectSensitiveCredentialValues(ctx)
+		if err != nil {
+			t.Fatalf("collectSensitiveCredentialValues(v33) error = %v, want nil", err)
+		}
+		if !reflect.DeepEqual(values, []string{activeEnv}) {
+			t.Fatalf("values = %#v, want [%q]", values, activeEnv)
+		}
+
+		dbV34, stateV34 := newCredMetaStubDB(t, map[string][]string{
+			"monitoring_datasources": {activeEnv},
+		})
+		stateV34.monitoringNotificationChannelsErr = errUndefinedTable
+		stateV34.schemaVersion = 34
+
+		svcV34 := &InstanceBackupService{db: dbV34, keyring: activeKeyring}
+		if _, err := svcV34.collectSensitiveCredentialValues(ctx); err == nil {
+			t.Fatal("collectSensitiveCredentialValues(v34) error = nil, want error")
+		}
+		if err := VerifyStoredCredentials(ctx, dbV34, activeKeyring, false); err == nil {
+			t.Fatal("VerifyStoredCredentials(v34) error = nil, want error")
 		}
 	})
 }

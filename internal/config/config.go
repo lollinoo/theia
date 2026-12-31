@@ -31,6 +31,14 @@ const (
 	hardDynamicInterfaceMaxLimit    = 4096
 
 	maxSyslogWorkers = 64
+
+	defaultAlertHistoryRetentionDays = 90
+	minAlertHistoryRetentionDays     = 1
+	maxAlertHistoryRetentionDays     = 3650
+
+	defaultAlertEvalIntervalSeconds = 15
+	minAlertEvalIntervalSeconds     = 5
+	maxAlertEvalIntervalSeconds     = 300
 )
 
 // Config holds bootstrap configuration loaded from YAML / environment.
@@ -90,6 +98,8 @@ type MonitoringConfig struct {
 	LogsQueueCapacity            int    `yaml:"logs_queue_capacity" json:"logs_queue_capacity,omitempty"`
 	LogsTimeoutSeconds           int    `yaml:"logs_timeout_seconds" json:"logs_timeout_seconds,omitempty"`
 	LogsRetries                  int    `yaml:"logs_retries" json:"logs_retries"`
+	AlertHistoryRetentionDays    int    `yaml:"alert_history_retention_days" json:"alert_history_retention_days,omitempty"`
+	AlertEvalIntervalSeconds     int    `yaml:"alert_eval_interval_seconds" json:"alert_eval_interval_seconds,omitempty"`
 }
 
 // RemoteWriteActive reports whether native remote_write ingestion should start.
@@ -209,6 +219,8 @@ func defaults() *Config {
 			LogsQueueCapacity:            50000,
 			LogsTimeoutSeconds:           5,
 			LogsRetries:                  3,
+			AlertHistoryRetentionDays:    defaultAlertHistoryRetentionDays,
+			AlertEvalIntervalSeconds:     defaultAlertEvalIntervalSeconds,
 		},
 	}
 }
@@ -824,6 +836,20 @@ func applyMonitoringEnv(cfg *Config) error {
 		}
 		cfg.Monitoring.LogsRetries = parsed
 	}
+	if v := os.Getenv("THEIA_ALERT_HISTORY_RETENTION_DAYS"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_ALERT_HISTORY_RETENTION_DAYS", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.AlertHistoryRetentionDays = parsed
+	}
+	if v := os.Getenv("THEIA_ALERT_EVAL_INTERVAL_SECONDS"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_ALERT_EVAL_INTERVAL_SECONDS", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.AlertEvalIntervalSeconds = parsed
+	}
 	return nil
 }
 
@@ -915,6 +941,12 @@ func validateMonitoringConfig(cfg *Config) error {
 	}
 	if cfg.Monitoring.LogsRetries < 0 {
 		return fmt.Errorf("monitoring.logs_retries must be non-negative")
+	}
+	if cfg.Monitoring.AlertHistoryRetentionDays < minAlertHistoryRetentionDays || cfg.Monitoring.AlertHistoryRetentionDays > maxAlertHistoryRetentionDays {
+		return fmt.Errorf("monitoring.alert_history_retention_days must be between %d and %d", minAlertHistoryRetentionDays, maxAlertHistoryRetentionDays)
+	}
+	if cfg.Monitoring.AlertEvalIntervalSeconds < minAlertEvalIntervalSeconds || cfg.Monitoring.AlertEvalIntervalSeconds > maxAlertEvalIntervalSeconds {
+		return fmt.Errorf("monitoring.alert_eval_interval_seconds must be between %d and %d", minAlertEvalIntervalSeconds, maxAlertEvalIntervalSeconds)
 	}
 	return nil
 }
