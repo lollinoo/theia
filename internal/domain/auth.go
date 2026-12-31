@@ -51,9 +51,15 @@ const (
 	PermissionCredentialsRead   = "credentials:read"
 	PermissionCredentialsUpdate = "credentials:update"
 	PermissionCredentialsReveal = "credentials:reveal"
-	PermissionBackupsRead       = "backups:read"
-	PermissionBackupsUpdate     = "backups:update"
-	PermissionBridgeTokenCreate = "bridge:token:create"
+	PermissionBackupsRead          = "backups:read"
+	PermissionBackupsUpdate        = "backups:update"
+	PermissionBridgeTokenCreate    = "bridge:token:create"
+	PermissionMonitoringRead       = "monitoring:read"
+	PermissionLogsRead             = "logs:read"
+	PermissionDashboardsWrite      = "dashboards:write"
+	PermissionAlertsManage         = "alerts:manage"
+	PermissionDatasourcesManage    = "datasources:manage"
+	PermissionMonitoringSystemRead = "monitoring:system:read"
 )
 
 var (
@@ -325,6 +331,12 @@ func SystemPermissions() []SystemPermission {
 		{Key: PermissionBackupsRead, Description: "Read backups", Resource: "backups", Action: "read"},
 		{Key: PermissionBackupsUpdate, Description: "Update backups", Resource: "backups", Action: "update"},
 		{Key: PermissionBridgeTokenCreate, Description: "Create bridge tokens", Resource: "bridge:token", Action: "create"},
+		{Key: PermissionMonitoringRead, Description: "Read monitoring dashboards and metrics", Resource: "monitoring", Action: "read"},
+		{Key: PermissionLogsRead, Description: "Read device logs and log explorer", Resource: "logs", Action: "read"},
+		{Key: PermissionDashboardsWrite, Description: "Create and edit monitoring dashboards", Resource: "dashboards", Action: "write"},
+		{Key: PermissionAlertsManage, Description: "Manage alert rules, silences, and alert incidents", Resource: "alerts", Action: "manage"},
+		{Key: PermissionDatasourcesManage, Description: "Manage monitoring datasources, notification channels, and syslog settings", Resource: "datasources", Action: "manage"},
+		{Key: PermissionMonitoringSystemRead, Description: "Read Theia system metrics and backend application logs", Resource: "monitoring:system", Action: "read"},
 	}
 }
 
@@ -357,6 +369,12 @@ func SystemRolePermissionKeys(roleName string) []string {
 			PermissionBackupsRead,
 			PermissionBackupsUpdate,
 			PermissionBridgeTokenCreate,
+			PermissionMonitoringRead,
+			PermissionLogsRead,
+			PermissionDashboardsWrite,
+			PermissionAlertsManage,
+			PermissionDatasourcesManage,
+			PermissionMonitoringSystemRead,
 		}
 	case RoleManager:
 		return []string{
@@ -371,6 +389,10 @@ func SystemRolePermissionKeys(roleName string) []string {
 			PermissionBackupsRead,
 			PermissionBackupsUpdate,
 			PermissionBridgeTokenCreate,
+			PermissionMonitoringRead,
+			PermissionLogsRead,
+			PermissionDashboardsWrite,
+			PermissionAlertsManage,
 		}
 	case RoleUser:
 		return []string{
@@ -381,6 +403,8 @@ func SystemRolePermissionKeys(roleName string) []string {
 			PermissionDevicesRead,
 			PermissionDevicesUpdate,
 			PermissionBackupsRead,
+			PermissionMonitoringRead,
+			PermissionLogsRead,
 		}
 	case RoleViewer:
 		return []string{
@@ -389,6 +413,8 @@ func SystemRolePermissionKeys(roleName string) []string {
 			PermissionTopologyRead,
 			PermissionDevicesRead,
 			PermissionBackupsRead,
+			PermissionMonitoringRead,
+			PermissionLogsRead,
 		}
 	default:
 		return nil

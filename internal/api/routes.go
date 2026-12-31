@@ -30,6 +30,7 @@ const (
 	routeMiddlewareRestoreUpload
 	routeMiddlewareDeviceImportUpload
 	routeMiddlewareWebSocketUpgrade
+	routeMiddlewareSSEStream
 )
 
 // routeHandlerKey is the stable join key between route metadata and constructed handler instances.
@@ -72,9 +73,17 @@ const (
 	routeHandlerInstanceBackupItem             routeHandlerKey = "instanceBackupItem"
 	routeHandlerInstanceBackupRestore          routeHandlerKey = "instanceBackupRestore"
 	routeHandlerInstanceBackupRestoreStatus    routeHandlerKey = "instanceBackupRestoreStatus"
-	routeHandlerLinkCollection              routeHandlerKey = "linkCollection"
-	routeHandlerLinkItem                    routeHandlerKey = "linkItem"
-	routeHandlerPositionCollection          routeHandlerKey = "positionCollection"
+	routeHandlerLinkCollection                  routeHandlerKey = "linkCollection"
+	routeHandlerLinkItem                        routeHandlerKey = "linkItem"
+	routeHandlerMonitoringLogsAggregations      routeHandlerKey = "monitoringLogsAggregations"
+	routeHandlerMonitoringLogsExport            routeHandlerKey = "monitoringLogsExport"
+	routeHandlerMonitoringLogsHistogram         routeHandlerKey = "monitoringLogsHistogram"
+	routeHandlerMonitoringLogsQuery             routeHandlerKey = "monitoringLogsQuery"
+	routeHandlerMonitoringLogsTail              routeHandlerKey = "monitoringLogsTail"
+	routeHandlerMonitoringSavedLogQueries       routeHandlerKey = "monitoringSavedLogQueries"
+	routeHandlerMonitoringSavedLogQueryItem     routeHandlerKey = "monitoringSavedLogQueryItem"
+	routeHandlerMonitoringSyslogSettings        routeHandlerKey = "monitoringSyslogSettings"
+	routeHandlerPositionCollection              routeHandlerKey = "positionCollection"
 	routeHandlerPrometheusHealth            routeHandlerKey = "prometheusHealth"
 	routeHandlerRuntimeOverview             routeHandlerKey = "runtimeOverview"
 	routeHandlerSettingsCollection          routeHandlerKey = "settingsCollection"
@@ -620,6 +629,28 @@ var apiRouteSpecs = []apiRouteSpec{
 	protectedRoute("admin roles", "/api/v1/admin/roles", "/api/v1/admin/", routeHandlerAdmin, routeMiddlewareNormalJSON, readPolicy(domain.PermissionRolesRead)),
 	protectedRoute("admin permissions", "/api/v1/admin/permissions", "/api/v1/admin/", routeHandlerAdmin, routeMiddlewareNormalJSON, readPolicy(domain.PermissionRolesRead)),
 	protectedRoute("admin audit logs", "/api/v1/admin/audit-logs", "/api/v1/admin/", routeHandlerAdmin, routeMiddlewareNormalJSON, readPolicy(domain.PermissionAuditLogsRead)),
+
+	protectedRoute("monitoring logs query", "/api/v1/monitoring/logs/query", "/api/v1/monitoring/logs/query", routeHandlerMonitoringLogsQuery, routeMiddlewareNormalJSON, postPolicy(domain.PermissionLogsRead)),
+	protectedRoute("monitoring logs histogram", "/api/v1/monitoring/logs/histogram", "/api/v1/monitoring/logs/histogram", routeHandlerMonitoringLogsHistogram, routeMiddlewareNormalJSON, postPolicy(domain.PermissionLogsRead)),
+	protectedRoute("monitoring logs aggregations", "/api/v1/monitoring/logs/aggregations", "/api/v1/monitoring/logs/aggregations", routeHandlerMonitoringLogsAggregations, routeMiddlewareNormalJSON, postPolicy(domain.PermissionLogsRead)),
+	protectedRoute("monitoring logs export", "/api/v1/monitoring/logs/export", "/api/v1/monitoring/logs/export", routeHandlerMonitoringLogsExport, routeMiddlewareBinaryDownload, postPolicy(domain.PermissionLogsRead)),
+	protectedRoute("monitoring logs tail", "/api/v1/monitoring/logs/tail", "/api/v1/monitoring/logs/tail", routeHandlerMonitoringLogsTail, routeMiddlewareSSEStream, policy(
+		methodPolicy(http.MethodGet, domain.PermissionLogsRead),
+	)),
+	protectedRoute("monitoring logs saved queries", "/api/v1/monitoring/logs/saved-queries", "/api/v1/monitoring/logs/saved-queries", routeHandlerMonitoringSavedLogQueries, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionLogsRead),
+		methodPolicy(http.MethodHead, domain.PermissionLogsRead),
+		methodPolicy(http.MethodPost, domain.PermissionLogsRead),
+	)),
+	protectedRoute("monitoring logs saved query", "/api/v1/monitoring/logs/saved-queries/{queryID}", "/api/v1/monitoring/logs/saved-queries/", routeHandlerMonitoringSavedLogQueryItem, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodPut, domain.PermissionLogsRead),
+		methodPolicy(http.MethodDelete, domain.PermissionLogsRead),
+	)),
+	protectedRoute("monitoring syslog settings", "/api/v1/monitoring/syslog/settings", "/api/v1/monitoring/syslog/settings", routeHandlerMonitoringSyslogSettings, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodHead, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodPut, domain.PermissionDatasourcesManage),
+	)),
 
 	protectedRoute("health", "/api/v1/health", "/api/v1/health", routeHandlerHealth, routeMiddlewareNormalJSON, readPolicy(domain.PermissionSettingsRead)),
 	protectedRoute("prometheus health", "/api/v1/prometheus/health", "/api/v1/prometheus/health", routeHandlerPrometheusHealth, routeMiddlewareNormalJSON, readPolicy(domain.PermissionSettingsRead)),

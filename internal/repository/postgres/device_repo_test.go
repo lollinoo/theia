@@ -1500,8 +1500,8 @@ var stubInterfaceColumns = []string{
 }
 
 func TestMigration000030MonitoringSNMPCollection(t *testing.T) {
-	if got := SupportedSchemaVersion(); got != 30 {
-		t.Fatalf("SupportedSchemaVersion() = %d, want 30", got)
+	if got := SupportedSchemaVersion(); got < 30 {
+		t.Fatalf("SupportedSchemaVersion() = %d, want >= 30", got)
 	}
 
 	upBytes, err := migrationsFS.ReadFile("migrations/000030_monitoring_snmp_collection.up.sql")
@@ -1545,16 +1545,17 @@ func TestMigration000030MonitoringSNMPCollection(t *testing.T) {
 		}
 	}
 
-	// Verify RequireCurrentSchema matches version 30 and rejects stale or dirty states.
+	// Verify RequireCurrentSchema matches the current schema version and rejects stale or dirty states.
+	currentVersion := int64(SupportedSchemaVersion())
 	for _, tc := range []struct {
 		name    string
 		version int64
 		dirty   bool
 		wantErr bool
 	}{
-		{name: "version 30 clean", version: 30, dirty: false, wantErr: false},
-		{name: "version 29 stale", version: 29, dirty: false, wantErr: true},
-		{name: "version 30 dirty", version: 30, dirty: true, wantErr: true},
+		{name: "current version clean", version: currentVersion, dirty: false, wantErr: false},
+		{name: "stale version", version: currentVersion - 1, dirty: false, wantErr: true},
+		{name: "current version dirty", version: currentVersion, dirty: true, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := newStubSQLDB(t, &stubSQLHandler{

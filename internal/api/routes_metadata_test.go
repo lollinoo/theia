@@ -71,6 +71,14 @@ func TestPublicAndSpecialMiddlewareRoutesAreDeclaredInRouteMetadata(t *testing.T
 		{name: "health", method: http.MethodGet, path: "/api/v1/health", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "prometheus health", method: http.MethodGet, path: "/api/v1/prometheus/health", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "runtime overview", method: http.MethodGet, path: "/api/v1/runtime/overview", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring logs query", method: http.MethodPost, path: "/api/v1/monitoring/logs/query", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring logs histogram", method: http.MethodPost, path: "/api/v1/monitoring/logs/histogram", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring logs aggregations", method: http.MethodPost, path: "/api/v1/monitoring/logs/aggregations", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring logs export", method: http.MethodPost, path: "/api/v1/monitoring/logs/export", auth: routeAuthProtected, profile: routeMiddlewareBinaryDownload},
+		{name: "monitoring logs tail", method: http.MethodGet, path: "/api/v1/monitoring/logs/tail", auth: routeAuthProtected, profile: routeMiddlewareSSEStream},
+		{name: "monitoring logs saved queries", method: http.MethodGet, path: "/api/v1/monitoring/logs/saved-queries", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring logs saved query item", method: http.MethodPut, path: "/api/v1/monitoring/logs/saved-queries/q-1", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring syslog settings", method: http.MethodPut, path: "/api/v1/monitoring/syslog/settings", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 	}
 
 	for _, tt := range tests {
@@ -235,6 +243,115 @@ func TestRouteMetadataRestrictsCanvasMapLinkRouteMethods(t *testing.T) {
 			_, got := apiRouteMetadata.match(tt.method, path)
 			if got != tt.want {
 				t.Fatalf("route metadata match(%s, %s) = %t, want %t", tt.method, path, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRouteMetadataMonitoringMethodPoliciesAndHandlerKeys(t *testing.T) {
+	tests := []struct {
+		name        string
+		path        string
+		handlerKey  routeHandlerKey
+		profile     routeMiddlewareProfile
+		allowed     map[string]string
+		disallowed  []string
+	}{
+		{
+			name:       "query",
+			path:       "/api/v1/monitoring/logs/query",
+			handlerKey: routeHandlerMonitoringLogsQuery,
+			profile:    routeMiddlewareNormalJSON,
+			allowed:    map[string]string{http.MethodPost: domain.PermissionLogsRead},
+			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "histogram",
+			path:       "/api/v1/monitoring/logs/histogram",
+			handlerKey: routeHandlerMonitoringLogsHistogram,
+			profile:    routeMiddlewareNormalJSON,
+			allowed:    map[string]string{http.MethodPost: domain.PermissionLogsRead},
+			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "aggregations",
+			path:       "/api/v1/monitoring/logs/aggregations",
+			handlerKey: routeHandlerMonitoringLogsAggregations,
+			profile:    routeMiddlewareNormalJSON,
+			allowed:    map[string]string{http.MethodPost: domain.PermissionLogsRead},
+			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "export",
+			path:       "/api/v1/monitoring/logs/export",
+			handlerKey: routeHandlerMonitoringLogsExport,
+			profile:    routeMiddlewareBinaryDownload,
+			allowed:    map[string]string{http.MethodPost: domain.PermissionLogsRead},
+			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "tail",
+			path:       "/api/v1/monitoring/logs/tail",
+			handlerKey: routeHandlerMonitoringLogsTail,
+			profile:    routeMiddlewareSSEStream,
+			allowed:    map[string]string{http.MethodGet: domain.PermissionLogsRead},
+			disallowed: []string{http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "saved queries collection",
+			path:       "/api/v1/monitoring/logs/saved-queries",
+			handlerKey: routeHandlerMonitoringSavedLogQueries,
+			profile:    routeMiddlewareNormalJSON,
+			allowed: map[string]string{
+				http.MethodGet:  domain.PermissionLogsRead,
+				http.MethodHead: domain.PermissionLogsRead,
+				http.MethodPost: domain.PermissionLogsRead,
+			},
+			disallowed: []string{http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "saved query item",
+			path:       "/api/v1/monitoring/logs/saved-queries/q-1",
+			handlerKey: routeHandlerMonitoringSavedLogQueryItem,
+			profile:    routeMiddlewareNormalJSON,
+			allowed: map[string]string{
+				http.MethodPut:    domain.PermissionLogsRead,
+				http.MethodDelete: domain.PermissionLogsRead,
+			},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPatch},
+		},
+		{
+			name:       "syslog settings",
+			path:       "/api/v1/monitoring/syslog/settings",
+			handlerKey: routeHandlerMonitoringSyslogSettings,
+			profile:    routeMiddlewareNormalJSON,
+			allowed: map[string]string{
+				http.MethodGet:  domain.PermissionDatasourcesManage,
+				http.MethodHead: domain.PermissionDatasourcesManage,
+				http.MethodPut:  domain.PermissionDatasourcesManage,
+			},
+			disallowed: []string{http.MethodPost, http.MethodPatch, http.MethodDelete},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for method, wantPerm := range tt.allowed {
+				spec, ok := apiRouteMetadata.match(method, tt.path)
+				if !ok {
+					t.Fatalf("route metadata did not match %s %s", method, tt.path)
+				}
+				if spec.handlerKey != tt.handlerKey || spec.middlewareProfile != tt.profile {
+					t.Fatalf("%s %s = handler:%s profile:%v, want %s / %v", method, tt.path, spec.handlerKey, spec.middlewareProfile, tt.handlerKey, tt.profile)
+				}
+				if got := spec.methodPolicies[method]; len(got) != 1 || got[0] != wantPerm {
+					t.Fatalf("%s %s permissions = %#v, want [%s]", method, tt.path, got, wantPerm)
+				}
+			}
+			for _, method := range tt.disallowed {
+				if _, ok := apiRouteMetadata.match(method, tt.path); ok {
+					t.Fatalf("route metadata unexpectedly matched disallowed %s %s", method, tt.path)
+				}
 			}
 		})
 	}

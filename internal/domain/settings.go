@@ -48,6 +48,13 @@ const (
 	SettingMonitoringDynamicInterfacesEnabled = "monitoring_dynamic_interfaces_enabled"
 	SettingMonitoringDynamicInterfaceRegex    = "monitoring_dynamic_interface_regex"
 	SettingMonitoringMaxInterfaceSeries       = "monitoring_max_interface_series"
+	// Monitoring syslog & app-log settings are managed exclusively via
+	// /api/v1/monitoring/syslog/settings (gated by datasources:manage).
+	SettingMonitoringSyslogUnknownIPPolicy = "monitoring_syslog_unknown_ip_policy"
+	SettingMonitoringSyslogAllowedCIDRs    = "monitoring_syslog_allowed_cidrs"
+	SettingMonitoringSyslogRateLimitPerIP  = "monitoring_syslog_rate_limit_per_ip"
+	SettingMonitoringSyslogRateBurstPerIP  = "monitoring_syslog_rate_burst_per_ip"
+	SettingMonitoringAppLogsEnabled        = "monitoring_app_logs_enabled"
 )
 
 // SettingPollingPersistenceBatchMS identifies the obsolete stored persistence batching key.

@@ -17,8 +17,10 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -41,6 +43,8 @@ import (
 	"github.com/lollinoo/theia/internal/settingscache"
 	"github.com/lollinoo/theia/internal/ssh"
 	"github.com/lollinoo/theia/internal/state"
+	"github.com/lollinoo/theia/internal/syslog"
+	"github.com/lollinoo/theia/internal/victorialogs"
 	"github.com/lollinoo/theia/internal/worker"
 	"github.com/lollinoo/theia/internal/ws"
 )
@@ -49,6 +53,143 @@ type runtimeConfig = config.Config
 
 type runtimeStopper interface {
 	Stop()
+}
+
+type runtimeStopFunc func()
+
+func (f runtimeStopFunc) Stop() {
+	if f != nil {
+		f()
+	}
+}
+
+type cacheSyslogDeviceLookup struct {
+	cache *cache.DeviceLinkCache
+}
+
+func (l cacheSyslogDeviceLookup) LookupDeviceByIP(ip string) (syslog.DeviceMatch, bool) {
+	if l.cache == nil {
+		return syslog.DeviceMatch{}, false
+	}
+	match, ok := l.cache.LookupDeviceByIP(ip)
+	if !ok {
+		return syslog.DeviceMatch{}, false
+	}
+	deviceID := ""
+	if match.DeviceID != uuid.Nil {
+		deviceID = match.DeviceID.String()
+	}
+	return syslog.DeviceMatch{
+		DeviceID: deviceID,
+		Hostname: match.Hostname,
+		Vendor:   match.Vendor,
+	}, true
+}
+
+// syslogRuntimePolicy holds the live-reloadable syslog ingestion policy and backend app-log sink toggle.
+type syslogRuntimePolicy struct {
+	policy atomic.Pointer[syslog.PolicySnapshot]
+
+	sinkMu       sync.Mutex
+	sink         logging.Sink
+	sinkShutdown bool
+}
+
+func newSyslogRuntimePolicy(initial domain.SyslogRuntimeSettings, sink logging.Sink) *syslogRuntimePolicy {
+	p := &syslogRuntimePolicy{sink: sink}
+	p.Apply(initial)
+	return p
+}
+
+func (p *syslogRuntimePolicy) Snapshot() syslog.PolicySnapshot {
+	if snap := p.policy.Load(); snap != nil {
+		return *snap
+	}
+	return syslog.PolicySnapshot{UnknownIPPolicy: syslog.UnknownIPPolicyDrop}
+}
+
+func (p *syslogRuntimePolicy) Apply(settings domain.SyslogRuntimeSettings) {
+	policyName := syslog.UnknownIPPolicyDrop
+	if normalized, err := domain.NormalizeSyslogUnknownIPPolicy(settings.UnknownIPPolicy); err == nil {
+		policyName = normalized
+	}
+	prefixes, _ := syslog.ParseCIDRList(domain.FormatSyslogAllowedCIDRsCSV(settings.AllowedCIDRs))
+	snap := syslog.PolicySnapshot{
+		UnknownIPPolicy: policyName,
+		AllowedPrefixes: prefixes,
+		RateLimitPerIP:  settings.RateLimitPerIP,
+		RateBurstPerIP:  settings.RateBurstPerIP,
+	}
+
+	p.sinkMu.Lock()
+	defer p.sinkMu.Unlock()
+	p.policy.Store(&snap)
+	if !p.sinkShutdown && settings.AppLogsEnabled && p.sink != nil {
+		logging.SetSink(p.sink)
+	} else {
+		logging.ClearSink()
+	}
+}
+
+func (p *syslogRuntimePolicy) StopSink() {
+	p.sinkMu.Lock()
+	defer p.sinkMu.Unlock()
+	p.sinkShutdown = true
+	logging.ClearSink()
+}
+
+func configSyslogRuntimeSettings(cfg *runtimeConfig) domain.SyslogRuntimeSettings {
+	settings := domain.DefaultSyslogRuntimeSettings()
+	if cfg == nil {
+		return settings
+	}
+	if policy, err := domain.NormalizeSyslogUnknownIPPolicy(cfg.Monitoring.SyslogUnknownIPPolicy); err == nil {
+		settings.UnknownIPPolicy = policy
+	}
+	if cidrs, _, err := domain.ParseSyslogAllowedCIDRsCSV(cfg.Monitoring.SyslogAllowedCIDRs); err == nil {
+		settings.AllowedCIDRs = cidrs
+	}
+	if cfg.Monitoring.SyslogRateLimitPerIP >= 0 && cfg.Monitoring.SyslogRateLimitPerIP <= domain.SyslogMaxRateLimitPerIP {
+		settings.RateLimitPerIP = cfg.Monitoring.SyslogRateLimitPerIP
+	}
+	if cfg.Monitoring.SyslogRateBurstPerIP >= 0 && cfg.Monitoring.SyslogRateBurstPerIP <= domain.SyslogMaxRateBurstPerIP {
+		settings.RateBurstPerIP = cfg.Monitoring.SyslogRateBurstPerIP
+	}
+	settings.AppLogsEnabled = cfg.Monitoring.AppLogsToVictoriaLogs
+	return settings
+}
+
+func loadInitialSyslogRuntimeSettings(cfg *runtimeConfig, settingsRepo domain.SettingsRepository) domain.SyslogRuntimeSettings {
+	settings := configSyslogRuntimeSettings(cfg)
+	if settingsRepo == nil {
+		return settings
+	}
+	if raw, err := settingsRepo.Get(domain.SettingMonitoringSyslogUnknownIPPolicy); err == nil && strings.TrimSpace(raw) != "" {
+		if policy, err := domain.NormalizeSyslogUnknownIPPolicy(raw); err == nil {
+			settings.UnknownIPPolicy = policy
+		}
+	}
+	if raw, err := settingsRepo.Get(domain.SettingMonitoringSyslogAllowedCIDRs); err == nil {
+		if cidrs, _, err := domain.ParseSyslogAllowedCIDRsCSV(raw); err == nil {
+			settings.AllowedCIDRs = cidrs
+		}
+	}
+	if raw, err := settingsRepo.Get(domain.SettingMonitoringSyslogRateLimitPerIP); err == nil && strings.TrimSpace(raw) != "" {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && parsed >= 0 && parsed <= domain.SyslogMaxRateLimitPerIP {
+			settings.RateLimitPerIP = parsed
+		}
+	}
+	if raw, err := settingsRepo.Get(domain.SettingMonitoringSyslogRateBurstPerIP); err == nil && strings.TrimSpace(raw) != "" {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && parsed >= 0 && parsed <= domain.SyslogMaxRateBurstPerIP {
+			settings.RateBurstPerIP = parsed
+		}
+	}
+	if raw, err := settingsRepo.Get(domain.SettingMonitoringAppLogsEnabled); err == nil && strings.TrimSpace(raw) != "" {
+		if parsed, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
+			settings.AppLogsEnabled = parsed
+		}
+	}
+	return settings
 }
 
 type runtimeChild struct {
@@ -808,10 +949,129 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 		log.Println("Native monitoring remote_write disabled: no victoria_metrics_url configured or remote_write_enabled=false")
 	}
 
-	if err := startPipelineWithTopologyRecovery(ctx, pipeline, deviceImportTopologyCoordinator); err != nil {
+	var logsWriter *victorialogs.Writer
+	var logsClient *victorialogs.Client
+	var appLogSink logging.Sink
+	var syslogReceiver *syslog.Receiver
+	var syslogPolicy *syslogRuntimePolicy
+
+	stopMonitoringStartup := func() {
+		if syslogReceiver != nil {
+			syslogReceiver.Stop()
+		}
+		if syslogPolicy != nil {
+			syslogPolicy.StopSink()
+		} else {
+			logging.ClearSink()
+		}
+		if logsWriter != nil {
+			logsWriter.Stop()
+		}
 		if remoteWriter != nil {
 			remoteWriter.Stop()
 		}
+	}
+
+	if cfg.Monitoring.LogsWriterActive() {
+		vlWriterCfg := victorialogs.DefaultWriterConfig(cfg.Monitoring.VictoriaLogsInsertEndpoint())
+		vlWriterCfg.BatchSize = cfg.Monitoring.LogsBatchSize
+		vlWriterCfg.FlushInterval = time.Duration(cfg.Monitoring.LogsFlushIntervalMS) * time.Millisecond
+		vlWriterCfg.QueueCapacity = cfg.Monitoring.LogsQueueCapacity
+		vlWriterCfg.RequestTimeout = time.Duration(cfg.Monitoring.LogsTimeoutSeconds) * time.Second
+		vlWriterCfg.MaxRetries = cfg.Monitoring.LogsRetries
+		vlWriterCfg.Registry = observability.Default()
+
+		writer, err := victorialogs.NewWriter(vlWriterCfg)
+		if err != nil {
+			stopMonitoringStartup()
+			return fmt.Errorf("initialize victorialogs writer: %w", err)
+		}
+		writer.Start()
+		logsWriter = writer
+
+		client, err := victorialogs.NewClient(victorialogs.DefaultClientConfig(cfg.Monitoring.VictoriaLogsURL))
+		if err != nil {
+			stopMonitoringStartup()
+			return fmt.Errorf("initialize victorialogs client: %w", err)
+		}
+		logsClient = client
+
+		hostname, _ := os.Hostname()
+		hostname = strings.TrimSpace(hostname)
+		if hostname == "" {
+			hostname = "theia-backend"
+		}
+		appLogSink = logging.Sink(func(e logging.Entry) {
+			logsWriter.Enqueue([]victorialogs.LogEntry{{
+				SourceType: victorialogs.SourceTypeTheiaBackend,
+				Vendor:     "theia",
+				Hostname:   hostname,
+				Severity:   e.LevelName,
+				Facility:   "app",
+				Topic:      "backend",
+				Topics:     "backend",
+				AppName:    "theia-backend",
+				Protocol:   "app",
+				Format:     "app",
+				Timestamp:  e.Timestamp,
+				Message:    e.Message,
+			}})
+		})
+
+		redactedLogsEndpoint := cfg.Monitoring.VictoriaLogsInsertEndpoint()
+		if parsed, parseErr := url.Parse(redactedLogsEndpoint); parseErr == nil {
+			redactedLogsEndpoint = parsed.Redacted()
+		}
+		log.Printf(
+			"Native monitoring VictoriaLogs writer enabled: endpoint=%s batch_size=%d flush_interval_ms=%d queue_capacity=%d",
+			redactedLogsEndpoint,
+			cfg.Monitoring.LogsBatchSize,
+			cfg.Monitoring.LogsFlushIntervalMS,
+			cfg.Monitoring.LogsQueueCapacity,
+		)
+	} else {
+		log.Println("Native monitoring VictoriaLogs writer disabled: no victoria_logs_url configured")
+	}
+
+	initialSyslogSettings := loadInitialSyslogRuntimeSettings(cfg, settingsRepo)
+	syslogPolicy = newSyslogRuntimePolicy(initialSyslogSettings, appLogSink)
+
+	if cfg.Monitoring.SyslogActive() {
+		// Warm device IP index so the receiver enriches packets immediately on startup.
+		if _, warmErr := deviceLinkCache.GetDevices(); warmErr != nil {
+			log.Printf("Warning: failed to warm device cache before syslog startup: %v", warmErr)
+		}
+		receiver, err := syslog.NewReceiver(syslog.Config{
+			UDPAddr:         cfg.Monitoring.SyslogUDPAddr,
+			TCPAddr:         cfg.Monitoring.SyslogTCPAddr,
+			RecvBufferBytes: cfg.Monitoring.SyslogRecvBufferBytes,
+			Workers:         cfg.Monitoring.SyslogWorkers,
+			QueueCapacity:   cfg.Monitoring.SyslogQueueCapacity,
+			DeviceLookup:    cacheSyslogDeviceLookup{cache: deviceLinkCache},
+			PolicyProvider:  syslogPolicy.Snapshot,
+			Sink:            logsWriter,
+			Registry:        observability.Default(),
+		})
+		if err != nil {
+			stopMonitoringStartup()
+			return fmt.Errorf("initialize syslog receiver: %w", err)
+		}
+		if err := receiver.Start(); err != nil {
+			stopMonitoringStartup()
+			return fmt.Errorf("start syslog receiver: %w", err)
+		}
+		syslogReceiver = receiver
+		log.Printf(
+			"Native monitoring syslog receiver started: udp=%s tcp=%s workers=%d queue_capacity=%d",
+			cfg.Monitoring.SyslogUDPAddr,
+			cfg.Monitoring.SyslogTCPAddr,
+			cfg.Monitoring.SyslogWorkers,
+			cfg.Monitoring.SyslogQueueCapacity,
+		)
+	}
+
+	if err := startPipelineWithTopologyRecovery(ctx, pipeline, deviceImportTopologyCoordinator); err != nil {
+		stopMonitoringStartup()
 		return err
 	}
 	if selfMetricsPusher != nil {
@@ -821,6 +1081,14 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 		backupScheduler.Start(ctx)
 	}
 	deviceBackupScheduler.Start(ctx)
+
+	liveTailStopCh := make(chan struct{})
+	var liveTailStopOnce sync.Once
+	stopLiveTail := runtimeStopFunc(func() {
+		liveTailStopOnce.Do(func() {
+			close(liveTailStopCh)
+		})
+	})
 
 	apiSecurity := api.SecurityConfig{
 		AllowedOrigins: cfg.AllowedOrigins,
@@ -832,6 +1100,15 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	if remoteWriter != nil {
 		children = append(children, runtimeChild{name: "metrics-remote-write", stopper: remoteWriter})
 	}
+	if logsWriter != nil {
+		children = append(children,
+			runtimeChild{name: "logs-writer", stopper: logsWriter},
+			runtimeChild{name: "app-log-sink", stopper: runtimeStopFunc(syslogPolicy.StopSink)},
+		)
+	}
+	if syslogReceiver != nil {
+		children = append(children, runtimeChild{name: "syslog-receiver", stopper: syslogReceiver})
+	}
 	children = append(children, runtimeChild{name: "pipeline", stopper: pipeline})
 	if selfMetricsPusher != nil {
 		children = append(children, runtimeChild{name: "self-metrics-pusher", stopper: selfMetricsPusher})
@@ -839,7 +1116,10 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	if backupScheduler != nil {
 		children = append(children, runtimeChild{name: "instance-backup-scheduler", stopper: backupScheduler})
 	}
-	children = append(children, runtimeChild{name: "device-backup-scheduler", stopper: deviceBackupScheduler})
+	children = append(children,
+		runtimeChild{name: "device-backup-scheduler", stopper: deviceBackupScheduler},
+		runtimeChild{name: "logs-live-tail", stopper: stopLiveTail},
+	)
 
 	var server *http.Server
 	var restoreShutdownOnce sync.Once
@@ -859,7 +1139,42 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 		})
 	}
 
-	router := api.NewRouter(db, deviceService, linkRepo, positionRepo, canvasMapRepo, canvasMapPositionRepo, settingsRepo, snmpProfileRepo, credentialProfileRepo, areaRepo, backupService, vendorRegistry, vendorConfigRepo, pipeline, instanceBackupService, restoreRestarter, cfg.BridgeBinariesDir, pipeline.GetOrBuildOverviewState, wsHandler, api.WithSecurity(apiSecurity), api.WithAuthService(authService), api.WithBridgeService(bridgeService), api.WithDeviceImportService(deviceImportService), api.WithDeviceImportTopologyCoordinator(deviceImportTopologyCoordinator), api.WithAuditLogRepository(authRepo), api.WithBulkDownloadLeases(postgres.NewBulkOperationLeaseRepo(leaseDB)), api.WithRuntimeEnvironment(cfg.DeploymentEnv))
+	syslogRuntimeInfo := api.SyslogRuntimeInfo{
+		VictoriaLogsConfigured: cfg.Monitoring.LogsWriterActive(),
+		SyslogEnabled:          syslogReceiver != nil,
+		Defaults:               configSyslogRuntimeSettings(cfg),
+	}
+	if syslogReceiver != nil {
+		if addr := syslogReceiver.UDPAddr(); addr != nil {
+			syslogRuntimeInfo.UDPListenAddr = addr.String()
+		} else {
+			syslogRuntimeInfo.UDPListenAddr = cfg.Monitoring.SyslogUDPAddr
+		}
+		if addr := syslogReceiver.TCPAddr(); addr != nil {
+			syslogRuntimeInfo.TCPListenAddr = addr.String()
+		} else {
+			syslogRuntimeInfo.TCPListenAddr = cfg.Monitoring.SyslogTCPAddr
+		}
+	}
+
+	routerOpts := []api.RouterOption{
+		api.WithSecurity(apiSecurity),
+		api.WithAuthService(authService),
+		api.WithBridgeService(bridgeService),
+		api.WithDeviceImportService(deviceImportService),
+		api.WithDeviceImportTopologyCoordinator(deviceImportTopologyCoordinator),
+		api.WithAuditLogRepository(authRepo),
+		api.WithBulkDownloadLeases(postgres.NewBulkOperationLeaseRepo(leaseDB)),
+		api.WithRuntimeEnvironment(cfg.DeploymentEnv),
+		api.WithSavedLogQueryRepository(postgres.NewSavedLogQueryRepo(db)),
+		api.WithSyslogSettingsRuntime(syslogRuntimeInfo, syslogPolicy.Apply),
+		api.WithShutdownSignal(liveTailStopCh),
+	}
+	if logsClient != nil {
+		routerOpts = append(routerOpts, api.WithMonitoringLogsClient(logsClient))
+	}
+
+	router := api.NewRouter(db, deviceService, linkRepo, positionRepo, canvasMapRepo, canvasMapPositionRepo, settingsRepo, snmpProfileRepo, credentialProfileRepo, areaRepo, backupService, vendorRegistry, vendorConfigRepo, pipeline, instanceBackupService, restoreRestarter, cfg.BridgeBinariesDir, pipeline.GetOrBuildOverviewState, wsHandler, routerOpts...)
 	metricsHandler := observability.Handler(dbPools...)
 	metricsToken := strings.TrimSpace(cfg.MetricsToken)
 	var activation *service.ManagedActivation
@@ -1041,6 +1356,8 @@ func runtimeDebugSettingsSummary(cfg *runtimeConfig, settingsRepo domain.Setting
 		fmt.Sprintf("victoriametrics_configured=%t", cfg != nil && strings.TrimSpace(cfg.Monitoring.VictoriaMetricsURL) != ""),
 		fmt.Sprintf("victorialogs_configured=%t", cfg != nil && strings.TrimSpace(cfg.Monitoring.VictoriaLogsURL) != ""),
 		fmt.Sprintf("remote_write_enabled=%t", cfg != nil && cfg.Monitoring.RemoteWriteActive()),
+		fmt.Sprintf("syslog_enabled=%t", cfg != nil && cfg.Monitoring.SyslogActive()),
+		fmt.Sprintf("app_logs_enabled=%t", loadInitialSyslogRuntimeSettings(cfg, settingsRepo).AppLogsEnabled),
 	}
 	return strings.Join(parts, " ")
 }

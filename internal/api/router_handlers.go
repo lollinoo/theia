@@ -65,6 +65,23 @@ func buildRouteHandlers(deps routerDependencies, routerOpts routerOptions) map[r
 	instanceBackupHandler := NewInstanceBackupHandlerWithRestarter(deps.instanceBackupService, deps.restoreRestarter)
 	bridgeHandler := NewBridgeHandlerWithService(deps.bridgeBinariesDir, routerOpts.bridgeService)
 	userSettingsHandler := NewUserSettingsHandler(routerOpts.bridgeService, deps.bridgeBinariesDir)
+	savedLogQueryRepo := routerOpts.savedLogQueryRepo
+	if savedLogQueryRepo == nil && deps.db != nil {
+		savedLogQueryRepo = postgres.NewSavedLogQueryRepo(deps.db)
+	}
+	monitoringLogsHandler := NewMonitoringLogsHandler(
+		routerOpts.monitoringLogsClient,
+		savedLogQueryRepo,
+		deps.deviceService,
+		deps.canvasMapRepo,
+		routerOpts.shutdownSignal,
+	)
+	monitoringSyslogSettingsHandler := NewMonitoringSyslogSettingsHandler(
+		deps.settingsRepo,
+		routerOpts.auditLogs,
+		routerOpts.syslogRuntimeInfo,
+		routerOpts.onSyslogSettingsUpdated,
+	)
 
 	webSocketHandler := http.NotFoundHandler()
 	if deps.wsHandler != nil {
@@ -640,6 +657,71 @@ func buildRouteHandlers(deps routerDependencies, routerOpts routerOptions) map[r
 				return
 			}
 			prometheusHandler.HandleHealth(w, r)
+		}),
+		routeHandlerMonitoringLogsQuery: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringLogsHandler.HandleQuery(w, r)
+		}),
+		routeHandlerMonitoringLogsHistogram: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringLogsHandler.HandleHistogram(w, r)
+		}),
+		routeHandlerMonitoringLogsAggregations: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringLogsHandler.HandleAggregations(w, r)
+		}),
+		routeHandlerMonitoringLogsExport: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringLogsHandler.HandleExport(w, r)
+		}),
+		routeHandlerMonitoringLogsTail: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringLogsHandler.HandleTail(w, r)
+		}),
+		routeHandlerMonitoringSavedLogQueries: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringLogsHandler.HandleListSavedQueries(w, r)
+			case http.MethodPost:
+				monitoringLogsHandler.HandleCreateSavedQuery(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringSavedLogQueryItem: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodPut:
+				monitoringLogsHandler.HandleUpdateSavedQuery(w, r)
+			case http.MethodDelete:
+				monitoringLogsHandler.HandleDeleteSavedQuery(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringSyslogSettings: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringSyslogSettingsHandler.HandleGet(w, r)
+			case http.MethodPut:
+				monitoringSyslogSettingsHandler.HandleUpdate(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
 		}),
 		routeHandlerWebSocket: webSocketHandler,
 	}

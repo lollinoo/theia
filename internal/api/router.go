@@ -17,14 +17,19 @@ import (
 
 // routerOptions collects optional services that alter middleware or route behavior.
 type routerOptions struct {
-	security             SecurityConfig
-	auth                 authProvider
-	bridgeService        *service.BridgeService
-	deviceImport         deviceImportProvider
-	deviceImportTopology deviceImportTopologyProvider
-	auditLogs            domain.AuditLogRepository
-	bulkDownloadLeases   domain.BulkOperationLeaseRepository
-	runtimeEnvironment   string
+	security                SecurityConfig
+	auth                    authProvider
+	bridgeService           *service.BridgeService
+	deviceImport            deviceImportProvider
+	deviceImportTopology    deviceImportTopologyProvider
+	auditLogs               domain.AuditLogRepository
+	bulkDownloadLeases      domain.BulkOperationLeaseRepository
+	runtimeEnvironment      string
+	monitoringLogsClient    MonitoringLogsClient
+	savedLogQueryRepo       SavedLogQueryRepository
+	syslogRuntimeInfo       SyslogRuntimeInfo
+	onSyslogSettingsUpdated func(domain.SyslogRuntimeSettings)
+	shutdownSignal          <-chan struct{}
 }
 
 // WithDeviceImportTopologyCoordinator configures resumable Bootstrap-Once controls.
@@ -81,6 +86,35 @@ func WithAuditLogRepository(auditLogs domain.AuditLogRepository) RouterOption {
 func WithRuntimeEnvironment(environment string) RouterOption {
 	return func(options *routerOptions) {
 		options.runtimeEnvironment = environment
+	}
+}
+
+// WithMonitoringLogsClient configures the VictoriaLogs query and live tail client.
+func WithMonitoringLogsClient(client MonitoringLogsClient) RouterOption {
+	return func(options *routerOptions) {
+		options.monitoringLogsClient = client
+	}
+}
+
+// WithSavedLogQueryRepository configures persistence for Log Explorer saved queries.
+func WithSavedLogQueryRepository(repo SavedLogQueryRepository) RouterOption {
+	return func(options *routerOptions) {
+		options.savedLogQueryRepo = repo
+	}
+}
+
+// WithSyslogSettingsRuntime configures read-only syslog runtime metadata and the live-reload callback.
+func WithSyslogSettingsRuntime(info SyslogRuntimeInfo, onUpdated func(domain.SyslogRuntimeSettings)) RouterOption {
+	return func(options *routerOptions) {
+		options.syslogRuntimeInfo = info
+		options.onSyslogSettingsUpdated = onUpdated
+	}
+}
+
+// WithShutdownSignal supplies a channel closed on server shutdown so SSE streams terminate immediately.
+func WithShutdownSignal(shutdownCh <-chan struct{}) RouterOption {
+	return func(options *routerOptions) {
+		options.shutdownSignal = shutdownCh
 	}
 }
 
@@ -173,6 +207,12 @@ func NewRouter(
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if spec, ok := apiRouteMetadata.matchPath(r.URL.Path); ok && spec.authMode == routeAuthPublic {
 			if middleware.servePublicRoute(w, r, spec) {
+				return
+			}
+		}
+
+		if spec, ok := apiRouteMetadata.matchPath(r.URL.Path); ok && spec.middlewareProfile == routeMiddlewareSSEStream {
+			if middleware.serveRouteProfile(w, r, spec, deps, routerOpts) {
 				return
 			}
 		}

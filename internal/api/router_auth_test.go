@@ -38,6 +38,9 @@ func TestNewRouterRequiresUserSessionForProtectedSurface(t *testing.T) {
 		{name: "health", method: http.MethodGet, path: "/api/v1/health"},
 		{name: "websocket", method: http.MethodGet, path: "/api/v1/ws"},
 		{name: "admin users", method: http.MethodGet, path: "/api/v1/admin/users"},
+		{name: "monitoring logs query", method: http.MethodPost, path: "/api/v1/monitoring/logs/query"},
+		{name: "monitoring logs tail", method: http.MethodGet, path: "/api/v1/monitoring/logs/tail"},
+		{name: "monitoring syslog settings", method: http.MethodGet, path: "/api/v1/monitoring/syslog/settings"},
 	}
 
 	for _, tt := range tests {
@@ -201,6 +204,20 @@ func TestRequiredPermissionsForRegisteredProtectedRoutes(t *testing.T) {
 		{name: "admin role permissions update", method: http.MethodPatch, path: "/api/v1/admin/roles/" + roleID + "/permissions", want: []string{domain.PermissionRolesUpdate}},
 		{name: "admin permissions list", method: http.MethodGet, path: "/api/v1/admin/permissions", want: []string{domain.PermissionRolesRead}},
 		{name: "admin audit logs", method: http.MethodGet, path: "/api/v1/admin/audit-logs", want: []string{domain.PermissionAuditLogsRead}},
+
+		{name: "monitoring logs query", method: http.MethodPost, path: "/api/v1/monitoring/logs/query", want: []string{domain.PermissionLogsRead}},
+		{name: "monitoring logs histogram", method: http.MethodPost, path: "/api/v1/monitoring/logs/histogram", want: []string{domain.PermissionLogsRead}},
+		{name: "monitoring logs aggregations", method: http.MethodPost, path: "/api/v1/monitoring/logs/aggregations", want: []string{domain.PermissionLogsRead}},
+		{name: "monitoring logs export", method: http.MethodPost, path: "/api/v1/monitoring/logs/export", want: []string{domain.PermissionLogsRead}},
+		{name: "monitoring logs tail", method: http.MethodGet, path: "/api/v1/monitoring/logs/tail", want: []string{domain.PermissionLogsRead}},
+		{name: "monitoring saved queries list", method: http.MethodGet, path: "/api/v1/monitoring/logs/saved-queries", want: []string{domain.PermissionLogsRead}},
+		{name: "monitoring saved queries head", method: http.MethodHead, path: "/api/v1/monitoring/logs/saved-queries", want: []string{domain.PermissionLogsRead}},
+		{name: "monitoring saved queries create", method: http.MethodPost, path: "/api/v1/monitoring/logs/saved-queries", want: []string{domain.PermissionLogsRead}},
+		{name: "monitoring saved query update", method: http.MethodPut, path: "/api/v1/monitoring/logs/saved-queries/" + id, want: []string{domain.PermissionLogsRead}},
+		{name: "monitoring saved query delete", method: http.MethodDelete, path: "/api/v1/monitoring/logs/saved-queries/" + id, want: []string{domain.PermissionLogsRead}},
+		{name: "monitoring syslog settings get", method: http.MethodGet, path: "/api/v1/monitoring/syslog/settings", want: []string{domain.PermissionDatasourcesManage}},
+		{name: "monitoring syslog settings head", method: http.MethodHead, path: "/api/v1/monitoring/syslog/settings", want: []string{domain.PermissionDatasourcesManage}},
+		{name: "monitoring syslog settings put", method: http.MethodPut, path: "/api/v1/monitoring/syslog/settings", want: []string{domain.PermissionDatasourcesManage}},
 	}
 
 	for _, tt := range routeTests {
@@ -314,6 +331,10 @@ func TestRequiredPermissionsForUnsupportedRouteMethodsFailClosed(t *testing.T) {
 		{name: "bridge launch request get", method: http.MethodGet, path: "/api/v1/bridge/launch-requests/" + id},
 		{name: "bridge token get", method: http.MethodGet, path: "/api/v1/bridge/token/" + id},
 		{name: "admin user roles get", method: http.MethodGet, path: "/api/v1/admin/users/" + id + "/roles"},
+		{name: "monitoring logs query get", method: http.MethodGet, path: "/api/v1/monitoring/logs/query"},
+		{name: "monitoring logs tail post", method: http.MethodPost, path: "/api/v1/monitoring/logs/tail"},
+		{name: "monitoring saved query get", method: http.MethodGet, path: "/api/v1/monitoring/logs/saved-queries/" + id},
+		{name: "monitoring syslog settings post", method: http.MethodPost, path: "/api/v1/monitoring/syslog/settings"},
 	}
 
 	for _, tt := range tests {
@@ -361,6 +382,95 @@ func TestRoutePermissionRegistryRejectsMissingPermissionPolicy(t *testing.T) {
 	}
 	if got, want := err.Error(), "route permission pattern /api/v1/broken has no permission policy"; got != want {
 		t.Fatalf("registry.validate() error = %q, want %q", got, want)
+	}
+}
+
+func TestRouteMiddlewareSSEStreamContract(t *testing.T) {
+	spec, ok := apiRouteMetadata.match(http.MethodGet, "/api/v1/monitoring/logs/tail")
+	if !ok {
+		t.Fatal("tail route spec missing")
+	}
+	auth := newFakeAPIAuthProvider()
+	auth.setSession("valid-tok", "csrf-tok", testAPIUser("reader", false, domain.PermissionLogsRead))
+	auth.setSession("change-tok", "csrf-change", testAPIUser("forced", true, domain.PermissionLogsRead))
+	auth.setSession("denied-tok", "csrf-denied", testAPIUser("denied", false, domain.PermissionMonitoringRead))
+
+	var receivedWriter http.ResponseWriter
+	mw := routerMiddlewareSet{
+		sseByHandler: map[routeHandlerKey]http.Handler{
+			routeHandlerMonitoringLogsTail: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				receivedWriter = w
+				if _, ok := w.(http.Flusher); !ok {
+					t.Error("SSE handler ResponseWriter lost http.Flusher")
+				}
+				w.WriteHeader(http.StatusOK)
+			}),
+		},
+	}
+	opts := routerOptions{
+		auth:     auth,
+		security: SecurityConfig{AllowedOrigins: []string{"https://ops.example"}},
+	}
+
+	// Cross-origin request is rejected with 403 before reaching the handler.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/logs/tail", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	addSessionCookie(req, "valid-tok")
+	if !mw.serveSSEStreamRoute(rec, req, spec, opts) || rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin status = %d, want 403", rec.Code)
+	}
+
+	// Non-GET method is rejected with 405.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/logs/tail", nil)
+	addSessionCookie(req, "valid-tok")
+	if !mw.serveSSEStreamRoute(rec, req, spec, opts) || rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST status = %d, want 405", rec.Code)
+	}
+
+	// Unauthenticated GET is rejected with 401.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/logs/tail", nil)
+	if !mw.serveSSEStreamRoute(rec, req, spec, opts) || rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", rec.Code)
+	}
+
+	// MustChangePassword is rejected with 403 password_change_required.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/logs/tail", nil)
+	addSessionCookie(req, "change-tok")
+	if !mw.serveSSEStreamRoute(rec, req, spec, opts) || rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "password_change_required") {
+		t.Fatalf("must_change_password status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Missing logs:read is rejected with 403 permission_denied.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/logs/tail", nil)
+	addSessionCookie(req, "denied-tok")
+	if !mw.serveSSEStreamRoute(rec, req, spec, opts) || rec.Code != http.StatusForbidden {
+		t.Fatalf("missing logs:read status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Authorized allowed-origin GET preserves exact unwrapped ResponseWriter (http.Flusher).
+	origWriter := httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/logs/tail", nil)
+	req.Header.Set("Origin", "https://ops.example")
+	addSessionCookie(req, "valid-tok")
+	if !mw.serveSSEStreamRoute(origWriter, req, spec, opts) || origWriter.Code != http.StatusOK {
+		t.Fatalf("authorized GET status=%d body=%s", origWriter.Code, origWriter.Body.String())
+	}
+	if receivedWriter != origWriter {
+		t.Fatal("serveSSEStreamRoute wrapped ResponseWriter instead of passing it through unwrapped")
+	}
+	if origWriter.Header().Get("Access-Control-Allow-Origin") != "https://ops.example" {
+		t.Fatalf("ACAO = %q, want https://ops.example", origWriter.Header().Get("Access-Control-Allow-Origin"))
+	}
+	if origWriter.Header().Get("Access-Control-Allow-Credentials") != "true" {
+		t.Fatalf("ACAC = %q, want true", origWriter.Header().Get("Access-Control-Allow-Credentials"))
+	}
+	if origWriter.Header().Get("Vary") != "Origin" {
+		t.Fatalf("Vary = %q, want Origin", origWriter.Header().Get("Vary"))
 	}
 }
 
@@ -1425,3 +1535,65 @@ func findCookie(t *testing.T, cookies []*http.Cookie, name string) *http.Cookie 
 }
 
 var errAPICSRFRequired = errors.New("csrf token required")
+
+func TestSSEMiddlewareJSONErrorContentTypeAndOptionsPreflight(t *testing.T) {
+	auth := newFakeAPIAuthProvider()
+	auth.setSession("no-logs", "csrf-no-logs", testAPIUser("nologs", false, domain.PermissionMonitoringRead))
+
+	router := NewRouter(
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "", nil, nil,
+		WithSecurity(SecurityConfig{AllowedOrigins: []string{"https://ops.example"}}),
+		withAuthProvider(auth),
+		WithMonitoringLogsClient(&fakeMonitoringLogsClient{configured: true}),
+	)
+
+	// 401 unauthorized response sets Content-Type: application/json.
+	req401 := httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/logs/tail", nil)
+	rec401 := httptest.NewRecorder()
+	router.ServeHTTP(rec401, req401)
+	if rec401.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth SSE status = %d, want 401", rec401.Code)
+	}
+	if ct := rec401.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("401 SSE Content-Type = %q, want application/json", ct)
+	}
+
+	// 403 missing permission response sets Content-Type: application/json.
+	req403 := httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/logs/tail", nil)
+	addSessionCookie(req403, "no-logs")
+	rec403 := httptest.NewRecorder()
+	router.ServeHTTP(rec403, req403)
+	if rec403.Code != http.StatusForbidden {
+		t.Fatalf("forbidden SSE status = %d, want 403", rec403.Code)
+	}
+	if ct := rec403.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("403 SSE Content-Type = %q, want application/json", ct)
+	}
+
+	// OPTIONS preflight from allowed origin returns 204 No Content with GET, OPTIONS.
+	reqOpt := httptest.NewRequest(http.MethodOptions, "/api/v1/monitoring/logs/tail", nil)
+	reqOpt.Header.Set("Origin", "https://ops.example")
+	recOpt := httptest.NewRecorder()
+	router.ServeHTTP(recOpt, reqOpt)
+	if recOpt.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS SSE status = %d, want 204; body=%s", recOpt.Code, recOpt.Body.String())
+	}
+	if got := recOpt.Header().Get("Access-Control-Allow-Methods"); got != "GET, OPTIONS" {
+		t.Fatalf("Access-Control-Allow-Methods = %q, want GET, OPTIONS", got)
+	}
+	if got := recOpt.Header().Get("Access-Control-Allow-Origin"); got != "https://ops.example" {
+		t.Fatalf("Access-Control-Allow-Origin = %q, want https://ops.example", got)
+	}
+
+	// OPTIONS preflight from disallowed origin is rejected with 403 JSON.
+	reqBadOpt := httptest.NewRequest(http.MethodOptions, "/api/v1/monitoring/logs/tail", nil)
+	reqBadOpt.Header.Set("Origin", "https://evil.example")
+	recBadOpt := httptest.NewRecorder()
+	router.ServeHTTP(recBadOpt, reqBadOpt)
+	if recBadOpt.Code != http.StatusForbidden {
+		t.Fatalf("disallowed OPTIONS SSE status = %d, want 403", recBadOpt.Code)
+	}
+	if ct := recBadOpt.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("disallowed OPTIONS Content-Type = %q, want application/json", ct)
+	}
+}
