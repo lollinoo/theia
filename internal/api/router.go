@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lollinoo/theia/internal/domain"
+	"github.com/lollinoo/theia/internal/monitoringquery"
 	"github.com/lollinoo/theia/internal/repository/postgres"
 	"github.com/lollinoo/theia/internal/service"
 	"github.com/lollinoo/theia/internal/vendor"
@@ -25,8 +26,10 @@ type routerOptions struct {
 	auditLogs               domain.AuditLogRepository
 	bulkDownloadLeases      domain.BulkOperationLeaseRepository
 	runtimeEnvironment      string
-	monitoringLogsClient    MonitoringLogsClient
-	savedLogQueryRepo       SavedLogQueryRepository
+	monitoringLogsClient     MonitoringLogsClient
+	monitoringDatasourceRepo domain.MonitoringDatasourceRepository
+	monitoringQueryService   *monitoringquery.Service
+	savedLogQueryRepo        SavedLogQueryRepository
 	syslogRuntimeInfo       SyslogRuntimeInfo
 	onSyslogSettingsUpdated func(domain.SyslogRuntimeSettings)
 	shutdownSignal          <-chan struct{}
@@ -93,6 +96,20 @@ func WithRuntimeEnvironment(environment string) RouterOption {
 func WithMonitoringLogsClient(client MonitoringLogsClient) RouterOption {
 	return func(options *routerOptions) {
 		options.monitoringLogsClient = client
+	}
+}
+
+// WithMonitoringDatasourceRepository configures persistence for monitoring datasources.
+func WithMonitoringDatasourceRepository(repo domain.MonitoringDatasourceRepository) RouterOption {
+	return func(options *routerOptions) {
+		options.monitoringDatasourceRepo = repo
+	}
+}
+
+// WithMonitoringQueryService configures the unified monitoring query proxy and connection tester.
+func WithMonitoringQueryService(svc *monitoringquery.Service) RouterOption {
+	return func(options *routerOptions) {
+		options.monitoringQueryService = svc
 	}
 }
 

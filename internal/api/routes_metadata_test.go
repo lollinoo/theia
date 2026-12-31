@@ -71,6 +71,16 @@ func TestPublicAndSpecialMiddlewareRoutesAreDeclaredInRouteMetadata(t *testing.T
 		{name: "health", method: http.MethodGet, path: "/api/v1/health", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "prometheus health", method: http.MethodGet, path: "/api/v1/prometheus/health", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "runtime overview", method: http.MethodGet, path: "/api/v1/runtime/overview", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring datasources collection", method: http.MethodGet, path: "/api/v1/monitoring/datasources", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring datasources test", method: http.MethodPost, path: "/api/v1/monitoring/datasources/test", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring datasource test", method: http.MethodPost, path: "/api/v1/monitoring/datasources/ds-1/test", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring datasource item", method: http.MethodPut, path: "/api/v1/monitoring/datasources/ds-1", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring query instant", method: http.MethodPost, path: "/api/v1/monitoring/query/instant", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring query range", method: http.MethodPost, path: "/api/v1/monitoring/query/range", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring query labels", method: http.MethodPost, path: "/api/v1/monitoring/query/labels", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring query label values", method: http.MethodPost, path: "/api/v1/monitoring/query/label-values", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring query series", method: http.MethodPost, path: "/api/v1/monitoring/query/series", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring query logs", method: http.MethodPost, path: "/api/v1/monitoring/query/logs", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring logs query", method: http.MethodPost, path: "/api/v1/monitoring/logs/query", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring logs histogram", method: http.MethodPost, path: "/api/v1/monitoring/logs/histogram", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring logs aggregations", method: http.MethodPost, path: "/api/v1/monitoring/logs/aggregations", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
@@ -348,9 +358,152 @@ func TestRouteMetadataMonitoringMethodPoliciesAndHandlerKeys(t *testing.T) {
 					t.Fatalf("%s %s permissions = %#v, want [%s]", method, tt.path, got, wantPerm)
 				}
 			}
+			spec, ok := apiRouteMetadata.matchPath(tt.path)
+			if !ok {
+				t.Fatalf("route metadata did not match path %s", tt.path)
+			}
 			for _, method := range tt.disallowed {
-				if _, ok := apiRouteMetadata.match(method, tt.path); ok {
-					t.Fatalf("route metadata unexpectedly matched disallowed %s %s", method, tt.path)
+				if spec.supportsMethod(method) {
+					t.Fatalf("route %s unexpectedly allows disallowed method %s", spec.pattern, method)
+				}
+			}
+		})
+	}
+}
+
+func TestRouteMetadataMonitoringM3OrderingAndPolicies(t *testing.T) {
+	if err := apiRouteMetadata.validate(); err != nil {
+		t.Fatalf("apiRouteMetadata.validate() error = %v", err)
+	}
+
+	// Ensure /datasources/test and /datasources/{datasourceID}/test precede /datasources/{datasourceID}.
+	indexByPattern := make(map[string]int, len(apiRouteSpecs))
+	for i, spec := range apiRouteSpecs {
+		indexByPattern[spec.pattern] = i
+	}
+	itemIdx := indexByPattern["/api/v1/monitoring/datasources/{datasourceID}"]
+	if testIdx := indexByPattern["/api/v1/monitoring/datasources/test"]; testIdx >= itemIdx {
+		t.Fatalf("/datasources/test index=%d must precede item index=%d", testIdx, itemIdx)
+	}
+	if itemTestIdx := indexByPattern["/api/v1/monitoring/datasources/{datasourceID}/test"]; itemTestIdx >= itemIdx {
+		t.Fatalf("/datasources/{datasourceID}/test index=%d must precede item index=%d", itemTestIdx, itemIdx)
+	}
+
+	tests := []struct {
+		name       string
+		path       string
+		handlerKey routeHandlerKey
+		allowed    map[string][]string
+		disallowed []string
+	}{
+		{
+			name:       "datasources collection",
+			path:       "/api/v1/monitoring/datasources",
+			handlerKey: routeHandlerMonitoringDatasourcesCollection,
+			allowed: map[string][]string{
+				http.MethodGet:  {domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage},
+				http.MethodHead: {domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage},
+				http.MethodPost: {domain.PermissionDatasourcesManage},
+			},
+			disallowed: []string{http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "datasources draft test",
+			path:       "/api/v1/monitoring/datasources/test",
+			handlerKey: routeHandlerMonitoringDatasourcesTest,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionDatasourcesManage}},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "datasource item test",
+			path:       "/api/v1/monitoring/datasources/ds-1/test",
+			handlerKey: routeHandlerMonitoringDatasourcesItem,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionDatasourcesManage}},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "datasource item",
+			path:       "/api/v1/monitoring/datasources/ds-1",
+			handlerKey: routeHandlerMonitoringDatasourcesItem,
+			allowed: map[string][]string{
+				http.MethodGet:    {domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage},
+				http.MethodHead:   {domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage},
+				http.MethodPut:    {domain.PermissionDatasourcesManage},
+				http.MethodDelete: {domain.PermissionDatasourcesManage},
+			},
+			disallowed: []string{http.MethodPost, http.MethodPatch},
+		},
+		{
+			name:       "query instant",
+			path:       "/api/v1/monitoring/query/instant",
+			handlerKey: routeHandlerMonitoringQueryInstant,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionMonitoringRead}},
+			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "query range",
+			path:       "/api/v1/monitoring/query/range",
+			handlerKey: routeHandlerMonitoringQueryRange,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionMonitoringRead}},
+			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "query labels",
+			path:       "/api/v1/monitoring/query/labels",
+			handlerKey: routeHandlerMonitoringQueryLabels,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionMonitoringRead, domain.PermissionLogsRead}},
+			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "query label values",
+			path:       "/api/v1/monitoring/query/label-values",
+			handlerKey: routeHandlerMonitoringQueryLabelValues,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionMonitoringRead, domain.PermissionLogsRead}},
+			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "query series",
+			path:       "/api/v1/monitoring/query/series",
+			handlerKey: routeHandlerMonitoringQuerySeries,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionMonitoringRead}},
+			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+		{
+			name:       "query logs",
+			path:       "/api/v1/monitoring/query/logs",
+			handlerKey: routeHandlerMonitoringQueryLogs,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionLogsRead}},
+			disallowed: []string{http.MethodGet, http.MethodPut, http.MethodDelete},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for method, wantPerms := range tt.allowed {
+				spec, ok := apiRouteMetadata.match(method, tt.path)
+				if !ok {
+					t.Fatalf("route metadata did not match %s %s", method, tt.path)
+				}
+				if spec.handlerKey != tt.handlerKey || spec.middlewareProfile != routeMiddlewareNormalJSON {
+					t.Fatalf("%s %s = handler:%s profile:%v, want %s / normalJSON", method, tt.path, spec.handlerKey, spec.middlewareProfile, tt.handlerKey)
+				}
+				got := spec.methodPolicies[method]
+				if len(got) != len(wantPerms) {
+					t.Fatalf("%s %s permissions = %#v, want %#v", method, tt.path, got, wantPerms)
+				}
+				for i := range wantPerms {
+					if got[i] != wantPerms[i] {
+						t.Fatalf("%s %s permissions = %#v, want %#v", method, tt.path, got, wantPerms)
+					}
+				}
+			}
+			spec, ok := apiRouteMetadata.matchPath(tt.path)
+			if !ok {
+				t.Fatalf("route metadata did not match path %s", tt.path)
+			}
+			for _, method := range tt.disallowed {
+				if spec.supportsMethod(method) {
+					t.Fatalf("route %s unexpectedly allows disallowed method %s", spec.pattern, method)
 				}
 			}
 		})

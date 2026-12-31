@@ -76,6 +76,17 @@ func buildRouteHandlers(deps routerDependencies, routerOpts routerOptions) map[r
 		deps.canvasMapRepo,
 		routerOpts.shutdownSignal,
 	)
+	monitoringLogsHandler.SetQueryService(routerOpts.monitoringQueryService)
+	monitoringDatasourcesHandler := NewMonitoringDatasourcesHandler(
+		routerOpts.monitoringDatasourceRepo,
+		routerOpts.monitoringQueryService,
+		deps.settingsRepo,
+		routerOpts.auditLogs,
+	)
+	monitoringQueryHandler := NewMonitoringQueryHandler(
+		routerOpts.monitoringQueryService,
+		routerOpts.monitoringDatasourceRepo,
+	)
 	monitoringSyslogSettingsHandler := NewMonitoringSyslogSettingsHandler(
 		deps.settingsRepo,
 		routerOpts.auditLogs,
@@ -657,6 +668,85 @@ func buildRouteHandlers(deps routerDependencies, routerOpts routerOptions) map[r
 				return
 			}
 			prometheusHandler.HandleHealth(w, r)
+		}),
+		routeHandlerMonitoringDatasourcesCollection: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringDatasourcesHandler.HandleList(w, r)
+			case http.MethodPost:
+				monitoringDatasourcesHandler.HandleCreate(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringDatasourcesTest: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringDatasourcesHandler.HandleTestDraft(w, r)
+		}),
+		routeHandlerMonitoringDatasourcesItem: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/test") {
+				if r.Method != http.MethodPost {
+					writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+					return
+				}
+				monitoringDatasourcesHandler.HandleTestByID(w, r)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				monitoringDatasourcesHandler.HandleGet(w, r)
+			case http.MethodPut:
+				monitoringDatasourcesHandler.HandleUpdate(w, r)
+			case http.MethodDelete:
+				monitoringDatasourcesHandler.HandleDelete(w, r)
+			default:
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			}
+		}),
+		routeHandlerMonitoringQueryInstant: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringQueryHandler.HandleInstantQuery(w, r)
+		}),
+		routeHandlerMonitoringQueryRange: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringQueryHandler.HandleRangeQuery(w, r)
+		}),
+		routeHandlerMonitoringQueryLabels: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringQueryHandler.HandleLabels(w, r)
+		}),
+		routeHandlerMonitoringQueryLabelValues: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringQueryHandler.HandleLabelValues(w, r)
+		}),
+		routeHandlerMonitoringQuerySeries: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringQueryHandler.HandleSeries(w, r)
+		}),
+		routeHandlerMonitoringQueryLogs: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringQueryHandler.HandleRawLogs(w, r)
 		}),
 		routeHandlerMonitoringLogsQuery: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost {

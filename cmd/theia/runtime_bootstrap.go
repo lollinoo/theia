@@ -35,6 +35,7 @@ import (
 	"github.com/lollinoo/theia/internal/logging"
 	"github.com/lollinoo/theia/internal/metrics"
 	"github.com/lollinoo/theia/internal/metrics/remotewrite"
+	"github.com/lollinoo/theia/internal/monitoringquery"
 	"github.com/lollinoo/theia/internal/observability"
 	"github.com/lollinoo/theia/internal/repository/postgres"
 	"github.com/lollinoo/theia/internal/scheduler"
@@ -954,8 +955,12 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	var appLogSink logging.Sink
 	var syslogReceiver *syslog.Receiver
 	var syslogPolicy *syslogRuntimePolicy
+	var monitoringQuerySvc *monitoringquery.Service
 
 	stopMonitoringStartup := func() {
+		if monitoringQuerySvc != nil {
+			monitoringQuerySvc.Close()
+		}
 		if syslogReceiver != nil {
 			syslogReceiver.Stop()
 		}
@@ -1070,6 +1075,23 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 		)
 	}
 
+	monitoringDatasourceRepo := postgres.NewMonitoringDatasourceRepo(db, encryptionKeyring)
+	if err := monitoringDatasourceRepo.EnsureSystemDatasources(
+		ctx,
+		cfg.Monitoring.VictoriaMetricsURL,
+		cfg.Monitoring.VictoriaLogsURL,
+	); err != nil {
+		stopMonitoringStartup()
+		return fmt.Errorf("ensure system monitoring datasources: %w", err)
+	}
+	monitoringQuerySvc = monitoringquery.NewService(
+		monitoringDatasourceRepo,
+		monitoringquery.ServiceConfig{
+			BundledVictoriaMetricsURL: cfg.Monitoring.VictoriaMetricsURL,
+			BundledVictoriaLogsURL:    cfg.Monitoring.VictoriaLogsURL,
+		},
+	)
+
 	if err := startPipelineWithTopologyRecovery(ctx, pipeline, deviceImportTopologyCoordinator); err != nil {
 		stopMonitoringStartup()
 		return err
@@ -1118,6 +1140,7 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	}
 	children = append(children,
 		runtimeChild{name: "device-backup-scheduler", stopper: deviceBackupScheduler},
+		runtimeChild{name: "monitoring-query-proxy", stopper: runtimeStopFunc(monitoringQuerySvc.Close)},
 		runtimeChild{name: "logs-live-tail", stopper: stopLiveTail},
 	)
 
@@ -1167,6 +1190,8 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 		api.WithBulkDownloadLeases(postgres.NewBulkOperationLeaseRepo(leaseDB)),
 		api.WithRuntimeEnvironment(cfg.DeploymentEnv),
 		api.WithSavedLogQueryRepository(postgres.NewSavedLogQueryRepo(db)),
+		api.WithMonitoringDatasourceRepository(monitoringDatasourceRepo),
+		api.WithMonitoringQueryService(monitoringQuerySvc),
 		api.WithSyslogSettingsRuntime(syslogRuntimeInfo, syslogPolicy.Apply),
 		api.WithShutdownSignal(liveTailStopCh),
 	}

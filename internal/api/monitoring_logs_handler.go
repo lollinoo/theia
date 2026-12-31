@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lollinoo/theia/internal/domain"
+	"github.com/lollinoo/theia/internal/monitoringquery"
 	"github.com/lollinoo/theia/internal/service"
 	"github.com/lollinoo/theia/internal/victorialogs"
 )
@@ -99,8 +100,13 @@ type monitoringLogsDeviceLister interface {
 	GetAllDevices(ctx context.Context) ([]domain.Device, error)
 }
 
+type structuredVictoriaLogsResolver interface {
+	ResolveStructuredVictoriaLogsClient(ctx context.Context, datasourceID string) (*victorialogs.Client, *domain.MonitoringDatasource, error)
+}
+
 // LogQueryFilterDTO matches the REST/SSE JSON filter contract.
 type LogQueryFilterDTO struct {
+	DatasourceID string   `json:"datasource_id,omitempty"`
 	SourceType   string   `json:"source_type,omitempty"`
 	DeviceIDs    []string `json:"device_ids,omitempty"`
 	AreaIDs      []string `json:"area_ids,omitempty"`
@@ -301,6 +307,7 @@ func (t *tailStreamTracker) release(userID string) {
 // MonitoringLogsHandler serves Monitoring Log Explorer, Live Tail SSE, and Saved Query routes.
 type MonitoringLogsHandler struct {
 	client          MonitoringLogsClient
+	querySvc        structuredVictoriaLogsResolver
 	savedRepo       SavedLogQueryRepository
 	deviceService   monitoringLogsDeviceLister
 	canvasMapRepo   domain.CanvasMapRepository
@@ -309,6 +316,16 @@ type MonitoringLogsHandler struct {
 	tailTracker     *tailStreamTracker
 	heartbeatPeriod time.Duration
 	now             func() time.Time
+}
+
+// SetQueryService configures the optional Milestone 3 query proxy used when a request
+// targets an external VictoriaLogs datasource via datasource_id.
+func (h *MonitoringLogsHandler) SetQueryService(svc *monitoringquery.Service) {
+	if svc == nil {
+		h.querySvc = nil
+		return
+	}
+	h.querySvc = svc
 }
 
 // NewMonitoringLogsHandler creates a MonitoringLogsHandler.
@@ -338,12 +355,13 @@ func (h *MonitoringLogsHandler) HandleQuery(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if !h.requireConfigured(w) {
-		return
-	}
 
 	var req LogQueryRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	logsClient, ok := h.resolveLogsClient(w, r, req.DatasourceID)
+	if !ok {
 		return
 	}
 	start, end, ok := h.parseTimeRange(w, req.Start, req.End)
@@ -385,7 +403,7 @@ func (h *MonitoringLogsHandler) HandleQuery(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	result, err := h.client.Query(r.Context(), victorialogs.QueryRequest{
+	result, err := logsClient.Query(r.Context(), victorialogs.QueryRequest{
 		Filter:    filter,
 		Start:     start,
 		End:       end,
@@ -412,7 +430,7 @@ func (h *MonitoringLogsHandler) HandleQuery(w http.ResponseWriter, r *http.Reque
 		End:        end.Format(time.RFC3339),
 	}
 	if includeSummary {
-		summary, err := h.client.SeverityCounts(r.Context(), filter, start, end)
+		summary, err := logsClient.SeverityCounts(r.Context(), filter, start, end)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "failed to query log summary", err)
 			return
@@ -429,12 +447,13 @@ func (h *MonitoringLogsHandler) HandleHistogram(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	if !h.requireConfigured(w) {
-		return
-	}
 
 	var req LogHistogramRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	logsClient, ok := h.resolveLogsClient(w, r, req.DatasourceID)
+	if !ok {
 		return
 	}
 	start, end, ok := h.parseTimeRange(w, req.Start, req.End)
@@ -482,7 +501,7 @@ func (h *MonitoringLogsHandler) HandleHistogram(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	hits, err := h.client.Hits(r.Context(), victorialogs.HitsRequest{
+	hits, err := logsClient.Hits(r.Context(), victorialogs.HitsRequest{
 		Filter:    filter,
 		Start:     start,
 		End:       end,
@@ -494,7 +513,7 @@ func (h *MonitoringLogsHandler) HandleHistogram(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadGateway, "failed to query log histogram", err)
 		return
 	}
-	summary, err := h.client.SeverityCounts(r.Context(), filter, start, end)
+	summary, err := logsClient.SeverityCounts(r.Context(), filter, start, end)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to query log summary", err)
 		return
@@ -549,12 +568,13 @@ func (h *MonitoringLogsHandler) HandleAggregations(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	if !h.requireConfigured(w) {
-		return
-	}
 
 	var req LogAggregationsRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	logsClient, ok := h.resolveLogsClient(w, r, req.DatasourceID)
+	if !ok {
 		return
 	}
 	start, end, ok := h.parseTimeRange(w, req.Start, req.End)
@@ -600,12 +620,12 @@ func (h *MonitoringLogsHandler) HandleAggregations(w http.ResponseWriter, r *htt
 	}
 
 	ctx := r.Context()
-	summary, err := h.client.SeverityCounts(ctx, filter, start, end)
+	summary, err := logsClient.SeverityCounts(ctx, filter, start, end)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to query log summary", err)
 		return
 	}
-	topTopicsRaw, err := h.client.TopStats(ctx, victorialogs.TopStatsRequest{
+	topTopicsRaw, err := logsClient.TopStats(ctx, victorialogs.TopStatsRequest{
 		Filter: filter,
 		Start:  start,
 		End:    end,
@@ -616,7 +636,7 @@ func (h *MonitoringLogsHandler) HandleAggregations(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusBadGateway, "failed to query top topics", err)
 		return
 	}
-	topDevicesRaw, err := h.client.TopStats(ctx, victorialogs.TopStatsRequest{
+	topDevicesRaw, err := logsClient.TopStats(ctx, victorialogs.TopStatsRequest{
 		Filter: filter,
 		Start:  start,
 		End:    end,
@@ -627,7 +647,7 @@ func (h *MonitoringLogsHandler) HandleAggregations(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusBadGateway, "failed to query top devices", err)
 		return
 	}
-	topicFacetsRaw, err := h.client.FieldValues(ctx, victorialogs.FieldValuesRequest{
+	topicFacetsRaw, err := logsClient.FieldValues(ctx, victorialogs.FieldValuesRequest{
 		Filter: filter,
 		Start:  start,
 		End:    end,
@@ -638,7 +658,7 @@ func (h *MonitoringLogsHandler) HandleAggregations(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusBadGateway, "failed to query topic facets", err)
 		return
 	}
-	vendorFacetsRaw, err := h.client.FieldValues(ctx, victorialogs.FieldValuesRequest{
+	vendorFacetsRaw, err := logsClient.FieldValues(ctx, victorialogs.FieldValuesRequest{
 		Filter: filter,
 		Start:  start,
 		End:    end,
@@ -722,15 +742,16 @@ func (h *MonitoringLogsHandler) HandleExport(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	if !h.requireConfigured(w) {
-		return
-	}
 
 	// BinaryDownload profile omits MaxBodySize, so enforce explicit 1 MiB body limit here.
 	r.Body = http.MaxBytesReader(w, r.Body, monitoringLogsExportBodyLimit)
 
 	var req LogExportRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	logsClient, ok := h.resolveLogsClient(w, r, req.DatasourceID)
+	if !ok {
 		return
 	}
 
@@ -801,7 +822,7 @@ func (h *MonitoringLogsHandler) HandleExport(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		written := 0
-		_, err := h.client.StreamQuery(r.Context(), victorialogs.QueryRequest{
+		_, err := logsClient.StreamQuery(r.Context(), victorialogs.QueryRequest{
 			Filter:    filter,
 			Start:     start,
 			End:       end,
@@ -851,7 +872,7 @@ func (h *MonitoringLogsHandler) HandleExport(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	written := 0
-	_, err := h.client.StreamQuery(r.Context(), victorialogs.QueryRequest{
+	_, err := logsClient.StreamQuery(r.Context(), victorialogs.QueryRequest{
 		Filter:    filter,
 		Start:     start,
 		End:       end,
@@ -895,7 +916,8 @@ func (h *MonitoringLogsHandler) HandleTail(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !h.requireConfigured(w) {
+	logsClient, ok := h.resolveLogsClient(w, r, "")
+	if !ok {
 		return
 	}
 
@@ -1028,7 +1050,7 @@ func (h *MonitoringLogsHandler) HandleTail(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	err := h.client.Tail(tailCtx, victorialogs.TailRequest{
+	err := logsClient.Tail(tailCtx, victorialogs.TailRequest{
 		Filter:          filter,
 		StartOffset:     startOffset,
 		RefreshInterval: refreshInterval,
@@ -1254,6 +1276,100 @@ func (h *MonitoringLogsHandler) HandleDeleteSavedQuery(w http.ResponseWriter, r 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *MonitoringLogsHandler) resolveLogsClient(
+	w http.ResponseWriter,
+	r *http.Request,
+	bodyDatasourceID string,
+) (MonitoringLogsClient, bool) {
+	dsID := strings.TrimSpace(r.URL.Query().Get("datasource_id"))
+	if dsID == "" {
+		dsID = strings.TrimSpace(bodyDatasourceID)
+	}
+	if strings.EqualFold(dsID, domain.SystemDatasourceUIDVictoriaLogs) {
+		if !h.requireConfigured(w) {
+			return nil, false
+		}
+		return h.client, true
+	}
+
+	if dsID == "" {
+		if h.querySvc == nil {
+			if !h.requireConfigured(w) {
+				return nil, false
+			}
+			return h.client, true
+		}
+
+		vlClient, ds, err := h.querySvc.ResolveStructuredVictoriaLogsClient(r.Context(), "")
+		if ds != nil && ds.Type == domain.DatasourceTypeLoki {
+			writeMonitoringCodeError(
+				w,
+				http.StatusBadRequest,
+				"loki_use_raw_query",
+				"Loki datasources do not support structured VictoriaLogs endpoints; use POST /api/v1/monitoring/query/logs",
+			)
+			return nil, false
+		}
+		if ds != nil && ds.IsSystem {
+			if h.client != nil && h.client.Configured() {
+				return h.client, true
+			}
+			if err == nil && vlClient != nil && vlClient.Configured() {
+				return vlClient, true
+			}
+			if !h.requireConfigured(w) {
+				return nil, false
+			}
+			return h.client, true
+		}
+		if err != nil {
+			if errors.Is(err, monitoringquery.ErrDatasourceNotConfigured) {
+				if h.client != nil && h.client.Configured() {
+					return h.client, true
+				}
+				if !h.requireConfigured(w) {
+					return nil, false
+				}
+				return h.client, true
+			}
+			writeMonitoringQueryError(w, err)
+			return nil, false
+		}
+		if vlClient == nil || !vlClient.Configured() {
+			if !h.requireConfigured(w) {
+				return nil, false
+			}
+			return h.client, true
+		}
+		return vlClient, true
+	}
+
+	if h.querySvc == nil {
+		writeDatasourceNotConfigured(w)
+		return nil, false
+	}
+
+	vlClient, ds, err := h.querySvc.ResolveStructuredVictoriaLogsClient(r.Context(), dsID)
+	if ds != nil && ds.Type == domain.DatasourceTypeLoki {
+		writeMonitoringCodeError(
+			w,
+			http.StatusBadRequest,
+			"loki_use_raw_query",
+			"Loki datasources do not support structured VictoriaLogs endpoints; use POST /api/v1/monitoring/query/logs",
+		)
+		return nil, false
+	}
+	if err != nil {
+		writeMonitoringQueryError(w, err)
+		return nil, false
+	}
+	if vlClient == nil || !vlClient.Configured() {
+		writeDatasourceNotConfigured(w)
+		return nil, false
+	}
+	return vlClient, true
 }
 
 func (h *MonitoringLogsHandler) requireConfigured(w http.ResponseWriter) bool {
