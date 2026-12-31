@@ -155,6 +155,9 @@ func (c *Client) Get(oids []string) ([]gosnmp.SnmpPDU, error) {
 	if err != nil {
 		return nil, err
 	}
+	if result.Error != gosnmp.NoError {
+		return nil, fmt.Errorf("SNMP get error: %s (index %d)", result.Error.String(), result.ErrorIndex)
+	}
 	return result.Variables, nil
 }
 

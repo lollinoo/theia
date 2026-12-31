@@ -26,6 +26,12 @@ import type { ImportedNodePlacementRequest } from './components/canvas/importedN
 import { resolveDeviceVisualState } from './components/deviceVisualState';
 import { EncryptionKeyOnboardingModal } from './components/EncryptionKeyOnboardingModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+  type MonitoringDrilldownTarget,
+} from './components/monitoring/drilldown';
 import NavigationPill, { type FleetHealthSummary } from './components/NavigationPill';
 import type { CreateMapDialogSubmit } from './components/topology-hub/CreateMapDialog';
 import type { DuplicateMapDialogSubmit } from './components/topology-hub/DuplicateMapDialog';
@@ -52,6 +58,11 @@ const AdminDashboard = lazy(() =>
 const Dashboard = lazy(() =>
   import('./components/Dashboard').then((m) => ({
     default: m.Dashboard,
+  })),
+);
+const MonitoringWorkspace = lazy(() =>
+  import('./components/monitoring/MonitoringWorkspace').then((m) => ({
+    default: m.MonitoringWorkspace,
   })),
 );
 const TopologyHub = lazy(() =>
@@ -86,7 +97,7 @@ const DeleteMapDialog = lazy(() =>
 );
 
 /** Top-level route-like application views rendered without unmounting the canvas runtime. */
-export type ActiveView = 'hub' | 'canvas' | 'dashboard' | 'admin' | 'settings';
+export type ActiveView = 'hub' | 'canvas' | 'dashboard' | 'monitoring' | 'admin' | 'settings';
 
 const viewLayerBaseClass = 'absolute inset-0 h-full w-full';
 const canvasChromeHiddenStorageKey = 'theia.canvas.chromeHidden';
@@ -163,7 +174,9 @@ function App() {
   const [canvasInteractionActive, setCanvasInteractionActive] = useState(false);
   const [canvasChromeHidden, setCanvasChromeHidden] = useState(initialCanvasChromeHidden);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [monitoringTarget, setMonitoringTarget] = useState<MonitoringDrilldownTarget | null>(null);
 
+  const monitoringRequestSeqRef = useRef(0);
   const loadMapsSeqRef = useRef(0);
   const loadMapsAbortControllerRef = useRef<AbortController | null>(null);
   const createMapInFlightRef = useRef(false);
@@ -181,6 +194,23 @@ function App() {
   const effectiveRuntimeUpdatesPaused =
     runtimeUpdatesPaused || activeView === 'admin' || activeView === 'settings';
   const { hasPermission, logout, user } = useAuth();
+  const canReadMetrics = hasPermission('monitoring:read');
+  const canReadLogs = hasPermission('logs:read');
+  const canReadSystemMetrics = hasPermission('monitoring:system:read');
+  const canManageAlerts = hasPermission('alerts:manage');
+  const canManageDatasources = hasPermission('datasources:manage');
+  const canViewAlerts = canReadMetrics || canManageAlerts || canManageDatasources;
+  const canViewMonitoring =
+    canReadMetrics || canReadLogs || canManageAlerts || canManageDatasources;
+  const monitoringAccess = useMemo<MonitoringAccess>(
+    () => ({
+      metrics: canReadMetrics,
+      logs: canReadLogs,
+      alerts: canViewAlerts,
+      manageAlerts: canManageAlerts,
+    }),
+    [canManageAlerts, canReadLogs, canReadMetrics, canViewAlerts],
+  );
   const canViewAdmin = hasPermission('admin:dashboard:read');
   const canReadSettings = hasPermission('settings:read');
   const canUpdateSettings = hasPermission('settings:update');
@@ -302,8 +332,39 @@ function App() {
     requestCanvasFitView();
   }, [requestCanvasFitView]);
 
+  const handleOpenMonitoring = useCallback(
+    (input: MonitoringDrilldownInput) => {
+      if (input.tab === 'dashboards') {
+        if (!canReadMetrics) {
+          return;
+        }
+        if (input.dashboardUid === BUILTIN_DASHBOARD_UIDS.THEIA_METRICS && !canReadSystemMetrics) {
+          return;
+        }
+      } else if (
+        (input.tab === 'metrics' && !canReadMetrics) ||
+        (input.tab === 'logs' && !canReadLogs) ||
+        (input.tab === 'alerts' && !canViewAlerts)
+      ) {
+        return;
+      }
+      const requestId = ++monitoringRequestSeqRef.current;
+      setMonitoringTarget({ ...input, requestId });
+      setActiveView('monitoring');
+    },
+    [canReadLogs, canReadMetrics, canReadSystemMetrics, canViewAlerts],
+  );
+  const onOpenMonitoring =
+    canReadMetrics || canReadLogs || canViewAlerts ? handleOpenMonitoring : undefined;
+
   const handleViewChange = useCallback(
     (view: ActiveView) => {
+      if (view === 'monitoring' && !canViewMonitoring) {
+        return;
+      }
+      if (view === 'monitoring') {
+        setMonitoringTarget(null);
+      }
       if (view === 'admin' && !canViewAdmin) {
         return;
       }
@@ -315,7 +376,7 @@ function App() {
         requestCanvasFitView();
       }
     },
-    [canOpenUserSettings, canViewAdmin, requestCanvasFitView],
+    [canOpenUserSettings, canViewAdmin, canViewMonitoring, requestCanvasFitView],
   );
 
   const handleManageMaps = useCallback(() => {
@@ -349,13 +410,16 @@ function App() {
   }, [canOpenSettings]);
 
   useEffect(() => {
+    if (activeView === 'monitoring' && !canViewMonitoring) {
+      setActiveView('canvas');
+    }
     if (activeView === 'admin' && !canViewAdmin) {
       setActiveView('canvas');
     }
     if (activeView === 'settings' && !canOpenUserSettings) {
       setActiveView('canvas');
     }
-  }, [activeView, canOpenUserSettings, canViewAdmin]);
+  }, [activeView, canOpenUserSettings, canViewAdmin, canViewMonitoring]);
 
   const handleSelectMapContext = useCallback((map: CanvasMap) => {
     const isSameMap = selectedMapIdRef.current === map.id;
@@ -728,6 +792,7 @@ function App() {
           alertCount={activeAlertCount}
           onQuickSearch={handleQuickSearch}
           onQuickAlerts={handleQuickAlerts}
+          canViewMonitoring={canViewMonitoring}
           canViewAdmin={canViewAdmin}
           canViewSettings={canOpenUserSettings}
           userLabel={user?.display_name || user?.username || 'User'}
@@ -769,6 +834,8 @@ function App() {
                   onSetPrimaryMap={handleSetPrimaryMap}
                   canOpenSettings={canOpenSettings}
                   onOpenSettings={handleOpenSettings}
+                  onOpenMonitoring={onOpenMonitoring}
+                  monitoringAccess={monitoringAccess}
                 />
               </Suspense>
             </ErrorBoundary>
@@ -814,6 +881,8 @@ function App() {
                   onInteractionActiveChange={setCanvasInteractionActive}
                   onActiveAlertCountChange={setCanvasAlertCount}
                   onChromeHiddenChange={handleCanvasChromeHiddenChange}
+                  onOpenMonitoring={onOpenMonitoring}
+                  monitoringAccess={monitoringAccess}
                 />
               </ReactFlowProvider>
             </ErrorBoundary>
@@ -848,6 +917,27 @@ function App() {
                   onAreaSelect={handleAreaFilterSelect}
                   onOpenMap={openCanvasView}
                   loading={canvasTopologyLoading}
+                  onOpenMonitoring={onOpenMonitoring}
+                  monitoringAccess={monitoringAccess}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
+        {canViewMonitoring && activeView === 'monitoring' && (
+          <div
+            {...viewLayerStateProps(activeView === 'monitoring')}
+            className={viewLayerClass(activeView === 'monitoring', 'overflow-hidden')}
+          >
+            <ErrorBoundary label="Monitoring" resetKey={activeView}>
+              <Suspense fallback={<ViewLoadingFallback label="Monitoring" />}>
+                <MonitoringWorkspace
+                  devices={canvasDevices}
+                  areas={navigationAreas}
+                  savedMaps={canvasMaps}
+                  selectedAreaId={selectedAreaId}
+                  selectedMapId={selectedMapId}
+                  initialTarget={monitoringTarget}
                 />
               </Suspense>
             </ErrorBoundary>
@@ -860,7 +950,11 @@ function App() {
           >
             <ErrorBoundary label="Admin" resetKey={activeView}>
               <Suspense fallback={<ViewLoadingFallback label="Admin" />}>
-                <AdminDashboard visible={activeView === 'admin'} onOpenMap={handleOpenMap} />
+                <AdminDashboard
+                  visible={activeView === 'admin'}
+                  onOpenMap={handleOpenMap}
+                  {...(onOpenMonitoring ? { onOpenMonitoring } : {})}
+                />
               </Suspense>
             </ErrorBoundary>
           </div>

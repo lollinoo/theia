@@ -69,6 +69,16 @@
   --theia-status-down-border: rgba(248, 91, 102, 0.5);
   --theia-status-unknown: #92a39d;
 
+  /* Chart Series Palette (8 distinct WCAG AA >= 4.5:1 hues on Mineral Slate) */
+  --theia-chart-1: #3cc496;
+  --theia-chart-2: #66aeff;
+  --theia-chart-3: #f2b729;
+  --theia-chart-4: #c49cf2;
+  --theia-chart-5: #ff7e8b;
+  --theia-chart-6: #49c6e5;
+  --theia-chart-7: #f59352;
+  --theia-chart-8: #a4c639;
+
   /* Motion & Elevation */
   --theia-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --theia-duration-fast: 140ms;
@@ -220,6 +230,16 @@
   --theia-status-down-border: #e199a1;
   --theia-status-unknown: #51625c;
 
+  /* Chart Series Palette (8 distinct WCAG AA >= 4.5:1 hues on Birch Paper) */
+  --theia-chart-1: #0c6e50;
+  --theia-chart-2: #1858b8;
+  --theia-chart-3: #8a5600;
+  --theia-chart-4: #7334a0;
+  --theia-chart-5: #ad2439;
+  --theia-chart-6: #0b6e82;
+  --theia-chart-7: #a84308;
+  --theia-chart-8: #4d6b10;
+
   /* Legacy --nt-* compatibility aliases */
   --nt-bg: var(--theia-bg);
   --nt-surface: var(--theia-surface);
@@ -366,6 +386,16 @@
   --color-status-unknown: var(--theia-status-unknown);
   --color-warning: var(--theia-status-warning);
   --color-critical: var(--theia-status-critical);
+
+  /* Chart Series Palette Tokens */
+  --color-chart-1: var(--theia-chart-1);
+  --color-chart-2: var(--theia-chart-2);
+  --color-chart-3: var(--theia-chart-3);
+  --color-chart-4: var(--theia-chart-4);
+  --color-chart-5: var(--theia-chart-5);
+  --color-chart-6: var(--theia-chart-6);
+  --color-chart-7: var(--theia-chart-7);
+  --color-chart-8: var(--theia-chart-8);
   --color-edge-default: var(--nt-edge-default);
   --color-edge-muted: var(--nt-edge-muted);
   --color-edge-active: var(--nt-edge-active);

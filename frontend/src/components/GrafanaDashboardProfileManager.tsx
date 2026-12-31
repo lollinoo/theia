@@ -380,19 +380,25 @@ export const GrafanaDashboardProfileManager = memo(function GrafanaDashboardProf
 
   return (
     <div className="min-w-0 space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <p className={labelClass}>Grafana Dashboard Profiles</p>
-        <button
-          type="button"
-          onClick={() => {
-            setDeleteError(null);
-            setMode('create');
-          }}
-          className="flex items-center gap-1 rounded-lg bg-surface-high px-2 py-1 text-xs text-on-bg hover:bg-elevated"
-        >
-          <MaterialIcon name="add" className="text-sm" />
-          New
-        </button>
+      <div>
+        <div className="flex items-center justify-between gap-3">
+          <p className={labelClass}>Grafana Dashboard Profiles</p>
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteError(null);
+              setMode('create');
+            }}
+            className="flex items-center gap-1 rounded-lg bg-surface-high px-2 py-1 text-xs text-on-bg hover:bg-elevated"
+          >
+            <MaterialIcon name="add" className="text-sm" />
+            New
+          </button>
+        </div>
+        <p className="mt-0.5 text-xs text-on-bg-secondary">
+          Optional legacy external Grafana fallback. Native monitoring lives under Monitoring →
+          Dashboards.
+        </p>
       </div>
 
       {loading && <p className="text-xs text-on-bg-secondary">Loading profiles...</p>}

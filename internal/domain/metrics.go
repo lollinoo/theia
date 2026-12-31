@@ -8,14 +8,23 @@ import (
 	"github.com/google/uuid"
 )
 
-// DeviceMetrics contains the latest Prometheus-backed metrics for a device.
+// DeviceSensor holds one named hardware sensor reading (e.g. RouterOS v7 mtxrGaugeTable).
+type DeviceSensor struct {
+	Name  string  `json:"name"`
+	Unit  string  `json:"unit"` // "celsius", "volts", "rpm", "amps", "watts", "status"
+	Value float64 `json:"value"`
+}
+
+// DeviceMetrics contains the latest metrics collected for a device.
 type DeviceMetrics struct {
-	DeviceID    uuid.UUID `json:"device_id"`
-	CPUPercent  *float64  `json:"cpu_percent"`
-	MemPercent  *float64  `json:"mem_percent"`
-	TempCelsius *float64  `json:"temp_celsius"`
-	UptimeSecs  *float64  `json:"uptime_secs"`
-	CollectedAt time.Time `json:"collected_at"`
+	DeviceID     uuid.UUID      `json:"device_id"`
+	CPUPercent   *float64       `json:"cpu_percent"`
+	MemPercent   *float64       `json:"mem_percent"`
+	TempCelsius  *float64       `json:"temp_celsius"`
+	VoltageVolts *float64       `json:"voltage_volts,omitempty"`
+	UptimeSecs   *float64       `json:"uptime_secs"`
+	Sensors      []DeviceSensor `json:"sensors,omitempty"`
+	CollectedAt  time.Time      `json:"collected_at"`
 }
 
 // LinkMetrics contains interface throughput and utilization information.

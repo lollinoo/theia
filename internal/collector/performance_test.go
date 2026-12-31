@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -1122,4 +1123,637 @@ func isZeroPrometheusEnrichment(enrichment PrometheusEnrichment) bool {
 		len(enrichment.Alerts) == 0 &&
 		enrichment.CollectedAt.IsZero() &&
 		enrichment.Error == ""
+}
+
+type delayingPerformanceClient struct {
+	*scriptedPerformanceClient
+	walkDelays map[string]time.Duration
+}
+
+func (c *delayingPerformanceClient) BulkWalk(rootOID string) ([]gosnmp.SnmpPDU, error) {
+	if delay := c.walkDelays[rootOID]; delay > 0 {
+		time.Sleep(delay)
+	}
+	return c.scriptedPerformanceClient.BulkWalk(rootOID)
+}
+
+func TestPerformanceCollectorPollWithOptions_MikroTikV6HealthAndInterfaceStatsJoin(t *testing.T) {
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	mikrotikOIDs := registry.ResolvePerformanceOIDs("mikrotik")
+
+	client := &scriptedPerformanceClient{
+		getResponses: map[string][]gosnmp.SnmpPDU{
+			mikrotikOIDs.TemperatureOID: {
+				{Name: mikrotikOIDs.TemperatureOID, Type: gosnmp.Integer, Value: -155},
+			},
+			mikrotikOIDs.VoltageOID: {
+				{Name: mikrotikOIDs.VoltageOID, Type: gosnmp.Integer, Value: 243},
+			},
+		},
+		bulkWalkResponses: map[string][]gosnmp.SnmpPDU{
+			snmp.OidIfHCInOctets: {
+				{Name: snmp.OidIfHCInOctets + ".1", Value: uint64(1000)},
+				{Name: snmp.OidIfHCInOctets + ".2", Value: uint64(2000)},
+			},
+			snmp.OidIfHCOutOctets: {
+				{Name: snmp.OidIfHCOutOctets + ".1", Value: uint64(3000)},
+				{Name: snmp.OidIfHCOutOctets + ".2", Value: uint64(4000)},
+			},
+			snmp.OidHrProcessorLoad: {
+				{Name: snmp.OidHrProcessorLoad + ".1", Type: gosnmp.Integer, Value: 25},
+				{Name: snmp.OidHrProcessorLoad + ".2", Type: gosnmp.Integer, Value: 55},
+			},
+			snmp.OidHrStorageType: {
+				{Name: snmp.OidHrStorageType + ".1", Type: gosnmp.ObjectIdentifier, Value: snmp.OidHrStorageRam},
+			},
+			snmp.OidHrStorageAllocUnits: {
+				{Name: snmp.OidHrStorageAllocUnits + ".1", Type: gosnmp.Integer, Value: 1},
+			},
+			snmp.OidHrStorageSize: {
+				{Name: snmp.OidHrStorageSize + ".1", Type: gosnmp.Integer, Value: 1000},
+			},
+			snmp.OidHrStorageUsed: {
+				{Name: snmp.OidHrStorageUsed + ".1", Type: gosnmp.Integer, Value: 400},
+			},
+			mikrotikOIDs.InterfaceStatsNameOID: {
+				{Name: mikrotikOIDs.InterfaceStatsNameOID + ".1", Type: gosnmp.OctetString, Value: []byte("ether1")},
+				{Name: mikrotikOIDs.InterfaceStatsNameOID + ".2", Type: gosnmp.OctetString, Value: []byte("ether2-descr")},
+			},
+			mikrotikOIDs.InterfaceStatsLinkDownsOID: {
+				{Name: mikrotikOIDs.InterfaceStatsLinkDownsOID + ".1", Type: gosnmp.Counter32, Value: uint32(4)},
+				{Name: mikrotikOIDs.InterfaceStatsLinkDownsOID + ".2", Type: gosnmp.Counter32, Value: uint32(9)},
+			},
+			mikrotikOIDs.InterfaceStatsRxFCSErrorOID: {
+				{Name: mikrotikOIDs.InterfaceStatsRxFCSErrorOID + ".1", Type: gosnmp.Counter64, Value: uint64(12)},
+			},
+			mikrotikOIDs.InterfaceStatsTxFCSErrorOID: {
+				{Name: mikrotikOIDs.InterfaceStatsTxFCSErrorOID + ".2", Type: gosnmp.Counter64, Value: uint64(5)},
+			},
+		},
+	}
+
+	collector := NewPerformanceCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+		return client, nil
+	})
+
+	result := collector.PollWithOptions(context.Background(), domain.Device{
+		ID:     uuid.New(),
+		IP:     "192.0.2.70",
+		Vendor: "mikrotik",
+		SNMPCredentials: domain.SNMPCredentials{
+			Version: domain.SNMPVersionV2c,
+			V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+		},
+		Interfaces: []domain.Interface{
+			{IfIndex: 1, IfName: "ether1", IfDescr: "port1", IfType: 6, Speed: 1_000_000_000},
+			{IfIndex: 2, IfName: "wan-uplink", IfDescr: "ether2-descr", IfType: 161, Speed: 10_000_000_000},
+		},
+	}, 2*time.Second, 0, PerformancePollOptions{
+		ExpectedInterval:      30 * time.Second,
+		CollectDeviceHealth:   true,
+		CollectInterfaceStats: true,
+	})
+
+	if result.Err != nil {
+		t.Fatalf("Err = %v, want nil", result.Err)
+	}
+	assertFloatPtrEqual(t, result.Metrics.CPUPercent, 40, "CPUPercent")
+	assertFloatPtrEqual(t, result.Metrics.MemPercent, 40, "MemPercent")
+	assertFloatPtrEqual(t, result.Metrics.TempCelsius, -15.5, "TempCelsius")
+	assertFloatPtrEqual(t, result.Metrics.VoltageVolts, 24.3, "VoltageVolts")
+	if slices.Contains(client.bulkWalkCalls, mikrotikOIDs.GaugeTableNameOID) {
+		t.Fatalf("BulkWalk calls = %v, want no gauge table walk when v6 scalars succeeded", client.bulkWalkCalls)
+	}
+
+	byName := make(map[string]InterfaceCounterSnapshot, len(result.Counters))
+	for _, counter := range result.Counters {
+		byName[counter.IfName] = counter
+	}
+	if len(byName) != 2 {
+		t.Fatalf("counters = %#v, want 2", result.Counters)
+	}
+
+	eth1 := byName["ether1"]
+	if eth1.IfIndex != 1 || eth1.IfDescr != "port1" || eth1.IfType != 6 || eth1.SpeedBps != 1_000_000_000 {
+		t.Fatalf("ether1 metadata = %#v, want IfIndex=1 IfDescr=port1 IfType=6 Speed=1G", eth1)
+	}
+	if eth1.LinkDowns == nil || *eth1.LinkDowns != 4 || eth1.RxFCSError == nil || *eth1.RxFCSError != 12 || eth1.TxFCSError != nil {
+		t.Fatalf("ether1 vendor stats = %#v, want LinkDowns=4 RxFCS=12 TxFCS=nil", eth1)
+	}
+
+	wan := byName["wan-uplink"]
+	if wan.IfIndex != 2 || wan.IfDescr != "ether2-descr" || wan.IfType != 161 || wan.SpeedBps != 10_000_000_000 {
+		t.Fatalf("wan-uplink metadata = %#v, want IfIndex=2 IfDescr=ether2-descr IfType=161 Speed=10G", wan)
+	}
+	if wan.LinkDowns == nil || *wan.LinkDowns != 9 || wan.RxFCSError != nil || wan.TxFCSError == nil || *wan.TxFCSError != 5 {
+		t.Fatalf("wan-uplink vendor stats (IfDescr fallback) = %#v, want LinkDowns=9 RxFCS=nil TxFCS=5", wan)
+	}
+}
+
+func TestPerformanceCollectorPollWithOptions_MikroTikV7GaugeTableSensors(t *testing.T) {
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	mikrotikOIDs := registry.ResolvePerformanceOIDs("mikrotik")
+
+	client := &scriptedPerformanceClient{
+		getResponses: map[string][]gosnmp.SnmpPDU{
+			mikrotikOIDs.TemperatureOID: {{Name: mikrotikOIDs.TemperatureOID, Type: gosnmp.NoSuchObject}},
+			mikrotikOIDs.VoltageOID:     {{Name: mikrotikOIDs.VoltageOID, Type: gosnmp.NoSuchObject}},
+		},
+		bulkWalkResponses: map[string][]gosnmp.SnmpPDU{
+			snmp.OidIfHCInOctets:  {{Name: snmp.OidIfHCInOctets + ".1", Value: uint64(50)}},
+			snmp.OidIfHCOutOctets: {{Name: snmp.OidIfHCOutOctets + ".1", Value: uint64(75)}},
+			mikrotikOIDs.GaugeTableNameOID: {
+				{Name: mikrotikOIDs.GaugeTableNameOID + ".1", Type: gosnmp.OctetString, Value: []byte("cpu-temperature")},
+				{Name: mikrotikOIDs.GaugeTableNameOID + ".2", Type: gosnmp.OctetString, Value: []byte("psu2-voltage")},
+				{Name: mikrotikOIDs.GaugeTableNameOID + ".3", Type: gosnmp.OctetString, Value: []byte("voltage")},
+				{Name: mikrotikOIDs.GaugeTableNameOID + ".4", Type: gosnmp.OctetString, Value: []byte("fan1-speed")},
+			},
+			mikrotikOIDs.GaugeTableValueOID: {
+				{Name: mikrotikOIDs.GaugeTableValueOID + ".1", Type: gosnmp.Integer, Value: 52},
+				{Name: mikrotikOIDs.GaugeTableValueOID + ".2", Type: gosnmp.Integer, Value: 0},
+				{Name: mikrotikOIDs.GaugeTableValueOID + ".3", Type: gosnmp.Integer, Value: 241},
+				{Name: mikrotikOIDs.GaugeTableValueOID + ".4", Type: gosnmp.Integer, Value: 2800},
+			},
+			mikrotikOIDs.GaugeTableUnitOID: {
+				{Name: mikrotikOIDs.GaugeTableUnitOID + ".1", Type: gosnmp.Integer, Value: 1},
+				{Name: mikrotikOIDs.GaugeTableUnitOID + ".2", Type: gosnmp.Integer, Value: 3},
+				{Name: mikrotikOIDs.GaugeTableUnitOID + ".3", Type: gosnmp.Integer, Value: 3},
+				{Name: mikrotikOIDs.GaugeTableUnitOID + ".4", Type: gosnmp.Integer, Value: 2},
+			},
+		},
+	}
+
+	collector := NewPerformanceCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+		return client, nil
+	})
+
+	result := collector.PollWithOptions(context.Background(), domain.Device{
+		ID:     uuid.New(),
+		IP:     "192.0.2.71",
+		Vendor: "mikrotik",
+		SNMPCredentials: domain.SNMPCredentials{
+			Version: domain.SNMPVersionV2c,
+			V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+		},
+		Interfaces: []domain.Interface{{IfIndex: 1, IfName: "ether1", IfType: 6}},
+	}, 2*time.Second, 0, PerformancePollOptions{
+		ExpectedInterval:      30 * time.Second,
+		CollectDeviceHealth:   true,
+		CollectInterfaceStats: true,
+	})
+
+	if result.Err != nil {
+		t.Fatalf("Err = %v, want nil", result.Err)
+	}
+	assertFloatPtrEqual(t, result.Metrics.TempCelsius, 52, "TempCelsius")
+	if result.Metrics.VoltageVolts == nil || math.Abs(*result.Metrics.VoltageVolts-24.1) > 1e-9 {
+		t.Fatalf("VoltageVolts = %v, want 24.1", result.Metrics.VoltageVolts)
+	}
+	if len(result.Metrics.Sensors) != 4 {
+		t.Fatalf("Sensors len = %d, want 4: %#v", len(result.Metrics.Sensors), result.Metrics.Sensors)
+	}
+}
+
+func TestPerformanceCollectorPollWithOptions_NonMikroTikSkipsVendorWalks(t *testing.T) {
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+
+	client := newMetricsClient(registry, true)
+	collector := NewPerformanceCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+		return client, nil
+	})
+
+	result := collector.PollWithOptions(context.Background(), domain.Device{
+		ID:     uuid.New(),
+		IP:     "192.0.2.72",
+		Vendor: "default",
+		SNMPCredentials: domain.SNMPCredentials{
+			Version: domain.SNMPVersionV2c,
+			V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+		},
+		Interfaces: []domain.Interface{
+			{IfIndex: 1, IfName: "ether1", IfDescr: "Ethernet1", IfType: 6, Speed: 1_000_000_000},
+		},
+	}, 2*time.Second, 0, PerformancePollOptions{
+		ExpectedInterval:      30 * time.Second,
+		CollectDeviceHealth:   true,
+		CollectInterfaceStats: true,
+	})
+
+	if result.Err != nil {
+		t.Fatalf("Err = %v, want nil", result.Err)
+	}
+	for _, oid := range client.getCalls {
+		if strings.Contains(oid, ".14988.") {
+			t.Fatalf("non-MikroTik poll issued vendor Get OID %s (all=%v)", oid, client.getCalls)
+		}
+	}
+	for _, oid := range client.bulkWalkCalls {
+		if strings.Contains(oid, ".14988.") {
+			t.Fatalf("non-MikroTik poll issued vendor BulkWalk OID %s (all=%v)", oid, client.bulkWalkCalls)
+		}
+	}
+	assertFloatPtrEqual(t, result.Metrics.CPUPercent, 30, "CPUPercent")
+	assertFloatPtrEqual(t, result.Metrics.MemPercent, 50, "MemPercent")
+	assertFloatPtrEqual(t, result.Metrics.TempCelsius, 48, "TempCelsius")
+}
+
+func TestPerformanceCollectorPollWithOptions_HealthBudgetCapSkipsRemainingWalks(t *testing.T) {
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+
+	if got := staticOptionalHealthBudget(10 * time.Second); got != 2*time.Second {
+		t.Fatalf("staticOptionalHealthBudget(10s) = %s, want 2s cap", got)
+	}
+	if got := staticOptionalHealthBudget(20 * time.Millisecond); got != 10*time.Millisecond {
+		t.Fatalf("staticOptionalHealthBudget(20ms) = %s, want 10ms", got)
+	}
+
+	base := newMetricsClient(registry, true)
+	client := &delayingPerformanceClient{
+		scriptedPerformanceClient: base,
+		walkDelays: map[string]time.Duration{
+			snmp.OidHrProcessorLoad: 25 * time.Millisecond,
+		},
+	}
+	collector := NewPerformanceCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+		return client, nil
+	})
+
+	result := collector.PollWithOptions(context.Background(), domain.Device{
+		ID:     uuid.New(),
+		IP:     "192.0.2.73",
+		Vendor: "default",
+		SNMPCredentials: domain.SNMPCredentials{
+			Version: domain.SNMPVersionV2c,
+			V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+		},
+		Interfaces: []domain.Interface{{IfIndex: 1, IfName: "ether1", IfType: 6}},
+	}, 20*time.Millisecond, 0, PerformancePollOptions{
+		ExpectedInterval:    30 * time.Second,
+		CollectDeviceHealth: true,
+	})
+
+	if result.Err != nil {
+		t.Fatalf("Err = %v, want nil when optional health budget expires", result.Err)
+	}
+	if len(result.Counters) != 1 {
+		t.Fatalf("counters = %d, want 1 (counters unaffected by health budget)", len(result.Counters))
+	}
+	for _, skippedOID := range []string{
+		snmp.OidHrStorageType,
+		snmp.OidHrStorageAllocUnits,
+		snmp.OidHrStorageSize,
+		snmp.OidHrStorageUsed,
+		snmp.OidEntPhySensorType,
+		snmp.OidEntPhySensorValue,
+	} {
+		if slices.Contains(base.bulkWalkCalls, skippedOID) {
+			t.Fatalf("BulkWalk calls = %v, want %s skipped after health budget expired", base.bulkWalkCalls, skippedOID)
+		}
+	}
+	if result.Metrics.MemPercent != nil || result.Metrics.TempCelsius != nil {
+		t.Fatalf("Metrics = %#v, want nil memory/temp after health budget expired", result.Metrics)
+	}
+}
+
+func TestPerformanceCollectorPollWithOptions_OptionalCooldownIsolationKeepsCounters(t *testing.T) {
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	mikrotikOIDs := registry.ResolvePerformanceOIDs("mikrotik")
+
+	t.Run("interface stats timeout does not fail poll or skip counters", func(t *testing.T) {
+		deviceID := uuid.New()
+		client := &scriptedPerformanceClient{
+			getResponses: map[string][]gosnmp.SnmpPDU{
+				mikrotikOIDs.TemperatureOID: {{Name: mikrotikOIDs.TemperatureOID, Type: gosnmp.Integer, Value: 410}},
+				mikrotikOIDs.VoltageOID:     {{Name: mikrotikOIDs.VoltageOID, Type: gosnmp.Integer, Value: 240}},
+			},
+			bulkWalkResponses: map[string][]gosnmp.SnmpPDU{
+				snmp.OidIfHCInOctets:  {{Name: snmp.OidIfHCInOctets + ".1", Value: uint64(111)}},
+				snmp.OidIfHCOutOctets: {{Name: snmp.OidIfHCOutOctets + ".1", Value: uint64(222)}},
+			},
+			bulkWalkErrs: map[string]error{
+				mikrotikOIDs.InterfaceStatsNameOID: errors.New("request timeout"),
+				snmp.OidHrProcessorLoad:            errors.New("deadline exceeded"),
+			},
+		}
+		policy := &scriptedCounterCooldownPolicy{}
+		collector := NewPerformanceCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+			return client, nil
+		})
+
+		result := collector.PollWithOptions(context.Background(), domain.Device{
+			ID:     deviceID,
+			IP:     "192.0.2.74",
+			Vendor: "mikrotik",
+			SNMPCredentials: domain.SNMPCredentials{
+				Version: domain.SNMPVersionV2c,
+				V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+			},
+			Interfaces: []domain.Interface{{IfIndex: 1, IfName: "ether1", IfType: 6}},
+		}, time.Second, 0, PerformancePollOptions{
+			ExpectedInterval:      30 * time.Second,
+			CounterCooldown:       policy,
+			CollectDeviceHealth:   true,
+			CollectInterfaceStats: true,
+		})
+
+		if result.Err != nil {
+			t.Fatalf("Err = %v, want nil when optional stats/health timeout", result.Err)
+		}
+		if len(result.Counters) != 1 || result.Counters[0].InOctets != 111 || result.Counters[0].OutOctets != 222 {
+			t.Fatalf("Counters = %#v, want ether1 counters preserved", result.Counters)
+		}
+		assertFloatPtrEqual(t, result.Metrics.TempCelsius, 41, "TempCelsius")
+		assertFloatPtrEqual(t, result.Metrics.VoltageVolts, 24, "VoltageVolts")
+		assertCounterCooldownRecord(t, policy.records, deviceID, performanceIfHCInOctetsWalkOperation, "success", 30*time.Second)
+		assertCounterCooldownRecord(t, policy.records, deviceID, performanceIfHCOutOctetsWalkOperation, "success", 30*time.Second)
+		assertCounterCooldownRecord(t, policy.records, deviceID, "interface_stats_name_walk", "timeout", 30*time.Second)
+		assertCounterCooldownRecord(t, policy.records, deviceID, "cpu_walk", "timeout", 30*time.Second)
+	})
+
+	t.Run("cooling down optional ops still collects counters", func(t *testing.T) {
+		deviceID := uuid.New()
+		client := &scriptedPerformanceClient{
+			bulkWalkResponses: map[string][]gosnmp.SnmpPDU{
+				snmp.OidIfHCInOctets:  {{Name: snmp.OidIfHCInOctets + ".1", Value: uint64(333)}},
+				snmp.OidIfHCOutOctets: {{Name: snmp.OidIfHCOutOctets + ".1", Value: uint64(444)}},
+			},
+		}
+		policy := &scriptedCounterCooldownPolicy{
+			skipOperations: map[string]bool{
+				"interface_stats_name_walk":    true,
+				"gauge_table_name_walk":        true,
+				"cpu_walk":                     true,
+				"memory_type_walk":             true,
+				"temperature_probe":            true,
+				"voltage_probe":                true,
+				"temperature_sensor_type_walk": true,
+			},
+		}
+		collector := NewPerformanceCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+			return client, nil
+		})
+
+		result := collector.PollWithOptions(context.Background(), domain.Device{
+			ID:     deviceID,
+			IP:     "192.0.2.75",
+			Vendor: "mikrotik",
+			SNMPCredentials: domain.SNMPCredentials{
+				Version: domain.SNMPVersionV2c,
+				V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+			},
+			Interfaces: []domain.Interface{{IfIndex: 1, IfName: "ether1", IfType: 6}},
+		}, time.Second, 0, PerformancePollOptions{
+			ExpectedInterval:      30 * time.Second,
+			CounterCooldown:       policy,
+			CollectDeviceHealth:   true,
+			CollectInterfaceStats: true,
+		})
+
+		if result.Err != nil {
+			t.Fatalf("Err = %v, want nil", result.Err)
+		}
+		if len(result.Counters) != 1 || result.Counters[0].InOctets != 333 || result.Counters[0].OutOctets != 444 {
+			t.Fatalf("Counters = %#v, want ether1 counters collected", result.Counters)
+		}
+		if slices.Contains(client.bulkWalkCalls, mikrotikOIDs.InterfaceStatsNameOID) || slices.Contains(client.bulkWalkCalls, mikrotikOIDs.GaugeTableNameOID) {
+			t.Fatalf("BulkWalk calls = %v, want cooled-down optional ops skipped", client.bulkWalkCalls)
+		}
+		assertCounterCooldownRecord(t, policy.records, deviceID, "interface_stats_name_walk", "skipped_cooldown", 30*time.Second)
+		assertCounterCooldownRecord(t, policy.records, deviceID, "gauge_table_name_walk", "skipped_cooldown", 30*time.Second)
+	})
+}
+
+func TestPerformanceCollectorPollWithOptions_SkipsHealthAndStatsWhenCounterWalkErrors(t *testing.T) {
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+
+	client := &scriptedPerformanceClient{
+		bulkWalkErrs: map[string]error{
+			snmp.OidIfHCInOctets:  errors.New("request timeout"),
+			snmp.OidIfHCOutOctets: errors.New("request timeout"),
+		},
+	}
+	collector := NewPerformanceCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+		return client, nil
+	})
+
+	result := collector.PollWithOptions(context.Background(), domain.Device{
+		ID:     uuid.New(),
+		IP:     "192.0.2.76",
+		Vendor: "mikrotik",
+		SNMPCredentials: domain.SNMPCredentials{
+			Version: domain.SNMPVersionV2c,
+			V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+		},
+		Interfaces: []domain.Interface{{IfIndex: 1, IfName: "ether1", IfType: 6}},
+	}, time.Second, 0, PerformancePollOptions{
+		ExpectedInterval:      30 * time.Second,
+		CollectDeviceHealth:   true,
+		CollectInterfaceStats: true,
+	})
+
+	if result.Err == nil {
+		t.Fatal("Err = nil, want counter walk timeout error")
+	}
+	if len(client.getCalls) != 0 {
+		t.Fatalf("Get calls = %v, want none when counter walk errored", client.getCalls)
+	}
+	wantWalks := []string{snmp.OidIfHCInOctets, snmp.OidIfHCOutOctets}
+	if !slices.Equal(client.bulkWalkCalls, wantWalks) {
+		t.Fatalf("BulkWalk calls = %v, want only %v when counter walk errored", client.bulkWalkCalls, wantWalks)
+	}
+}
+
+type consecutiveTimeoutCooldownPolicy struct {
+	threshold           int
+	consecutiveTimeouts map[string]int
+	armed               map[string]bool
+}
+
+func newConsecutiveTimeoutCooldownPolicy(threshold int) *consecutiveTimeoutCooldownPolicy {
+	return &consecutiveTimeoutCooldownPolicy{
+		threshold:           threshold,
+		consecutiveTimeouts: make(map[string]int),
+		armed:               make(map[string]bool),
+	}
+}
+
+func (p *consecutiveTimeoutCooldownPolicy) ShouldSkipCounterWalk(_ uuid.UUID, operation string, _ time.Time) bool {
+	return p.armed[operation]
+}
+
+func (p *consecutiveTimeoutCooldownPolicy) RecordCounterWalkResult(_ uuid.UUID, operation string, result string, _ time.Time, _ time.Duration) {
+	switch result {
+	case "timeout":
+		p.consecutiveTimeouts[operation]++
+		if p.consecutiveTimeouts[operation] >= p.threshold {
+			p.armed[operation] = true
+		}
+	case "success":
+		p.consecutiveTimeouts[operation] = 0
+		p.armed[operation] = false
+	}
+}
+
+func TestPerformanceCollectorPollWithOptions_PartialColumnTimeoutArmsCooldownWithoutSiblingReset(t *testing.T) {
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	mikrotikOIDs := registry.ResolvePerformanceOIDs("mikrotik")
+
+	device := domain.Device{
+		ID:     uuid.New(),
+		IP:     "192.0.2.77",
+		Vendor: "mikrotik",
+		SNMPCredentials: domain.SNMPCredentials{
+			Version: domain.SNMPVersionV2c,
+			V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+		},
+		Interfaces: []domain.Interface{{IfIndex: 1, IfName: "ether1", IfType: 6}},
+	}
+
+	policy := newConsecutiveTimeoutCooldownPolicy(2)
+	var lastClient *scriptedPerformanceClient
+	collector := NewPerformanceCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+		lastClient = &scriptedPerformanceClient{
+			getResponses: map[string][]gosnmp.SnmpPDU{
+				mikrotikOIDs.TemperatureOID: {{Name: mikrotikOIDs.TemperatureOID, Type: gosnmp.Integer, Value: 400}},
+				mikrotikOIDs.VoltageOID:     {{Name: mikrotikOIDs.VoltageOID, Type: gosnmp.Integer, Value: 240}},
+			},
+			bulkWalkResponses: map[string][]gosnmp.SnmpPDU{
+				snmp.OidIfHCInOctets:  {{Name: snmp.OidIfHCInOctets + ".1", Value: uint64(100)}},
+				snmp.OidIfHCOutOctets: {{Name: snmp.OidIfHCOutOctets + ".1", Value: uint64(200)}},
+				// Sibling memory columns succeed while memory_used_walk times out.
+				snmp.OidHrStorageType:       {{Name: snmp.OidHrStorageType + ".1", Type: gosnmp.ObjectIdentifier, Value: snmp.OidHrStorageRam}},
+				snmp.OidHrStorageAllocUnits: {{Name: snmp.OidHrStorageAllocUnits + ".1", Type: gosnmp.Integer, Value: 1}},
+				snmp.OidHrStorageSize:       {{Name: snmp.OidHrStorageSize + ".1", Type: gosnmp.Integer, Value: 100}},
+				// Sibling interface stats columns succeed while rx_fcs_error times out.
+				mikrotikOIDs.InterfaceStatsNameOID:       {{Name: mikrotikOIDs.InterfaceStatsNameOID + ".1", Type: gosnmp.OctetString, Value: []byte("ether1")}},
+				mikrotikOIDs.InterfaceStatsLinkDownsOID:  {{Name: mikrotikOIDs.InterfaceStatsLinkDownsOID + ".1", Type: gosnmp.Counter32, Value: uint32(2)}},
+				mikrotikOIDs.InterfaceStatsTxFCSErrorOID: {{Name: mikrotikOIDs.InterfaceStatsTxFCSErrorOID + ".1", Type: gosnmp.Counter64, Value: uint64(1)}},
+			},
+			bulkWalkErrs: map[string]error{
+				snmp.OidHrStorageUsed:                    errors.New("request timeout"),
+				mikrotikOIDs.InterfaceStatsRxFCSErrorOID: errors.New("request timeout"),
+			},
+		}
+		return lastClient, nil
+	})
+
+	opts := PerformancePollOptions{
+		ExpectedInterval:      30 * time.Second,
+		CounterCooldown:       policy,
+		CollectDeviceHealth:   true,
+		CollectInterfaceStats: true,
+	}
+
+	// Poll 1: failing columns record 1 timeout each, NOT wiped by succeeding siblings.
+	res1 := collector.PollWithOptions(context.Background(), device, time.Second, 0, opts)
+	if res1.Err != nil {
+		t.Fatalf("poll 1 Err = %v, want nil", res1.Err)
+	}
+	if got := policy.consecutiveTimeouts["memory_used_walk"]; got != 1 {
+		t.Fatalf("poll 1 memory_used_walk consecutive timeouts = %d, want 1", got)
+	}
+	if got := policy.consecutiveTimeouts["interface_stats_rx_fcs_error_walk"]; got != 1 {
+		t.Fatalf("poll 1 interface_stats_rx_fcs_error_walk consecutive timeouts = %d, want 1", got)
+	}
+
+	// Poll 2: failing columns reach threshold=2 and arm cooldown.
+	res2 := collector.PollWithOptions(context.Background(), device, time.Second, 0, opts)
+	if res2.Err != nil {
+		t.Fatalf("poll 2 Err = %v, want nil", res2.Err)
+	}
+	if !policy.armed["memory_used_walk"] {
+		t.Fatal("poll 2 memory_used_walk cooldown not armed")
+	}
+	if !policy.armed["interface_stats_rx_fcs_error_walk"] {
+		t.Fatal("poll 2 interface_stats_rx_fcs_error_walk cooldown not armed")
+	}
+
+	// Poll 3: failing columns are skipped while sibling columns continue working.
+	res3 := collector.PollWithOptions(context.Background(), device, time.Second, 0, opts)
+	if res3.Err != nil {
+		t.Fatalf("poll 3 Err = %v, want nil", res3.Err)
+	}
+	if slices.Contains(lastClient.bulkWalkCalls, snmp.OidHrStorageUsed) {
+		t.Fatalf("poll 3 BulkWalk calls = %v, want %s skipped on cooldown", lastClient.bulkWalkCalls, snmp.OidHrStorageUsed)
+	}
+	if slices.Contains(lastClient.bulkWalkCalls, mikrotikOIDs.InterfaceStatsRxFCSErrorOID) {
+		t.Fatalf("poll 3 BulkWalk calls = %v, want %s skipped on cooldown", lastClient.bulkWalkCalls, mikrotikOIDs.InterfaceStatsRxFCSErrorOID)
+	}
+	if !slices.Contains(lastClient.bulkWalkCalls, mikrotikOIDs.InterfaceStatsLinkDownsOID) {
+		t.Fatalf("poll 3 BulkWalk calls = %v, want healthy sibling %s still walked", lastClient.bulkWalkCalls, mikrotikOIDs.InterfaceStatsLinkDownsOID)
+	}
+}
+
+func TestPerformanceCollectorPollWithOptions_InterfaceStatsBudgetCapSkipsRemainingWalks(t *testing.T) {
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	mikrotikOIDs := registry.ResolvePerformanceOIDs("mikrotik")
+
+	base := &scriptedPerformanceClient{
+		bulkWalkResponses: map[string][]gosnmp.SnmpPDU{
+			snmp.OidIfHCInOctets:                    {{Name: snmp.OidIfHCInOctets + ".1", Value: uint64(10)}},
+			snmp.OidIfHCOutOctets:                   {{Name: snmp.OidIfHCOutOctets + ".1", Value: uint64(20)}},
+			mikrotikOIDs.InterfaceStatsNameOID:      {{Name: mikrotikOIDs.InterfaceStatsNameOID + ".1", Type: gosnmp.OctetString, Value: []byte("ether1")}},
+			mikrotikOIDs.InterfaceStatsLinkDownsOID: {{Name: mikrotikOIDs.InterfaceStatsLinkDownsOID + ".1", Type: gosnmp.Counter32, Value: uint32(1)}},
+		},
+	}
+	client := &delayingPerformanceClient{
+		scriptedPerformanceClient: base,
+		walkDelays: map[string]time.Duration{
+			mikrotikOIDs.InterfaceStatsNameOID: 25 * time.Millisecond,
+		},
+	}
+	collector := NewPerformanceCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+		return client, nil
+	})
+
+	result := collector.PollWithOptions(context.Background(), domain.Device{
+		ID:     uuid.New(),
+		IP:     "192.0.2.78",
+		Vendor: "mikrotik",
+		SNMPCredentials: domain.SNMPCredentials{
+			Version: domain.SNMPVersionV2c,
+			V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+		},
+		Interfaces: []domain.Interface{{IfIndex: 1, IfName: "ether1", IfType: 6}},
+	}, 20*time.Millisecond, 0, PerformancePollOptions{
+		ExpectedInterval:      30 * time.Second,
+		CollectInterfaceStats: true,
+	})
+
+	if result.Err != nil {
+		t.Fatalf("Err = %v, want nil when optional stats budget expires", result.Err)
+	}
+	for _, skippedOID := range []string{
+		mikrotikOIDs.InterfaceStatsLinkDownsOID,
+		mikrotikOIDs.InterfaceStatsRxFCSErrorOID,
+		mikrotikOIDs.InterfaceStatsTxFCSErrorOID,
+	} {
+		if slices.Contains(base.bulkWalkCalls, skippedOID) {
+			t.Fatalf("BulkWalk calls = %v, want %s skipped after stats budget expired", base.bulkWalkCalls, skippedOID)
+		}
+	}
 }

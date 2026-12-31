@@ -223,7 +223,11 @@ func (a *Admin) Import(ctx context.Context, options ImportOptions) error {
 		return err
 	}
 	if !a.OfflineImages {
-		for _, image := range []string{c.BackendImage, c.FrontendImage} {
+		images := []string{c.BackendImage, c.FrontendImage}
+		if !c.MonitoringDisabled {
+			images = append(images, c.EffectiveVictoriaMetricsImage(), c.EffectiveVictoriaLogsImage())
+		}
+		for _, image := range images {
 			if err := a.run(ctx, "pull", image); err != nil {
 				return err
 			}

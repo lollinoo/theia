@@ -2466,3 +2466,216 @@ func assertDeviceAreaIDs(t *testing.T, device *domain.Device, want []uuid.UUID) 
 		}
 	}
 }
+
+func TestHandleCreateUpdateGet_DynamicInterfacePolicy(t *testing.T) {
+	handler, _, _ := newTestDeviceHandler(t)
+
+	createBody := `{
+		"ip":"10.40.0.1",
+		"hostname":"pppoe-edge",
+		"dynamic_interfaces_enabled":true,
+		"dynamic_interface_regex":"  ^pppoe-.*  ",
+		"max_interface_series":512,
+		"snmp":{"version":"2c","community":"public"}
+	}`
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/devices", strings.NewReader(createBody))
+	createRec := httptest.NewRecorder()
+	handler.HandleCreate(createRec, createReq)
+
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201; body=%s", createRec.Code, createRec.Body.String())
+	}
+	var createResp jsonAPISingle
+	if err := json.Unmarshal(createRec.Body.Bytes(), &createResp); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	deviceID := createResp.Data.ID
+	if got := createResp.Data.Attributes["dynamic_interfaces_enabled"]; got != true {
+		t.Fatalf("create dynamic_interfaces_enabled = %#v, want true", got)
+	}
+	if got := createResp.Data.Attributes["dynamic_interface_regex"]; got != "^pppoe-.*" {
+		t.Fatalf("create dynamic_interface_regex = %#v, want ^pppoe-.*", got)
+	}
+	if got := createResp.Data.Attributes["max_interface_series"]; got != float64(512) {
+		t.Fatalf("create max_interface_series = %#v, want 512", got)
+	}
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/devices/"+deviceID, nil)
+	getRec := httptest.NewRecorder()
+	handler.HandleGet(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get status = %d, want 200; body=%s", getRec.Code, getRec.Body.String())
+	}
+	var getResp jsonAPISingle
+	if err := json.Unmarshal(getRec.Body.Bytes(), &getResp); err != nil {
+		t.Fatalf("decode get response: %v", err)
+	}
+	if getResp.Data.Attributes["dynamic_interfaces_enabled"] != true ||
+		getResp.Data.Attributes["dynamic_interface_regex"] != "^pppoe-.*" ||
+		getResp.Data.Attributes["max_interface_series"] != float64(512) {
+		t.Fatalf("get policy attributes mismatch: %#v", getResp.Data.Attributes)
+	}
+
+	// Updating unrelated fields preserves existing policy override.
+	preserveReq := httptest.NewRequest(http.MethodPut, "/api/v1/devices/"+deviceID, strings.NewReader(`{"hostname":"pppoe-edge-renamed"}`))
+	preserveRec := httptest.NewRecorder()
+	handler.HandleUpdate(preserveRec, preserveReq)
+	if preserveRec.Code != http.StatusOK {
+		t.Fatalf("preserve update status = %d, want 200; body=%s", preserveRec.Code, preserveRec.Body.String())
+	}
+	var preserveResp jsonAPISingle
+	if err := json.Unmarshal(preserveRec.Body.Bytes(), &preserveResp); err != nil {
+		t.Fatalf("decode preserve response: %v", err)
+	}
+	if preserveResp.Data.Attributes["dynamic_interfaces_enabled"] != true ||
+		preserveResp.Data.Attributes["dynamic_interface_regex"] != "^pppoe-.*" ||
+		preserveResp.Data.Attributes["max_interface_series"] != float64(512) {
+		t.Fatalf("omitted fields did not preserve policy: %#v", preserveResp.Data.Attributes)
+	}
+
+	// Explicit update sets all three fields.
+	updateBody := `{"dynamic_interfaces_enabled":false,"dynamic_interface_regex":"^vlan-.*","max_interface_series":128}`
+	updateReq := httptest.NewRequest(http.MethodPut, "/api/v1/devices/"+deviceID, strings.NewReader(updateBody))
+	updateRec := httptest.NewRecorder()
+	handler.HandleUpdate(updateRec, updateReq)
+	if updateRec.Code != http.StatusOK {
+		t.Fatalf("update status = %d, want 200; body=%s", updateRec.Code, updateRec.Body.String())
+	}
+	var updateResp jsonAPISingle
+	if err := json.Unmarshal(updateRec.Body.Bytes(), &updateResp); err != nil {
+		t.Fatalf("decode update response: %v", err)
+	}
+	if updateResp.Data.Attributes["dynamic_interfaces_enabled"] != false ||
+		updateResp.Data.Attributes["dynamic_interface_regex"] != "^vlan-.*" ||
+		updateResp.Data.Attributes["max_interface_series"] != float64(128) {
+		t.Fatalf("update policy attributes mismatch: %#v", updateResp.Data.Attributes)
+	}
+
+	// Explicit JSON null clears dynamic_interfaces_enabled back to inherit (nil).
+	clearReq := httptest.NewRequest(http.MethodPut, "/api/v1/devices/"+deviceID, strings.NewReader(`{"dynamic_interfaces_enabled":null}`))
+	clearRec := httptest.NewRecorder()
+	handler.HandleUpdate(clearRec, clearReq)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("clear update status = %d, want 200; body=%s", clearRec.Code, clearRec.Body.String())
+	}
+	var clearResp jsonAPISingle
+	if err := json.Unmarshal(clearRec.Body.Bytes(), &clearResp); err != nil {
+		t.Fatalf("decode clear response: %v", err)
+	}
+	if val, present := clearResp.Data.Attributes["dynamic_interfaces_enabled"]; !present || val != nil {
+		t.Fatalf("expected dynamic_interfaces_enabled=null after clear, present=%v val=%#v", present, val)
+	}
+	if clearResp.Data.Attributes["dynamic_interface_regex"] != "^vlan-.*" ||
+		clearResp.Data.Attributes["max_interface_series"] != float64(128) {
+		t.Fatalf("clearing enabled flag modified sibling policy fields: %#v", clearResp.Data.Attributes)
+	}
+}
+
+func TestHandleCreate_DynamicInterfacePolicyValidation(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantErr    string
+	}{
+		{
+			name:       "invalid regex",
+			body:       `{"ip":"10.41.0.1","dynamic_interface_regex":"[unclosed","snmp":{"version":"2c","community":"public"}}`,
+			wantStatus: http.StatusBadRequest,
+			wantErr:    "invalid dynamic_interface_regex",
+		},
+		{
+			name:       "regex over 256 chars",
+			body:       fmt.Sprintf(`{"ip":"10.41.0.2","dynamic_interface_regex":"%s","snmp":{"version":"2c","community":"public"}}`, strings.Repeat("a", 257)),
+			wantStatus: http.StatusBadRequest,
+			wantErr:    "dynamic_interface_regex too long",
+		},
+		{
+			name:       "regex exactly 256 chars allowed",
+			body:       fmt.Sprintf(`{"ip":"10.41.0.3","dynamic_interface_regex":"%s","snmp":{"version":"2c","community":"public"}}`, strings.Repeat("a", 256)),
+			wantStatus: http.StatusCreated,
+		},
+		{
+			name:       "negative max_interface_series",
+			body:       `{"ip":"10.41.0.4","max_interface_series":-1,"snmp":{"version":"2c","community":"public"}}`,
+			wantStatus: http.StatusBadRequest,
+			wantErr:    "max_interface_series must be between 0 and 4096",
+		},
+		{
+			name:       "max_interface_series above hard max",
+			body:       fmt.Sprintf(`{"ip":"10.41.0.5","max_interface_series":%d,"snmp":{"version":"2c","community":"public"}}`, domain.HardMaxInterfaceSeries+1),
+			wantStatus: http.StatusBadRequest,
+			wantErr:    "max_interface_series must be between 0 and 4096",
+		},
+		{
+			name:       "max_interface_series zero allowed",
+			body:       `{"ip":"10.41.0.6","max_interface_series":0,"snmp":{"version":"2c","community":"public"}}`,
+			wantStatus: http.StatusCreated,
+		},
+		{
+			name:       "max_interface_series hard max allowed",
+			body:       fmt.Sprintf(`{"ip":"10.41.0.7","max_interface_series":%d,"snmp":{"version":"2c","community":"public"}}`, domain.HardMaxInterfaceSeries),
+			wantStatus: http.StatusCreated,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, _, _ := newTestDeviceHandler(t)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+			handler.HandleCreate(rec, req)
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if tt.wantErr != "" && !strings.Contains(rec.Body.String(), tt.wantErr) {
+				t.Fatalf("body = %s, want error containing %q", rec.Body.String(), tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestHandleUpdate_DynamicInterfacePolicyValidation_400(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{name: "invalid regex", body: `{"dynamic_interface_regex":"(unclosed"}`, wantErr: "invalid dynamic_interface_regex"},
+		{name: "regex over 256 chars", body: fmt.Sprintf(`{"dynamic_interface_regex":"%s"}`, strings.Repeat("b", 257)), wantErr: "dynamic_interface_regex too long"},
+		{name: "negative max_interface_series", body: `{"max_interface_series":-1}`, wantErr: "max_interface_series must be between 0 and 4096"},
+		{name: "max_interface_series above hard max", body: fmt.Sprintf(`{"max_interface_series":%d}`, domain.HardMaxInterfaceSeries+1), wantErr: "max_interface_series must be between 0 and 4096"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, repo, _ := newTestDeviceHandler(t)
+			d := seedDevice(t, repo)
+			enabled := true
+			d.DynamicInterfacesEnabled = &enabled
+			d.DynamicInterfaceRegex = "^keep-.*"
+			d.MaxInterfaceSeries = 200
+			if err := repo.Update(d); err != nil {
+				t.Fatalf("seed update: %v", err)
+			}
+
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/"+d.ID.String(), strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+			handler.HandleUpdate(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), tt.wantErr) {
+				t.Fatalf("body = %s, want error containing %q", rec.Body.String(), tt.wantErr)
+			}
+			after, err := repo.GetByID(d.ID)
+			if err != nil {
+				t.Fatalf("GetByID: %v", err)
+			}
+			if after.DynamicInterfacesEnabled == nil || !*after.DynamicInterfacesEnabled || after.DynamicInterfaceRegex != "^keep-.*" || after.MaxInterfaceSeries != 200 {
+				t.Fatalf("rejected update mutated device policy: %+v", after)
+			}
+		})
+	}
+}

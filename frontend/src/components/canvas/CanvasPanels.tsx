@@ -19,6 +19,7 @@ import {
   resolveDeviceMonitoringState,
   sanitizeDeviceMetricsForDisplay,
 } from '../deviceVisualState';
+import type { MonitoringAccess, MonitoringDrilldownInput } from '../monitoring/drilldown';
 import { buildAlertsPanelModel } from './panelAdapters';
 import type { RuntimeState } from './runtimeAdapters';
 
@@ -113,6 +114,8 @@ interface CanvasPanelsProps {
   onRemoveDeviceFromMap?: (deviceId: string) => void | Promise<void>;
   onSettingsChange?: () => void;
   onWinBoxAvailabilityChange?: (deviceId: string, hasWinboxProfile: boolean) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 /** Renders the CanvasPanels component within the topology canvas. */
@@ -135,6 +138,8 @@ export function CanvasPanels({
   onRemoveDeviceFromMap,
   onSettingsChange,
   onWinBoxAvailabilityChange,
+  onOpenMonitoring,
+  monitoringAccess,
 }: CanvasPanelsProps) {
   const [addressReachabilityByDevice, setAddressReachabilityByDevice] = useState<
     Map<string, DeviceAddressReachabilityPanelState>
@@ -155,6 +160,10 @@ export function CanvasPanels({
     () => (isAlertsPanelOpen ? buildAlertsPanelModel({ alerts, runtimeState }) : null),
     [isAlertsPanelOpen, alerts, runtimeState],
   );
+  const canOpenAlertsWorkspace = Boolean(
+    onOpenMonitoring && (monitoringAccess?.alerts ?? monitoringAccess?.metrics),
+  );
+  const canManageAlerts = Boolean(monitoringAccess?.manageAlerts);
 
   const bulkEditDeviceIds = useMemo(() => {
     if (panelContent?.type !== 'bulkEdit') return null;
@@ -272,7 +281,27 @@ export function CanvasPanels({
           }
           return <div className="text-on-bg-secondary text-sm">No data available.</div>;
         })()}
-      {isAlertsPanelOpen && alertsPanelModel && <LazyAlertsPanel model={alertsPanelModel} />}
+      {isAlertsPanelOpen && alertsPanelModel && (
+        <LazyAlertsPanel
+          model={alertsPanelModel}
+          onOpenAlertsWorkspace={
+            canOpenAlertsWorkspace
+              ? () => onOpenMonitoring?.({ tab: 'alerts', alertSubTab: 'active' })
+              : undefined
+          }
+          canManageAlerts={canManageAlerts}
+          onSilenceDevice={
+            canOpenAlertsWorkspace && canManageAlerts
+              ? (deviceId) =>
+                  onOpenMonitoring?.({
+                    tab: 'alerts',
+                    alertSubTab: 'silences',
+                    silenceDeviceId: deviceId,
+                  })
+              : undefined
+          }
+        />
+      )}
       {panelContent?.type === 'deviceDetails' &&
         (() => {
           const data = panelContent.data as { deviceId?: string } | undefined;
@@ -288,6 +317,8 @@ export function CanvasPanels({
               detailMetrics={runtimeState.devicesById.get(device.id)?.metrics ?? null}
               onCheckAddressReachability={handleCheckAddressReachability}
               addressReachabilityState={addressReachabilityState}
+              onOpenMonitoring={onOpenMonitoring}
+              monitoringAccess={monitoringAccess}
               onPromoteAddress={
                 mutationBlocked
                   ? undefined
@@ -363,6 +394,8 @@ export function CanvasPanels({
                 link={liveLink}
                 readOnly={!editMode || mutationBlocked}
                 devices={devices}
+                onOpenMonitoring={onOpenMonitoring}
+                monitoringAccess={monitoringAccess}
                 onUpdated={() => {
                   setPanelContent(null);
                   void loadTopology(true);

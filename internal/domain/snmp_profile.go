@@ -11,12 +11,15 @@ import (
 // SNMPProfile is a reusable set of SNMP credentials that can be applied to
 // multiple devices, avoiding repeated manual entry of the same credentials.
 type SNMPProfile struct {
-	ID          uuid.UUID       `json:"id"`
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Credentials SNMPCredentials `json:"credentials"`
-	CreatedAt   time.Time       `json:"created_at"`
-	UpdatedAt   time.Time       `json:"updated_at"`
+	ID                       uuid.UUID       `json:"id"`
+	Name                     string          `json:"name"`
+	Description              string          `json:"description"`
+	Credentials              SNMPCredentials `json:"credentials"`
+	DynamicInterfacesEnabled bool            `json:"dynamic_interfaces_enabled"`
+	DynamicInterfaceRegex    string          `json:"dynamic_interface_regex"`
+	MaxInterfaceSeries       int             `json:"max_interface_series"`
+	CreatedAt                time.Time       `json:"created_at"`
+	UpdatedAt                time.Time       `json:"updated_at"`
 }
 
 // SNMPProfileRepository defines persistence operations for SNMP credential profiles.

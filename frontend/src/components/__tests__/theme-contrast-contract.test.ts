@@ -260,6 +260,49 @@ describe('Pine Spec Sheet theme contrast contract', () => {
     }
   });
 
+  it('keeps all 8 chart series palette tokens unique, mapped, and WCAG AA readable in both themes', () => {
+    const chartIndices = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+
+    for (const index of chartIndices) {
+      expect(declaration(tailwindThemeBlock, `--color-chart-${index}`)).toBe(
+        `var(--theia-chart-${index})`,
+      );
+    }
+
+    for (const [theme, block] of [
+      ['dark', darkBlock],
+      ['light', lightBlock],
+    ] as const) {
+      const backgrounds = [
+        token(block, '--theia-bg'),
+        token(block, '--theia-surface'),
+        token(block, '--theia-surface-container'),
+        token(block, '--theia-surface-container-high'),
+      ];
+      const seen = new Set<string>();
+
+      for (const index of chartIndices) {
+        const raw = declaration(block, `--theia-chart-${index}`);
+        expect(raw, `${theme} --theia-chart-${index} must be 6-digit hex`).toMatch(
+          /^#[0-9a-fA-F]{6}$/,
+        );
+        const normalized = raw.toLowerCase();
+        expect(
+          seen.has(normalized),
+          `${theme} --theia-chart-${index} (${raw}) must be unique`,
+        ).toBe(false);
+        seen.add(normalized);
+
+        for (const background of backgrounds) {
+          expect(
+            contrastRatio(raw, background),
+            `${theme} --theia-chart-${index} (${raw}) on ${background}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
   it('does not use viewport-width font sizing for UI text', () => {
     expect(css).not.toMatch(/text-\[.*vw/);
     expect(css).not.toMatch(/font-size:\s*.*vw/);

@@ -5,17 +5,20 @@ package api
 import (
 	"net/http"
 
+	"github.com/lollinoo/theia/internal/security"
 	"github.com/lollinoo/theia/internal/service"
 )
 
 // routerMiddlewareSet keeps the normal JSON chain separate from routes that cannot use it.
-// WebSocket upgrades, binary downloads, and restore uploads each need different body/response handling.
+// WebSocket upgrades, SSE streams, binary downloads, and restore uploads each need different body/response handling.
 type routerMiddlewareSet struct {
 	normal             http.Handler
 	binaryDownload     http.Handler
-	restoreUpload      http.Handler
-	deviceImportUpload http.Handler
-	publicByHandler    map[routeHandlerKey]http.Handler
+	restoreUpload       http.Handler
+	deviceImportUpload  http.Handler
+	dashboardImportJSON http.Handler
+	publicByHandler     map[routeHandlerKey]http.Handler
+	sseByHandler       map[routeHandlerKey]http.Handler
 }
 
 // buildRouterMiddlewareSet assembles reusable middleware chains after handlers have been constructed.
@@ -42,9 +45,19 @@ func buildRouterMiddlewareSet(
 			true,
 			deviceImportMaxRequestBytes,
 		),
+		dashboardImportJSON: applyMiddleware(
+			mux,
+			routerOpts.security,
+			routerOpts.auth,
+			true,
+			dashboardImportMaxRequestBytes,
+		),
 		publicByHandler: map[routeHandlerKey]http.Handler{
 			routeHandlerAuth:                  applyPublicMiddleware(routeHandlers[routeHandlerAuth], routerOpts.security, true, 16<<10),
 			routeHandlerBridgeConnectorLaunch: applyPublicMiddleware(routeHandlers[routeHandlerBridgeConnectorLaunch], routerOpts.security, true, 16<<10),
+		},
+		sseByHandler: map[routeHandlerKey]http.Handler{
+			routeHandlerMonitoringLogsTail: routeHandlers[routeHandlerMonitoringLogsTail],
 		},
 	}
 }
@@ -73,6 +86,8 @@ func (middleware routerMiddlewareSet) serveRouteProfile(
 	switch spec.middlewareProfile {
 	case routeMiddlewareWebSocketUpgrade:
 		return serveWebSocketUpgradeRoute(w, r, spec, deps, routerOpts)
+	case routeMiddlewareSSEStream:
+		return middleware.serveSSEStreamRoute(w, r, spec, routerOpts)
 	case routeMiddlewareBinaryDownload:
 		middleware.binaryDownload.ServeHTTP(w, r)
 		return true
@@ -81,6 +96,9 @@ func (middleware routerMiddlewareSet) serveRouteProfile(
 		return true
 	case routeMiddlewareDeviceImportUpload:
 		middleware.deviceImportUpload.ServeHTTP(w, r)
+		return true
+	case routeMiddlewareDashboardImportJSON:
+		middleware.dashboardImportJSON.ServeHTTP(w, r)
 		return true
 	default:
 		return false
@@ -113,5 +131,60 @@ func serveWebSocketUpgradeRoute(
 		return true
 	}
 	deps.wsHandler.ServeHTTP(w, authenticatedRequest)
+	return true
+}
+
+// serveSSEStreamRoute authenticates and authorizes an SSE stream without wrapping ResponseWriter.
+// It bypasses JSONContentType, MaxBodySize, and RequestLogger/statusWriter so http.Flusher is preserved.
+func (middleware routerMiddlewareSet) serveSSEStreamRoute(
+	w http.ResponseWriter,
+	r *http.Request,
+	spec apiRouteSpec,
+	routerOpts routerOptions,
+) bool {
+	sseHandler := middleware.sseByHandler[spec.handlerKey]
+	if sseHandler == nil {
+		return false
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	allowedOrigins := security.NormalizedAllowedOrigins(routerOpts.security.AllowedOrigins)
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if !security.OriginAllowed(r, allowedOrigins) {
+			writeError(w, http.StatusForbidden, "origin not allowed")
+			return true
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		w.Header().Set("Vary", "Origin")
+	}
+
+	if r.Method == http.MethodOptions {
+		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token")
+		w.Header().Del("Content-Type")
+		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
+
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return true
+	}
+
+	authenticatedRequest, user, _, ok := AuthenticateUserRequest(w, r, routerOpts.auth)
+	if !ok {
+		return true
+	}
+	if user.User.User.MustChangePassword {
+		writeAuthCodeError(w, http.StatusForbidden, "password_change_required", "password change required")
+		return true
+	}
+	if !requireAnyPermission(w, routerOpts.auth, user, spec.methodPolicies[r.Method]) {
+		return true
+	}
+
+	sseHandler.ServeHTTP(w, authenticatedRequest)
 	return true
 }

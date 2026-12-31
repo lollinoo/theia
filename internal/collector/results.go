@@ -97,10 +97,28 @@ func (r EssentialResult) toMetrics() *domain.DeviceMetrics {
 // InterfaceCounterSnapshot stores the raw octet counters and discovered link
 // speed metadata for one interface at a single collection time.
 type InterfaceCounterSnapshot struct {
-	IfName    string
-	InOctets  uint64
-	OutOctets uint64
-	SpeedBps  int64
+	IfIndex    int
+	IfName     string
+	IfDescr    string
+	IfType     int
+	InOctets   uint64
+	OutOctets  uint64
+	SpeedBps   int64
+	LinkDowns  *uint64
+	RxFCSError *uint64
+	TxFCSError *uint64
+}
+
+// InterfaceStatusSnapshot stores operational link state and metadata for one
+// interface at a single collection time.
+type InterfaceStatusSnapshot struct {
+	IfIndex        int
+	IfName         string
+	IfDescr        string
+	IfType         int
+	OperStatus     string
+	OperStatusCode int
+	SpeedBps       int64
 }
 
 // PrometheusEnrichment reserves non-authoritative enrichment fields for later
@@ -166,12 +184,13 @@ func (r PerformanceResult) ToStoreUpdate(expectedInterval time.Duration) state.S
 // OperationalResult carries medium-volatility reachability and uptime data for
 // a single device poll.
 type OperationalResult struct {
-	DeviceID          uuid.UUID
-	Reachable         bool
-	UptimeSecs        *float64
-	InterfaceStatuses map[string]string
-	CollectedAt       time.Time
-	Err               error
+	DeviceID                 uuid.UUID
+	Reachable                bool
+	UptimeSecs               *float64
+	InterfaceStatuses        map[string]string
+	InterfaceStatusSnapshots []InterfaceStatusSnapshot
+	CollectedAt              time.Time
+	Err                      error
 }
 
 // GetDeviceID returns the device identifier for this operational result.
@@ -253,8 +272,27 @@ func cloneMetrics(metrics domain.DeviceMetrics) domain.DeviceMetrics {
 	cloned.CPUPercent = cloneFloat64Ptr(metrics.CPUPercent)
 	cloned.MemPercent = cloneFloat64Ptr(metrics.MemPercent)
 	cloned.TempCelsius = cloneFloat64Ptr(metrics.TempCelsius)
+	cloned.VoltageVolts = cloneFloat64Ptr(metrics.VoltageVolts)
 	cloned.UptimeSecs = cloneFloat64Ptr(metrics.UptimeSecs)
+	cloned.Sensors = cloneDeviceSensors(metrics.Sensors)
 	return cloned
+}
+
+func cloneDeviceSensors(sensors []domain.DeviceSensor) []domain.DeviceSensor {
+	if len(sensors) == 0 {
+		return nil
+	}
+	cloned := make([]domain.DeviceSensor, len(sensors))
+	copy(cloned, sensors)
+	return cloned
+}
+
+func cloneUint64Ptr(value *uint64) *uint64 {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
 }
 
 func cloneFloat64Ptr(value *float64) *float64 {

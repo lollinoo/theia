@@ -530,4 +530,40 @@ describe('NavigationPill', () => {
       Symbol.for('react.memo'),
     );
   });
+
+  describe('Monitoring rail button', () => {
+    it('renders by default and when canViewMonitoring is true, invoking onViewChange monitoring on click', () => {
+      const onViewChange = vi.fn();
+      const { rerender } = render(<NavigationPill {...defaultProps} onViewChange={onViewChange} />);
+
+      const defaultButton = screen.getByRole('button', { name: 'Monitoring' });
+      expect(defaultButton).toBeInTheDocument();
+      expect(defaultButton).not.toHaveAttribute('aria-current');
+      expect(defaultButton.querySelector('.material-symbols-rounded')?.textContent).toBe('speed');
+      expect(defaultButton.querySelector('svg')).toBeNull();
+
+      fireEvent.click(defaultButton);
+      expect(onViewChange).toHaveBeenCalledWith('monitoring');
+
+      rerender(
+        <NavigationPill
+          {...defaultProps}
+          canViewMonitoring={true}
+          activeView="monitoring"
+          onViewChange={onViewChange}
+        />,
+      );
+      expect(screen.getByRole('button', { name: 'Monitoring' })).toHaveAttribute(
+        'aria-current',
+        'page',
+      );
+    });
+
+    it('hides Monitoring rail button when canViewMonitoring is false', () => {
+      render(
+        <NavigationPill {...defaultProps} canViewMonitoring={false} activeView="monitoring" />,
+      );
+      expect(screen.queryByRole('button', { name: 'Monitoring' })).not.toBeInTheDocument();
+    });
+  });
 });

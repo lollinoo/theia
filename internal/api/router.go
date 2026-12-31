@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lollinoo/theia/internal/domain"
+	"github.com/lollinoo/theia/internal/monitoringquery"
 	"github.com/lollinoo/theia/internal/repository/postgres"
 	"github.com/lollinoo/theia/internal/service"
 	"github.com/lollinoo/theia/internal/vendor"
@@ -17,14 +18,23 @@ import (
 
 // routerOptions collects optional services that alter middleware or route behavior.
 type routerOptions struct {
-	security             SecurityConfig
-	auth                 authProvider
-	bridgeService        *service.BridgeService
-	deviceImport         deviceImportProvider
-	deviceImportTopology deviceImportTopologyProvider
-	auditLogs            domain.AuditLogRepository
-	bulkDownloadLeases   domain.BulkOperationLeaseRepository
-	runtimeEnvironment   string
+	security                SecurityConfig
+	auth                    authProvider
+	bridgeService           *service.BridgeService
+	deviceImport            deviceImportProvider
+	deviceImportTopology    deviceImportTopologyProvider
+	auditLogs               domain.AuditLogRepository
+	bulkDownloadLeases      domain.BulkOperationLeaseRepository
+	runtimeEnvironment      string
+	monitoringLogsClient     MonitoringLogsClient
+	monitoringDashboardRepo  domain.MonitoringDashboardRepository
+	monitoringDatasourceRepo domain.MonitoringDatasourceRepository
+	monitoringQueryService   *monitoringquery.Service
+	monitoringAlerts         MonitoringAlertsRouterDeps
+	savedLogQueryRepo        SavedLogQueryRepository
+	syslogRuntimeInfo       SyslogRuntimeInfo
+	onSyslogSettingsUpdated func(domain.SyslogRuntimeSettings)
+	shutdownSignal          <-chan struct{}
 }
 
 // WithDeviceImportTopologyCoordinator configures resumable Bootstrap-Once controls.
@@ -81,6 +91,63 @@ func WithAuditLogRepository(auditLogs domain.AuditLogRepository) RouterOption {
 func WithRuntimeEnvironment(environment string) RouterOption {
 	return func(options *routerOptions) {
 		options.runtimeEnvironment = environment
+	}
+}
+
+// WithMonitoringLogsClient configures the VictoriaLogs query and live tail client.
+func WithMonitoringLogsClient(client MonitoringLogsClient) RouterOption {
+	return func(options *routerOptions) {
+		options.monitoringLogsClient = client
+	}
+}
+
+// WithMonitoringDashboardRepository configures persistence for monitoring dashboards.
+func WithMonitoringDashboardRepository(repo domain.MonitoringDashboardRepository) RouterOption {
+	return func(options *routerOptions) {
+		options.monitoringDashboardRepo = repo
+	}
+}
+
+// WithMonitoringDatasourceRepository configures persistence for monitoring datasources.
+func WithMonitoringDatasourceRepository(repo domain.MonitoringDatasourceRepository) RouterOption {
+	return func(options *routerOptions) {
+		options.monitoringDatasourceRepo = repo
+	}
+}
+
+// WithMonitoringQueryService configures the unified monitoring query proxy and connection tester.
+func WithMonitoringQueryService(svc *monitoringquery.Service) RouterOption {
+	return func(options *routerOptions) {
+		options.monitoringQueryService = svc
+	}
+}
+
+// WithMonitoringAlerts configures native alerting repositories, evaluator, notifier, and realtime hooks.
+func WithMonitoringAlerts(deps MonitoringAlertsRouterDeps) RouterOption {
+	return func(options *routerOptions) {
+		options.monitoringAlerts = deps
+	}
+}
+
+// WithSavedLogQueryRepository configures persistence for Log Explorer saved queries.
+func WithSavedLogQueryRepository(repo SavedLogQueryRepository) RouterOption {
+	return func(options *routerOptions) {
+		options.savedLogQueryRepo = repo
+	}
+}
+
+// WithSyslogSettingsRuntime configures read-only syslog runtime metadata and the live-reload callback.
+func WithSyslogSettingsRuntime(info SyslogRuntimeInfo, onUpdated func(domain.SyslogRuntimeSettings)) RouterOption {
+	return func(options *routerOptions) {
+		options.syslogRuntimeInfo = info
+		options.onSyslogSettingsUpdated = onUpdated
+	}
+}
+
+// WithShutdownSignal supplies a channel closed on server shutdown so SSE streams terminate immediately.
+func WithShutdownSignal(shutdownCh <-chan struct{}) RouterOption {
+	return func(options *routerOptions) {
+		options.shutdownSignal = shutdownCh
 	}
 }
 
@@ -173,6 +240,12 @@ func NewRouter(
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if spec, ok := apiRouteMetadata.matchPath(r.URL.Path); ok && spec.authMode == routeAuthPublic {
 			if middleware.servePublicRoute(w, r, spec) {
+				return
+			}
+		}
+
+		if spec, ok := apiRouteMetadata.matchPath(r.URL.Path); ok && spec.middlewareProfile == routeMiddlewareSSEStream {
+			if middleware.serveRouteProfile(w, r, spec, deps, routerOpts) {
 				return
 			}
 		}

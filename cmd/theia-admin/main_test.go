@@ -53,3 +53,93 @@ func TestPlatformSelection(t *testing.T) {
 		t.Fatalf("expected docker routing ('unknown administration command'), got: %v", err)
 	}
 }
+
+func TestMonitoringFlagsValidation(t *testing.T) {
+	dockerTests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "invalid metrics retention",
+			args: []string{"install", "-release", "v1.8.0", "-metrics-retention", "0d"},
+			want: "monitoring retention",
+		},
+		{
+			name: "shell metacharacter in logs retention",
+			args: []string{"install", "-release", "v1.8.0", "-logs-retention", "90d;id"},
+			want: "monitoring retention",
+		},
+		{
+			name: "shell metacharacter in syslog bind address",
+			args: []string{"install", "-release", "v1.8.0", "-syslog-bind-address", "127.0.0.1;id"},
+			want: "syslog bind address",
+		},
+		{
+			name: "negative syslog udp port",
+			args: []string{"install", "-release", "v1.8.0", "-syslog-udp-port", "-1"},
+			want: "port must be between 0 and 65535",
+		},
+		{
+			name: "out-of-range syslog tcp port",
+			args: []string{"install", "-release", "v1.8.0", "-syslog-tcp-port", "65536"},
+			want: "port must be between 0 and 65535",
+		},
+	}
+	for _, tc := range dockerTests {
+		t.Run("docker/"+tc.name, func(t *testing.T) {
+			args := append([]string{tc.args[0], "-dir", t.TempDir()}, tc.args[1:]...)
+			err := run(args, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("run(%v) = %v, want error containing %q", args, err, tc.want)
+			}
+		})
+	}
+
+	kubeTests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "invalid syslog service type",
+			args: []string{"install", "-platform", "kubernetes", "-kube-context", "test-ctx", "-release", "v1.8.0", "-tls-secret", "theia-tls", "-syslog-service-type", "ExternalName"},
+			want: "syslog service type",
+		},
+		{
+			name: "invalid metrics retention",
+			args: []string{"install", "-platform", "kubernetes", "-kube-context", "test-ctx", "-release", "v1.8.0", "-tls-secret", "theia-tls", "-metrics-retention", "90x"},
+			want: "monitoring retention",
+		},
+		{
+			name: "invalid syslog udp port",
+			args: []string{"install", "-platform", "kubernetes", "-kube-context", "test-ctx", "-release", "v1.8.0", "-tls-secret", "theia-tls", "-syslog-udp-port", "70000"},
+			want: "port must be between 0 and 65535",
+		},
+	}
+	for _, tc := range kubeTests {
+		t.Run("kubernetes/"+tc.name, func(t *testing.T) {
+			args := append([]string{tc.args[0], "-dir", t.TempDir()}, tc.args[1:]...)
+			err := run(args, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("run(%v) = %v, want error containing %q", args, err, tc.want)
+			}
+		})
+	}
+
+	// Explicit 0 ports and -disable-monitoring parse cleanly without flag errors.
+	err := run([]string{
+		"restore",
+		"-dir", t.TempDir(),
+		"-metrics-retention", "30d",
+		"-logs-retention", "14d",
+		"-syslog-bind-address", "127.0.0.1",
+		"-syslog-udp-port", "0",
+		"-syslog-tcp-port", "0",
+		"-syslog-service-type", "NodePort",
+		"-disable-monitoring",
+	}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "-archive and -recovery-file are required") {
+		t.Fatalf("expected flags to parse cleanly and fail on missing restore inputs, got: %v", err)
+	}
+}

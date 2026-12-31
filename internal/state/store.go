@@ -459,8 +459,8 @@ func (s *Store) markChangesOverflowed(dropped int) {
 }
 
 // cloneMetrics returns a deep copy of DeviceMetrics with independently
-// allocated *float64 pointer fields. Prevents external mutation from
-// corrupting store state (Pitfall 6 in research).
+// allocated *float64 pointer fields and sensor slice. Prevents external
+// mutation from corrupting store state (Pitfall 6 in research).
 func cloneMetrics(m domain.DeviceMetrics) domain.DeviceMetrics {
 	out := m // copies all value fields; pointers still shared until overwritten
 	if m.CPUPercent != nil {
@@ -475,10 +475,24 @@ func cloneMetrics(m domain.DeviceMetrics) domain.DeviceMetrics {
 		v := *m.TempCelsius
 		out.TempCelsius = &v
 	}
+	if m.VoltageVolts != nil {
+		v := *m.VoltageVolts
+		out.VoltageVolts = &v
+	}
 	if m.UptimeSecs != nil {
 		v := *m.UptimeSecs
 		out.UptimeSecs = &v
 	}
+	out.Sensors = cloneDeviceSensors(m.Sensors)
+	return out
+}
+
+func cloneDeviceSensors(in []domain.DeviceSensor) []domain.DeviceSensor {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]domain.DeviceSensor, len(in))
+	copy(out, in)
 	return out
 }
 
@@ -651,8 +665,14 @@ func applyPerformanceUpdate(next *DeviceState, update StateUpdate) {
 	if update.Metrics.TempCelsius != nil {
 		merged.TempCelsius = cloneFloat64Ptr(update.Metrics.TempCelsius)
 	}
+	if update.Metrics.VoltageVolts != nil {
+		merged.VoltageVolts = cloneFloat64Ptr(update.Metrics.VoltageVolts)
+	}
 	if update.Metrics.UptimeSecs != nil {
 		merged.UptimeSecs = cloneFloat64Ptr(update.Metrics.UptimeSecs)
+	}
+	if len(update.Metrics.Sensors) > 0 {
+		merged.Sensors = cloneDeviceSensors(update.Metrics.Sensors)
 	}
 	merged.CollectedAt = update.Metrics.CollectedAt
 	next.Metrics = merged
@@ -736,6 +756,12 @@ func applyStaticUpdate(next *DeviceState, update StateUpdate) {
 	}
 	if update.Metrics.TempCelsius != nil {
 		merged.TempCelsius = cloneFloat64Ptr(update.Metrics.TempCelsius)
+	}
+	if update.Metrics.VoltageVolts != nil {
+		merged.VoltageVolts = cloneFloat64Ptr(update.Metrics.VoltageVolts)
+	}
+	if len(update.Metrics.Sensors) > 0 {
+		merged.Sensors = cloneDeviceSensors(update.Metrics.Sensors)
 	}
 	merged.CollectedAt = update.Metrics.CollectedAt
 	next.Metrics = merged
@@ -919,20 +945,42 @@ func deviceStateEqual(a, b DeviceState) bool {
 	if a.ExpectedInterval != b.ExpectedInterval {
 		return false
 	}
-	if !floatPtrEqual(a.Metrics.CPUPercent, b.Metrics.CPUPercent) {
-		return false
-	}
-	if !floatPtrEqual(a.Metrics.MemPercent, b.Metrics.MemPercent) {
-		return false
-	}
-	if !floatPtrEqual(a.Metrics.TempCelsius, b.Metrics.TempCelsius) {
-		return false
-	}
-	if !floatPtrEqual(a.Metrics.UptimeSecs, b.Metrics.UptimeSecs) {
+	if !deviceMetricsEqual(a.Metrics, b.Metrics) {
 		return false
 	}
 	if !linkMetricsEqual(a.LinkMetrics, b.LinkMetrics) {
 		return false
+	}
+	return true
+}
+
+func deviceMetricsEqual(a, b domain.DeviceMetrics) bool {
+	if !floatPtrEqual(a.CPUPercent, b.CPUPercent) {
+		return false
+	}
+	if !floatPtrEqual(a.MemPercent, b.MemPercent) {
+		return false
+	}
+	if !floatPtrEqual(a.TempCelsius, b.TempCelsius) {
+		return false
+	}
+	if !floatPtrEqual(a.VoltageVolts, b.VoltageVolts) {
+		return false
+	}
+	if !floatPtrEqual(a.UptimeSecs, b.UptimeSecs) {
+		return false
+	}
+	return deviceSensorsEqual(a.Sensors, b.Sensors)
+}
+
+func deviceSensorsEqual(a, b []domain.DeviceSensor) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
 	}
 	return true
 }

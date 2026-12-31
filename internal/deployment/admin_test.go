@@ -40,8 +40,11 @@ func TestInstallOrdersMaintenanceBeforeHTTPAndNeverRegenerates(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(commands, "\n")
-	if strings.Index(joined, "maintenance migrate") > strings.Index(joined, "120 backend frontend") || !strings.Contains(joined, "maintenance migrate") {
-		t.Fatal("HTTP preceded maintenance")
+	migrateIdx := strings.Index(joined, "maintenance migrate")
+	monitoringIdx := strings.Index(joined, "120 victoriametrics victorialogs")
+	httpIdx := strings.Index(joined, "120 backend frontend")
+	if migrateIdx < 0 || monitoringIdx < 0 || httpIdx < 0 || migrateIdx > monitoringIdx || monitoringIdx > httpIdx {
+		t.Fatalf("expected maintenance migrate -> monitoring -> HTTP ordering, got:\n%s", joined)
 	}
 	s, err := (instance.Store{Path: StatePath(a.Dir)}).Load()
 	if err != nil {
@@ -101,14 +104,85 @@ func TestComposeHasOnlyFrontendPortsAndPersistentSecretFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	services := parsed["services"].(map[string]any)
-	for _, name := range []string{"postgres", "backend"} {
-		if _, exists := services[name].(map[string]any)["ports"]; exists {
+	for _, name := range []string{"postgres", "victoriametrics", "victorialogs"} {
+		svc, ok := services[name].(map[string]any)
+		if !ok {
+			t.Fatalf("%s service missing", name)
+		}
+		if _, exists := svc["ports"]; exists {
 			t.Fatalf("%s was published", name)
 		}
+	}
+	backend := services["backend"].(map[string]any)
+	backendPorts, ok := backend["ports"].([]any)
+	if !ok || len(backendPorts) != 2 || backendPorts[0] != "127.0.0.1:5514:5514/udp" || backendPorts[1] != "127.0.0.1:5514:5514/tcp" {
+		t.Fatalf("unexpected backend published ports: %#v", backend["ports"])
+	}
+	backendEnv := backend["environment"].(map[string]any)
+	for key, want := range map[string]string{
+		"THEIA_VICTORIAMETRICS_URL":          "http://victoriametrics:8428",
+		"THEIA_VICTORIALOGS_URL":             "http://victorialogs:9428",
+		"THEIA_MONITORING_METRICS_RETENTION": DefaultMonitoringRetention,
+		"THEIA_MONITORING_LOGS_RETENTION":    DefaultMonitoringRetention,
+		"THEIA_SYSLOG_UDP_ADDR":              ":5514",
+		"THEIA_SYSLOG_TCP_ADDR":              ":5514",
+	} {
+		if backendEnv[key] != want {
+			t.Fatalf("backend env %s = %v, want %q", key, backendEnv[key], want)
+		}
+	}
+	if dependsOn, ok := backend["depends_on"].(map[string]any); !ok || len(dependsOn) != 1 || dependsOn["postgres"] == nil {
+		t.Fatalf("backend depends_on should remain strictly postgres, got: %#v", backend["depends_on"])
 	}
 	if _, exists := parsed["secrets"]; !exists {
 		t.Fatal("password file was not configured")
 	}
+
+	// Explicit 0 syslog ports omit backend ports key while keeping VM/VL enabled.
+	zeroPorts := testConfig()
+	zeroPorts.SyslogUDPPort = IntPtr(0)
+	zeroPorts.SyslogTCPPort = IntPtr(0)
+	doc, err = RenderCompose(t.TempDir(), zeroPorts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var zeroParsed map[string]any
+	if err := yaml.Unmarshal(doc, &zeroParsed); err != nil {
+		t.Fatal(err)
+	}
+	zeroServices := zeroParsed["services"].(map[string]any)
+	if _, exists := zeroServices["backend"].(map[string]any)["ports"]; exists {
+		t.Fatal("backend ports key should be omitted when UDP and TCP syslog ports are 0")
+	}
+
+	// MonitoringDisabled omits VM/VL services, monitoring env vars, and syslog ports.
+	disabled := testConfig()
+	disabled.MonitoringDisabled = true
+	doc, err = RenderCompose(t.TempDir(), disabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disabledParsed map[string]any
+	if err := yaml.Unmarshal(doc, &disabledParsed); err != nil {
+		t.Fatal(err)
+	}
+	disabledServices := disabledParsed["services"].(map[string]any)
+	for _, name := range []string{"victoriametrics", "victorialogs"} {
+		if _, exists := disabledServices[name]; exists {
+			t.Fatalf("%s should be absent when monitoring is disabled", name)
+		}
+	}
+	disabledBackend := disabledServices["backend"].(map[string]any)
+	if _, exists := disabledBackend["ports"]; exists {
+		t.Fatal("backend ports should be absent when monitoring is disabled")
+	}
+	disabledEnv := disabledBackend["environment"].(map[string]any)
+	for _, key := range []string{"THEIA_VICTORIAMETRICS_URL", "THEIA_VICTORIALOGS_URL", "THEIA_SYSLOG_UDP_ADDR", "THEIA_SYSLOG_TCP_ADDR"} {
+		if _, exists := disabledEnv[key]; exists {
+			t.Fatalf("monitoring env %s should be absent when monitoring is disabled", key)
+		}
+	}
+
 	c.BundledPostgres = false
 	doc, err = RenderCompose(t.TempDir(), c)
 	if err != nil {
@@ -155,12 +229,224 @@ func TestUpgradeRecoversOriginalReleaseAfterMigrationRollback(t *testing.T) {
 }
 
 func TestConfigRejectsMutableTagsAndShellLikeInput(t *testing.T) {
-	for _, value := range []string{"test:latest", "test:master", "test:tag\nmalicious", "test:$(id)"} {
+	for _, value := range []string{"test:latest", "test:master", "test:main", "test:", "test:tag\nmalicious", "test:$(id)"} {
 		c := testConfig()
 		c.BackendImage = value
 		if c.Validate() == nil {
-			t.Fatalf("invalid image accepted: %q", value)
+			t.Fatalf("invalid backend image accepted: %q", value)
 		}
+		c = testConfig()
+		c.VictoriaMetricsImage = value
+		if c.Validate() == nil {
+			t.Fatalf("invalid victoriametrics image accepted: %q", value)
+		}
+		c = testConfig()
+		c.VictoriaLogsImage = value
+		if c.Validate() == nil {
+			t.Fatalf("invalid victorialogs image accepted: %q", value)
+		}
+	}
+	for _, retention := range []string{"0d", "6m", "12h", "23h", "90x", "90d;id", "-7d"} {
+		c := testConfig()
+		c.MetricsRetention = retention
+		if c.Validate() == nil {
+			t.Fatalf("invalid metrics retention accepted: %q", retention)
+		}
+		c = testConfig()
+		c.LogsRetention = retention
+		if c.Validate() == nil {
+			t.Fatalf("invalid logs retention accepted: %q", retention)
+		}
+	}
+	for _, retention := range []string{"24h", "48h", "1d", "30d", "12w", "1y"} {
+		c := testConfig()
+		c.MetricsRetention = retention
+		c.LogsRetention = retention
+		if err := c.Validate(); err != nil {
+			t.Fatalf("valid retention %q rejected: %v", retention, err)
+		}
+	}
+	for _, addr := range []string{"localhost", "myhost.lan", "127.0.0.1;id", "127.0.0.1:5514", "$(id)"} {
+		c := testConfig()
+		c.SyslogBindAddr = addr
+		if c.Validate() == nil {
+			t.Fatalf("invalid syslog bind address accepted: %q", addr)
+		}
+	}
+	for _, port := range []int{-1, 65536} {
+		c := testConfig()
+		c.SyslogUDPPort = IntPtr(port)
+		if c.Validate() == nil {
+			t.Fatalf("invalid syslog udp port accepted: %d", port)
+		}
+		c = testConfig()
+		c.SyslogTCPPort = IntPtr(port)
+		if c.Validate() == nil {
+			t.Fatalf("invalid syslog tcp port accepted: %d", port)
+		}
+	}
+	c := testConfig()
+	c.VictoriaMetricsVolume = "shared-vol"
+	c.VictoriaLogsVolume = "shared-vol"
+	if c.Validate() == nil {
+		t.Fatal("duplicate monitoring volume name accepted")
+	}
+	c = testConfig()
+	c.DataVolume = "victoriametrics_data"
+	if c.Validate() == nil {
+		t.Fatal("data volume colliding with default victoriametrics_data accepted")
+	}
+	c = testConfig()
+	c.PostgresVolume = "victorialogs_data"
+	if c.Validate() == nil {
+		t.Fatal("postgres volume colliding with default victorialogs_data accepted")
+	}
+	c = testConfig()
+	c.VictoriaMetricsVolume = "victorialogs_data"
+	if c.Validate() == nil {
+		t.Fatal("victoriametrics volume colliding with default victorialogs_data accepted")
+	}
+	c = testConfig()
+	c.MonitoringDisabled = true
+	c.DataVolume = "victoriametrics_data"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("data volume named victoriametrics_data should be allowed when monitoring is disabled: %v", err)
+	}
+}
+
+func TestLegacyConfigLoadAndSyslogPortRoundTrip(t *testing.T) {
+	t.Run("legacy_pre_m7_deployment_json", func(t *testing.T) {
+		dir := t.TempDir()
+		legacyJSON := `{
+  "version": 1,
+  "project": "theia-legacy",
+  "release": "v1.8.0",
+  "backend_image": "test-backend:v1.8.0",
+  "frontend_image": "test-frontend:v1.8.0",
+  "hostname": "localhost",
+  "tls_mode": "internal",
+  "http_port": 4080,
+  "https_port": 4443,
+  "bind_address": "127.0.0.1",
+  "bundled_postgres": true,
+  "postgres_major": 18
+}
+`
+		if err := instance.WritePrivateFile(configPath(dir), []byte(legacyJSON)); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := LoadConfig(dir)
+		if err != nil {
+			t.Fatalf("LoadConfig(legacy) error = %v", err)
+		}
+		if loaded.MonitoringDisabled {
+			t.Fatal("legacy config should keep monitoring enabled by default")
+		}
+		if loaded.SyslogUDPPort != nil || loaded.SyslogTCPPort != nil {
+			t.Fatalf("legacy config should leave syslog port pointers nil, got udp=%v tcp=%v", loaded.SyslogUDPPort, loaded.SyslogTCPPort)
+		}
+		if loaded.EffectiveVictoriaMetricsImage() != DefaultVictoriaMetricsImage ||
+			loaded.EffectiveVictoriaLogsImage() != DefaultVictoriaLogsImage ||
+			loaded.EffectiveMetricsRetention() != DefaultMonitoringRetention ||
+			loaded.EffectiveLogsRetention() != DefaultMonitoringRetention ||
+			loaded.EffectiveSyslogBindAddr() != DefaultSyslogBindAddress ||
+			loaded.EffectiveSyslogUDPPort() != DefaultSyslogPort ||
+			loaded.EffectiveSyslogTCPPort() != DefaultSyslogPort {
+			t.Fatalf("legacy config effective defaults mismatch: %+v", loaded)
+		}
+	})
+
+	t.Run("syslog_port_zero_vs_nil_round_trip", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := testConfig()
+		cfg.SyslogUDPPort = IntPtr(0)
+		cfg.SyslogTCPPort = nil
+		if err := SaveConfig(dir, cfg); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.SyslogUDPPort == nil || *loaded.SyslogUDPPort != 0 || loaded.EffectiveSyslogUDPPort() != 0 {
+			t.Fatalf("expected explicit 0 UDP port to survive round-trip, got ptr=%v effective=%d", loaded.SyslogUDPPort, loaded.EffectiveSyslogUDPPort())
+		}
+		if loaded.SyslogTCPPort != nil || loaded.EffectiveSyslogTCPPort() != DefaultSyslogPort {
+			t.Fatalf("expected nil TCP port to survive round-trip and default to %d, got ptr=%v effective=%d", DefaultSyslogPort, loaded.SyslogTCPPort, loaded.EffectiveSyslogTCPPort())
+		}
+	})
+}
+
+func TestUpgradePrePullsMonitoringImages(t *testing.T) {
+	tests := []struct {
+		name               string
+		monitoringDisabled bool
+		offlineImages      bool
+		wantPulls          []string
+	}{
+		{
+			name:               "monitoring_enabled",
+			monitoringDisabled: false,
+			offlineImages:      false,
+			wantPulls: []string{
+				"test-backend:v1.9.0",
+				"test-frontend:v1.9.0",
+				DefaultVictoriaMetricsImage,
+				DefaultVictoriaLogsImage,
+			},
+		},
+		{
+			name:               "monitoring_disabled",
+			monitoringDisabled: true,
+			offlineImages:      false,
+			wantPulls: []string{
+				"test-backend:v1.9.0",
+				"test-frontend:v1.9.0",
+			},
+		},
+		{
+			name:               "offline_images",
+			monitoringDisabled: false,
+			offlineImages:      true,
+			wantPulls:          nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			original := testConfig()
+			original.MonitoringDisabled = tt.monitoringDisabled
+			var pulled []string
+			a := &Admin{
+				Dir:           dir,
+				Output:        io.Discard,
+				OfflineImages: true,
+				ReadyCheck:    func(context.Context, Config) error { return nil },
+				Runner: func(_ context.Context, _ string, args []string, _ io.Writer) error {
+					if len(args) == 2 && args[0] == "pull" {
+						pulled = append(pulled, args[1])
+					}
+					return nil
+				},
+			}
+			if err := a.Install(context.Background(), InstallOptions{Config: original}); err != nil {
+				t.Fatal(err)
+			}
+			pulled = nil
+			a.OfflineImages = tt.offlineImages
+			if err := a.Upgrade(context.Background(), "v1.9.0", "test-backend:v1.9.0", "test-frontend:v1.9.0"); err != nil {
+				t.Fatal(err)
+			}
+			if len(pulled) != len(tt.wantPulls) {
+				t.Fatalf("pulled images = %v, want %v", pulled, tt.wantPulls)
+			}
+			for i := range tt.wantPulls {
+				if pulled[i] != tt.wantPulls[i] {
+					t.Fatalf("pulled[%d] = %q, want %q (all=%v)", i, pulled[i], tt.wantPulls[i], pulled)
+				}
+			}
+		})
 	}
 }
 
@@ -494,5 +780,146 @@ func TestChartFrontendPodAffinityUsesTheiaInstance(t *testing.T) {
 	}
 	if !strings.Contains(content, "podAffinity:\n          requiredDuringSchedulingIgnoredDuringExecution:\n            - labelSelector:\n                matchLabels: {theia-instance: {{ $name }}}") {
 		t.Fatal("resources.yaml frontend podAffinity does not match theia-instance label")
+	}
+}
+
+func TestChartMonitoringResourcesAndKubernetesConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := ExportChart(dir); err != nil {
+		t.Fatal(err)
+	}
+	valuesData, err := os.ReadFile(filepath.Join(dir, "values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal(valuesData, &values); err != nil {
+		t.Fatal(err)
+	}
+	monitoring, ok := values["monitoring"].(map[string]any)
+	if !ok {
+		t.Fatal("chart values.yaml missing monitoring block")
+	}
+	if monitoring["enabled"] != true || monitoring["metricsRetention"] != DefaultMonitoringRetention || monitoring["logsRetention"] != DefaultMonitoringRetention {
+		t.Fatalf("unexpected monitoring defaults in values.yaml: %#v", monitoring)
+	}
+	vm := monitoring["victoriaMetrics"].(map[string]any)
+	vl := monitoring["victoriaLogs"].(map[string]any)
+	syslog := monitoring["syslog"].(map[string]any)
+	if vm["image"] != DefaultVictoriaMetricsImage || vl["image"] != DefaultVictoriaLogsImage {
+		t.Fatalf("unexpected monitoring images: vm=%v vl=%v", vm["image"], vl["image"])
+	}
+	if syslog["udpPort"] != DefaultSyslogPort || syslog["tcpPort"] != DefaultSyslogPort || syslog["serviceType"] != DefaultSyslogServiceType {
+		t.Fatalf("unexpected syslog defaults: %#v", syslog)
+	}
+
+	resourcesData, err := os.ReadFile(filepath.Join(dir, "templates", "resources.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(resourcesData)
+	for _, want := range []string{
+		"name: {{ $vmclaim }}",
+		"name: {{ $vlclaim }}",
+		"name: {{ $name }}-victoriametrics",
+		"name: {{ $name }}-victorialogs",
+		"name: {{ $name }}-syslog",
+		"runAsUser: 65534",
+		"fsGroupChangePolicy: OnRootMismatch",
+		"httpGet: {path: /health, port: http}",
+		"THEIA_VICTORIAMETRICS_URL",
+		"THEIA_VICTORIALOGS_URL",
+		"THEIA_SYSLOG_UDP_ADDR",
+		"THEIA_SYSLOG_TCP_ADDR",
+		"{name: syslog-udp, containerPort: 5514, protocol: UDP}",
+		"{name: syslog-tcp, containerPort: 5514, protocol: TCP}",
+	} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("resources.yaml missing expected monitoring snippet %q", want)
+		}
+	}
+	// Ensure VM/VL templates do not carry theia-instance label (which would co-locate and break len(pods)==2).
+	if strings.Count(content, "theia-instance: {{ $name }}") != 4 {
+		t.Fatalf("expected exactly 4 occurrences of theia-instance label (backend+frontend labels & podAffinity), got %d", strings.Count(content, "theia-instance: {{ $name }}"))
+	}
+
+	// Verify Kubernetes.Install rejects pre-existing VM/VL PVCs.
+	for _, existingClaim := range []string{"theia-victoriametrics", "theia-victorialogs"} {
+		t.Run("rejects_existing_"+existingClaim, func(t *testing.T) {
+			cfg := KubernetesConfig{
+				Name:          "theia",
+				Namespace:     "theia",
+				Context:       "test-ctx",
+				Release:       "v1.8.0",
+				BackendImage:  "test-backend:v1.8.0",
+				FrontendImage: "test-frontend:v1.8.0",
+				Hostname:      "theia.local",
+				TLSSecret:     "theia-tls",
+			}
+			k := &Kubernetes{
+				Dir:    t.TempDir(),
+				Output: io.Discard,
+				Runner: func(_ context.Context, _ string, args []string, out io.Writer) error {
+					cmd := strings.Join(args, " ")
+					if strings.Contains(cmd, "get pvc "+existingClaim) {
+						_, _ = io.WriteString(out, "persistentvolumeclaim/"+existingClaim+"\n")
+					}
+					return nil
+				},
+			}
+			if err := k.Install(context.Background(), cfg, "", false); err == nil || !strings.Contains(err.Error(), "instance PVC already exists") {
+				t.Fatalf("expected pre-existing PVC error for %s, got: %v", existingClaim, err)
+			}
+		})
+	}
+
+	// Verify Kubernetes.helm() marshals monitoring values accurately.
+	var capturedValues map[string]any
+	k := &Kubernetes{
+		Dir:    t.TempDir(),
+		Output: io.Discard,
+		Runner: func(_ context.Context, program string, args []string, _ io.Writer) error {
+			if program == "helm" {
+				for i, arg := range args {
+					if arg == "-f" && i+1 < len(args) {
+						data, err := os.ReadFile(args[i+1])
+						if err != nil {
+							return err
+						}
+						return yaml.Unmarshal(data, &capturedValues)
+					}
+				}
+			}
+			return nil
+		},
+	}
+	cfg := KubernetesConfig{
+		Name:              "theia",
+		Namespace:         "theia",
+		Context:           "test-ctx",
+		Release:           "v1.8.0",
+		BackendImage:      "test-backend:v1.8.0",
+		FrontendImage:     "test-frontend:v1.8.0",
+		Hostname:          "theia.local",
+		TLSSecret:         "theia-tls",
+		MetricsRetention:  "30d",
+		LogsRetention:     "14d",
+		SyslogUDPPort:     IntPtr(0),
+		SyslogTCPPort:     IntPtr(6514),
+		SyslogServiceType: "NodePort",
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.helm(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	mVals := capturedValues["monitoring"].(map[string]any)
+	if mVals["enabled"] != true || mVals["metricsRetention"] != "30d" || mVals["logsRetention"] != "14d" {
+		t.Fatalf("unexpected helm monitoring values: %#v", mVals)
+	}
+	sVals := mVals["syslog"].(map[string]any)
+	if sVals["udpPort"] != 0 || sVals["tcpPort"] != 6514 || sVals["serviceType"] != "NodePort" {
+		t.Fatalf("unexpected helm syslog values: %#v", sVals)
 	}
 }

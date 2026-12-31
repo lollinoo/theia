@@ -23,3 +23,21 @@ ingress:
   tlsSecret: ""
   annotations: {}
 trustedProxies: ""
+monitoring:
+  enabled: true
+  metricsRetention: "90d"
+  logsRetention: "90d"
+  victoriaMetrics:
+    image: victoriametrics/victoria-metrics:v1.159.0
+    claimName: ""
+    storageClass: ""
+    size: 20Gi
+  victoriaLogs:
+    image: victoriametrics/victoria-logs:v1.57.0
+    claimName: ""
+    storageClass: ""
+    size: 20Gi
+  syslog:
+    udpPort: 5514
+    tcpPort: 5514
+    serviceType: ClusterIP

@@ -19,6 +19,11 @@ import { adaptAreaColor, useTheme } from '../contexts/ThemeContext';
 import type { Area, Device } from '../types/api';
 import { validateRequired } from '../utils/validation';
 import { MaterialIcon } from './MaterialIcon';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+} from './monitoring/drilldown';
 import { StatusGlyph } from './ui';
 
 const defaultAreaColor = '#00E676';
@@ -195,6 +200,8 @@ interface AreaManagerProps {
   >;
   onOpenArea?: (areaId: string) => void;
   onCreateMapFromArea?: (area: Area) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 /** Renders the AreaManager component within the UI component boundary. */
@@ -208,6 +215,8 @@ export const AreaManager = memo(function AreaManager({
   areaMetrics,
   onOpenArea,
   onCreateMapFromArea,
+  onOpenMonitoring,
+  monitoringAccess,
 }: AreaManagerProps) {
   const { resolvedTheme } = useTheme();
   const mapScoped = Boolean(mapContext);
@@ -716,6 +725,59 @@ export const AreaManager = memo(function AreaManager({
                       aria-label={`Open area ${area.name}`}
                     >
                       <MaterialIcon name="hub" size={16} />
+                    </button>
+                  )}
+                  {onOpenMonitoring && (monitoringAccess?.metrics ?? true) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenMonitoring({
+                          tab: 'dashboards',
+                          dashboardUid: BUILTIN_DASHBOARD_UIDS.FLEET_OVERVIEW,
+                          areaId: area.id,
+                        });
+                      }}
+                      className={areaActionButtonClass}
+                      title="Open Dashboard"
+                      aria-label={`Open dashboard for area ${area.name}`}
+                    >
+                      <MaterialIcon name="grid_4x4" size={16} />
+                    </button>
+                  )}
+                  {onOpenMonitoring && (monitoringAccess?.metrics ?? true) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const deviceIds = allDevices
+                          .filter((d) => d.area_ids?.includes(area.id))
+                          .map((d) => d.id);
+                        onOpenMonitoring({
+                          tab: 'metrics',
+                          areaId: area.id,
+                          deviceIds: deviceIds.length > 0 ? deviceIds : undefined,
+                        });
+                      }}
+                      className={areaActionButtonClass}
+                      title="View metrics"
+                      aria-label={`View metrics for area ${area.name}`}
+                    >
+                      <MaterialIcon name="speed" size={16} />
+                    </button>
+                  )}
+                  {onOpenMonitoring && (monitoringAccess?.logs ?? true) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenMonitoring({
+                          tab: 'logs',
+                          areaId: area.id,
+                        });
+                      }}
+                      className={areaActionButtonClass}
+                      title="View logs"
+                      aria-label={`View logs for area ${area.name}`}
+                    >
+                      <MaterialIcon name="description" size={16} />
                     </button>
                   )}
                   {onCreateMapFromArea && (

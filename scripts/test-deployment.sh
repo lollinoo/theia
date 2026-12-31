@@ -20,10 +20,18 @@ cd "$repo_dir"
 
 docker build --pull --target production -t theia-managed-backend:local .
 docker build --pull --target production -f Dockerfile.frontend -t theia-managed-frontend:local frontend
+docker pull victoriametrics/victoria-metrics:v1.159.0
+docker pull victoriametrics/victoria-logs:v1.57.0
 go build -o "$test_root/theia-admin" ./cmd/theia-admin
-read -r source_http source_https replacement_http replacement_https < <(python3 - <<'PY'
+read -r source_http source_https replacement_http replacement_https source_syslog_udp source_syslog_tcp replacement_syslog_udp replacement_syslog_tcp < <(python3 - <<'PY'
 import socket
-sockets = [socket.socket() for _ in range(4)]
+kinds = [
+    socket.SOCK_STREAM, socket.SOCK_STREAM,
+    socket.SOCK_STREAM, socket.SOCK_STREAM,
+    socket.SOCK_DGRAM, socket.SOCK_STREAM,
+    socket.SOCK_DGRAM, socket.SOCK_STREAM,
+]
+sockets = [socket.socket(socket.AF_INET, kind) for kind in kinds]
 for sock in sockets:
     sock.bind(('127.0.0.1', 0))
 print(*(sock.getsockname()[1] for sock in sockets))
@@ -32,9 +40,25 @@ PY
 image_args=(-backend-image theia-managed-backend:local -frontend-image theia-managed-frontend:local -offline)
 mkdir -p "$test_root/operator"
 
+verify_monitoring_stack() {
+  local instance_dir=$1
+  docker compose -f "$instance_dir/compose.yaml" exec -T victoriametrics /victoria-metrics-prod -healthcheck >/dev/null
+  docker compose -f "$instance_dir/compose.yaml" exec -T victorialogs /victoria-logs-prod -healthcheck >/dev/null
+  if [[ -n $(docker compose -f "$instance_dir/compose.yaml" port victoriametrics 8428 2>/dev/null || true) ]]; then
+    echo 'VictoriaMetrics unexpectedly published a host port' >&2
+    exit 1
+  fi
+  if [[ -n $(docker compose -f "$instance_dir/compose.yaml" port victorialogs 9428 2>/dev/null || true) ]]; then
+    echo 'VictoriaLogs unexpectedly published a host port' >&2
+    exit 1
+  fi
+}
+
 "$test_root/theia-admin" install -dir "$test_root/source" -release v0.0.0-test \
   -hostname localhost -bind-address 127.0.0.1 -http-port "$source_http" -https-port "$source_https" \
+  -syslog-bind-address 127.0.0.1 -syslog-udp-port "$source_syslog_udp" -syslog-tcp-port "$source_syslog_tcp" \
   "${image_args[@]}" > "$test_root/install.log" 2>&1
+verify_monitoring_stack "$test_root/source"
 "$test_root/theia-admin" ca -dir "$test_root/source" -output "$test_root/operator/ca.crt"
 THEIA_MANAGED_URL="https://localhost:$source_https" \
 THEIA_ACTIVATION_URL=$(sed -n '/activate#token=/p' "$test_root/install.log") \
@@ -75,8 +99,10 @@ PY
 # original recovery file. No manual credential-key or PostgreSQL password transfer.
 "$test_root/theia-admin" restore -dir "$test_root/replacement" -release v0.0.1-test \
   -hostname localhost -bind-address 127.0.0.1 -http-port "$replacement_http" -https-port "$replacement_https" \
+  -syslog-bind-address 127.0.0.1 -syslog-udp-port "$replacement_syslog_udp" -syslog-tcp-port "$replacement_syslog_tcp" \
   -archive "$test_root/operator/instance.age" -recovery-file "$test_root/operator/recovery.txt" \
   "${image_args[@]}" > "$test_root/restore.log" 2>&1
+verify_monitoring_stack "$test_root/replacement"
 "$test_root/theia-admin" ca -dir "$test_root/replacement" -output "$test_root/operator/restored-ca.crt"
 cmp "$test_root/operator/ca.crt" "$test_root/operator/restored-ca.crt"
 python3 - "$test_root" <<'PY'

@@ -1079,6 +1079,7 @@ type interfacePersistenceSignature struct {
 	IfIndex     int
 	IfName      string
 	IfDescr     string
+	IfType      int
 	Speed       int64
 	AdminStatus string
 	OperStatus  string
@@ -1127,6 +1128,7 @@ func interfacePersistenceSignatures(interfaces []domain.Interface) []interfacePe
 			IfIndex:     iface.IfIndex,
 			IfName:      iface.IfName,
 			IfDescr:     iface.IfDescr,
+			IfType:      iface.IfType,
 			Speed:       iface.Speed,
 			AdminStatus: iface.AdminStatus,
 			OperStatus:  iface.OperStatus,
@@ -1141,6 +1143,9 @@ func interfacePersistenceSignatures(interfaces []domain.Interface) []interfacePe
 		}
 		if signatures[i].IfDescr != signatures[j].IfDescr {
 			return signatures[i].IfDescr < signatures[j].IfDescr
+		}
+		if signatures[i].IfType != signatures[j].IfType {
+			return signatures[i].IfType < signatures[j].IfType
 		}
 		if signatures[i].Speed != signatures[j].Speed {
 			return signatures[i].Speed < signatures[j].Speed
@@ -1212,6 +1217,9 @@ func mergeStaticInterface(existing, observed domain.Interface) domain.Interface 
 	}
 	if strings.TrimSpace(observed.IfDescr) != "" {
 		merged.IfDescr = observed.IfDescr
+	}
+	if observed.IfType > 0 {
+		merged.IfType = observed.IfType
 	}
 	if observed.Speed > 0 {
 		merged.Speed = observed.Speed

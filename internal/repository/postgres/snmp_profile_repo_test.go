@@ -3,9 +3,12 @@ package postgres
 // This file exercises snmp profile repo behavior so refactors preserve the documented contract.
 
 import (
+	"database/sql/driver"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/lollinoo/theia/internal/domain"
 )
 
@@ -143,5 +146,130 @@ func TestSNMPProfileRepoGetAll(t *testing.T) {
 				p.Credentials.V2c.Community,
 				expected)
 		}
+	}
+}
+
+func TestSNMPProfileRepoQueryAndScanAlignment_DynamicPolicy(t *testing.T) {
+	profileID := uuid.New()
+	now := time.Now().UTC()
+	profileCols := []string{
+		"id", "name", "description", "credentials_json",
+		"dynamic_interfaces_enabled", "dynamic_interface_regex", "max_interface_series",
+		"created_at", "updated_at",
+	}
+	handler := &stubSQLHandler{
+		query: func(query string, _ []driver.Value) (stubSQLRowsData, error) {
+			if strings.Contains(query, "FROM snmp_profiles") {
+				return stubSQLRowsData{
+					columns: profileCols,
+					values: [][]driver.Value{{
+						profileID.String(), "edge-v2c", "desc", `{"version":"2c","v2c":{"community":""}}`,
+						true, "^pptp-.*", int64(250), now, now,
+					}},
+				}, nil
+			}
+			return stubSQLRowsData{}, nil
+		},
+	}
+	repo := NewSNMPProfileRepo(newStubSQLDB(t, handler), testKeyring)
+
+	p := &domain.SNMPProfile{
+		ID:                       profileID,
+		Name:                     "edge-v2c",
+		Description:              "desc",
+		Credentials:              domain.SNMPCredentials{Version: domain.SNMPVersionV2c, V2c: &domain.SNMPv2cCredentials{}},
+		DynamicInterfacesEnabled: true,
+		DynamicInterfaceRegex:    "^pptp-.*",
+		MaxInterfaceSeries:       250,
+	}
+	if err := repo.Create(p); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	ins, ok := findRecordedCall(handler.calls, "INSERT INTO snmp_profiles")
+	if !ok {
+		t.Fatal("missing INSERT INTO snmp_profiles")
+	}
+	if got := countMaxPlaceholder(ins.query); got != len(ins.args) {
+		t.Fatalf("INSERT placeholders = %d, args = %d", got, len(ins.args))
+	}
+	for _, col := range []string{"dynamic_interfaces_enabled", "dynamic_interface_regex", "max_interface_series"} {
+		if !strings.Contains(ins.query, col) {
+			t.Fatalf("INSERT missing %s: %s", col, ins.query)
+		}
+	}
+	if ins.args[4] != true || ins.args[5] != "^pptp-.*" || ins.args[6] != int64(250) {
+		t.Fatalf("INSERT policy args = %#v", ins.args[4:7])
+	}
+
+	got, err := repo.GetByID(profileID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if !got.DynamicInterfacesEnabled || got.DynamicInterfaceRegex != "^pptp-.*" || got.MaxInterfaceSeries != 250 {
+		t.Fatalf("GetByID policy mismatch: %+v", got)
+	}
+
+	all, err := repo.GetAll()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("GetAll: len=%d err=%v", len(all), err)
+	}
+	if !all[0].DynamicInterfacesEnabled || all[0].DynamicInterfaceRegex != "^pptp-.*" || all[0].MaxInterfaceSeries != 250 {
+		t.Fatalf("GetAll policy mismatch: %+v", all[0])
+	}
+
+	handler.calls = nil
+	p.DynamicInterfacesEnabled = false
+	p.DynamicInterfaceRegex = ""
+	p.MaxInterfaceSeries = 0
+	if err := repo.Update(p); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	upd, ok := findRecordedCall(handler.calls, "UPDATE snmp_profiles SET")
+	if !ok {
+		t.Fatal("missing UPDATE snmp_profiles")
+	}
+	if got := countMaxPlaceholder(upd.query); got != len(upd.args) {
+		t.Fatalf("UPDATE placeholders = %d, args = %d", got, len(upd.args))
+	}
+	if upd.args[3] != false || upd.args[4] != "" || upd.args[5] != int64(0) {
+		t.Fatalf("UPDATE policy args = %#v", upd.args[3:6])
+	}
+}
+
+func TestSNMPProfileRepo_DynamicInterfacePolicyRoundTrip(t *testing.T) {
+	db := setupTestDB(t)
+	repo := NewSNMPProfileRepo(db, testKeyring)
+
+	p := &domain.SNMPProfile{
+		Name:                     "policy-profile",
+		Description:              "roundtrip",
+		Credentials:              domain.SNMPCredentials{Version: domain.SNMPVersionV2c, V2c: &domain.SNMPv2cCredentials{Community: "secret"}},
+		DynamicInterfacesEnabled: true,
+		DynamicInterfaceRegex:    "^l2tp-.*",
+		MaxInterfaceSeries:       180,
+	}
+	if err := repo.Create(p); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	got, err := repo.GetByID(p.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if !got.DynamicInterfacesEnabled || got.DynamicInterfaceRegex != "^l2tp-.*" || got.MaxInterfaceSeries != 180 {
+		t.Fatalf("policy after create = %+v", got)
+	}
+
+	got.DynamicInterfacesEnabled = false
+	got.DynamicInterfaceRegex = ""
+	got.MaxInterfaceSeries = 0
+	if err := repo.Update(got); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	updated, err := repo.GetByID(p.ID)
+	if err != nil {
+		t.Fatalf("GetByID after update: %v", err)
+	}
+	if updated.DynamicInterfacesEnabled || updated.DynamicInterfaceRegex != "" || updated.MaxInterfaceSeries != 0 {
+		t.Fatalf("policy after update = %+v", updated)
 	}
 }

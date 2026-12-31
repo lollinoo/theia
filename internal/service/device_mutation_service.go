@@ -59,17 +59,12 @@ func (m *deviceMutationService) AddDevice(
 	addresses []domain.DeviceAddress,
 	notes ...*string,
 ) (*domain.Device, error) {
-	_ = ctx
-	if err := m.parent.lifecycleErr(); err != nil {
-		return nil, err
-	}
-
 	var deviceNotes *string
 	if len(notes) > 0 {
 		deviceNotes = notes[0]
 	}
 
-	device, err := m.parent.BuildDeviceDraft(DeviceDraftInput{
+	return m.AddDeviceWithInput(ctx, DeviceDraftInput{
 		IP:                    ip,
 		Hostname:              hostname,
 		DeviceType:            deviceType,
@@ -85,6 +80,15 @@ func (m *deviceMutationService) AddDevice(
 		Addresses:             addresses,
 		Notes:                 deviceNotes,
 	})
+}
+
+func (m *deviceMutationService) AddDeviceWithInput(ctx context.Context, input DeviceDraftInput) (*domain.Device, error) {
+	_ = ctx
+	if err := m.parent.lifecycleErr(); err != nil {
+		return nil, err
+	}
+
+	device, err := m.parent.BuildDeviceDraft(input)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +187,20 @@ func (m *deviceMutationService) UpdateDevice(ctx context.Context, id uuid.UUID, 
 	if update.PrometheusLabelValue != nil {
 		device.PrometheusLabelValue = *update.PrometheusLabelValue
 	}
+	if update.DynamicInterfacesEnabled != nil {
+		if *update.DynamicInterfacesEnabled == nil {
+			device.DynamicInterfacesEnabled = nil
+		} else {
+			v := **update.DynamicInterfacesEnabled
+			device.DynamicInterfacesEnabled = &v
+		}
+	}
+	if update.DynamicInterfaceRegex != nil {
+		device.DynamicInterfaceRegex = strings.TrimSpace(*update.DynamicInterfaceRegex)
+	}
+	if update.MaxInterfaceSeries != nil {
+		device.MaxInterfaceSeries = *update.MaxInterfaceSeries
+	}
 	if update.TopologyDiscoveryMode != nil {
 		device.TopologyDiscoveryMode = *update.TopologyDiscoveryMode
 		if device.TopologyDiscoveryMode == "" {
@@ -234,7 +252,10 @@ func (m *deviceMutationService) UpdateDevice(ctx context.Context, id uuid.UUID, 
 			Notes: update.Notes != nil, Tags: update.Tags != nil, SNMPCredentials: update.SNMPCredentials != nil,
 			Vendor: update.Vendor != nil, MetricsSource: update.MetricsSource != nil || device.MetricsSource != previousMetricsSource,
 			PrometheusLabelName: update.PrometheusLabelName != nil, PrometheusLabelValue: update.PrometheusLabelValue != nil,
-			TopologyDiscoveryMode:  update.TopologyDiscoveryMode != nil,
+			DynamicInterfacesEnabled: update.DynamicInterfacesEnabled != nil,
+			DynamicInterfaceRegex:    update.DynamicInterfaceRegex != nil,
+			MaxInterfaceSeries:       update.MaxInterfaceSeries != nil,
+			TopologyDiscoveryMode:    update.TopologyDiscoveryMode != nil,
 			TopologyBootstrapState: update.TopologyDiscoveryMode != nil || device.TopologyBootstrapState != previousBootstrapState,
 			PollingEnabled:         update.PollingEnabled != nil, PollIntervalOverride: update.PollIntervalOverride != nil,
 			AreaIDs: update.AreaIDs != nil, Status: device.Status != previousStatus,

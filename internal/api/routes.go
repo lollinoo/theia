@@ -29,7 +29,9 @@ const (
 	routeMiddlewareBinaryDownload
 	routeMiddlewareRestoreUpload
 	routeMiddlewareDeviceImportUpload
+	routeMiddlewareDashboardImportJSON
 	routeMiddlewareWebSocketUpgrade
+	routeMiddlewareSSEStream
 )
 
 // routeHandlerKey is the stable join key between route metadata and constructed handler instances.
@@ -72,9 +74,41 @@ const (
 	routeHandlerInstanceBackupItem             routeHandlerKey = "instanceBackupItem"
 	routeHandlerInstanceBackupRestore          routeHandlerKey = "instanceBackupRestore"
 	routeHandlerInstanceBackupRestoreStatus    routeHandlerKey = "instanceBackupRestoreStatus"
-	routeHandlerLinkCollection              routeHandlerKey = "linkCollection"
-	routeHandlerLinkItem                    routeHandlerKey = "linkItem"
-	routeHandlerPositionCollection          routeHandlerKey = "positionCollection"
+	routeHandlerLinkCollection                  routeHandlerKey = "linkCollection"
+	routeHandlerLinkItem                        routeHandlerKey = "linkItem"
+	routeHandlerMonitoringDashboardsCollection    routeHandlerKey = "monitoringDashboardsCollection"
+	routeHandlerMonitoringDashboardsPresets       routeHandlerKey = "monitoringDashboardsPresets"
+	routeHandlerMonitoringDashboardsImportPreview routeHandlerKey = "monitoringDashboardsImportPreview"
+	routeHandlerMonitoringDashboardsImport        routeHandlerKey = "monitoringDashboardsImport"
+	routeHandlerMonitoringDashboardsItem          routeHandlerKey = "monitoringDashboardsItem"
+	routeHandlerMonitoringDatasourcesCollection routeHandlerKey = "monitoringDatasourcesCollection"
+	routeHandlerMonitoringDatasourcesTest       routeHandlerKey = "monitoringDatasourcesTest"
+	routeHandlerMonitoringDatasourcesItem       routeHandlerKey = "monitoringDatasourcesItem"
+	routeHandlerMonitoringQueryInstant          routeHandlerKey = "monitoringQueryInstant"
+	routeHandlerMonitoringQueryRange            routeHandlerKey = "monitoringQueryRange"
+	routeHandlerMonitoringQueryLabels           routeHandlerKey = "monitoringQueryLabels"
+	routeHandlerMonitoringQueryLabelValues      routeHandlerKey = "monitoringQueryLabelValues"
+	routeHandlerMonitoringQuerySeries           routeHandlerKey = "monitoringQuerySeries"
+	routeHandlerMonitoringQueryLogs             routeHandlerKey = "monitoringQueryLogs"
+	routeHandlerMonitoringLogsAggregations      routeHandlerKey = "monitoringLogsAggregations"
+	routeHandlerMonitoringLogsExport            routeHandlerKey = "monitoringLogsExport"
+	routeHandlerMonitoringLogsHistogram         routeHandlerKey = "monitoringLogsHistogram"
+	routeHandlerMonitoringLogsQuery             routeHandlerKey = "monitoringLogsQuery"
+	routeHandlerMonitoringLogsTail              routeHandlerKey = "monitoringLogsTail"
+	routeHandlerMonitoringSavedLogQueries       routeHandlerKey = "monitoringSavedLogQueries"
+	routeHandlerMonitoringSavedLogQueryItem     routeHandlerKey = "monitoringSavedLogQueryItem"
+	routeHandlerMonitoringSyslogSettings        routeHandlerKey = "monitoringSyslogSettings"
+	routeHandlerMonitoringAlertsActive          routeHandlerKey = "monitoringAlertsActive"
+	routeHandlerMonitoringAlertsHistory         routeHandlerKey = "monitoringAlertsHistory"
+	routeHandlerMonitoringAlertRulesCollection  routeHandlerKey = "monitoringAlertRulesCollection"
+	routeHandlerMonitoringAlertRulesTest        routeHandlerKey = "monitoringAlertRulesTest"
+	routeHandlerMonitoringAlertRuleItem         routeHandlerKey = "monitoringAlertRuleItem"
+	routeHandlerMonitoringAlertSilencesCollection routeHandlerKey = "monitoringAlertSilencesCollection"
+	routeHandlerMonitoringAlertSilenceItem      routeHandlerKey = "monitoringAlertSilenceItem"
+	routeHandlerMonitoringAlertChannelsCollection routeHandlerKey = "monitoringAlertChannelsCollection"
+	routeHandlerMonitoringAlertChannelsTest     routeHandlerKey = "monitoringAlertChannelsTest"
+	routeHandlerMonitoringAlertChannelItem      routeHandlerKey = "monitoringAlertChannelItem"
+	routeHandlerPositionCollection              routeHandlerKey = "positionCollection"
 	routeHandlerPrometheusHealth            routeHandlerKey = "prometheusHealth"
 	routeHandlerRuntimeOverview             routeHandlerKey = "runtimeOverview"
 	routeHandlerSettingsCollection          routeHandlerKey = "settingsCollection"
@@ -620,6 +654,100 @@ var apiRouteSpecs = []apiRouteSpec{
 	protectedRoute("admin roles", "/api/v1/admin/roles", "/api/v1/admin/", routeHandlerAdmin, routeMiddlewareNormalJSON, readPolicy(domain.PermissionRolesRead)),
 	protectedRoute("admin permissions", "/api/v1/admin/permissions", "/api/v1/admin/", routeHandlerAdmin, routeMiddlewareNormalJSON, readPolicy(domain.PermissionRolesRead)),
 	protectedRoute("admin audit logs", "/api/v1/admin/audit-logs", "/api/v1/admin/", routeHandlerAdmin, routeMiddlewareNormalJSON, readPolicy(domain.PermissionAuditLogsRead)),
+
+	protectedRoute("monitoring dashboards collection", "/api/v1/monitoring/dashboards", "/api/v1/monitoring/dashboards", routeHandlerMonitoringDashboardsCollection, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead),
+		methodPolicy(http.MethodHead, domain.PermissionMonitoringRead),
+		methodPolicy(http.MethodPost, domain.PermissionDashboardsWrite),
+	)),
+	protectedRoute("monitoring dashboards presets", "/api/v1/monitoring/dashboards/presets", "/api/v1/monitoring/dashboards/presets", routeHandlerMonitoringDashboardsPresets, routeMiddlewareNormalJSON, readPolicy(domain.PermissionMonitoringRead)),
+	protectedRoute("monitoring dashboards import preview", "/api/v1/monitoring/dashboards/import/preview", "/api/v1/monitoring/dashboards/import/preview", routeHandlerMonitoringDashboardsImportPreview, routeMiddlewareDashboardImportJSON, postPolicy(domain.PermissionDashboardsWrite)),
+	protectedRoute("monitoring dashboards import", "/api/v1/monitoring/dashboards/import", "/api/v1/monitoring/dashboards/import", routeHandlerMonitoringDashboardsImport, routeMiddlewareDashboardImportJSON, postPolicy(domain.PermissionDashboardsWrite)),
+	protectedRoute("monitoring dashboard clone", "/api/v1/monitoring/dashboards/{dashboardID}/clone", "/api/v1/monitoring/dashboards/", routeHandlerMonitoringDashboardsItem, routeMiddlewareNormalJSON, postPolicy(domain.PermissionDashboardsWrite)),
+	protectedRoute("monitoring dashboard export", "/api/v1/monitoring/dashboards/{dashboardID}/export", "/api/v1/monitoring/dashboards/", routeHandlerMonitoringDashboardsItem, routeMiddlewareNormalJSON, readPolicy(domain.PermissionMonitoringRead)),
+	protectedRoute("monitoring dashboard item", "/api/v1/monitoring/dashboards/{dashboardID}", "/api/v1/monitoring/dashboards/", routeHandlerMonitoringDashboardsItem, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead),
+		methodPolicy(http.MethodHead, domain.PermissionMonitoringRead),
+		methodPolicy(http.MethodPut, domain.PermissionDashboardsWrite),
+		methodPolicy(http.MethodDelete, domain.PermissionDashboardsWrite),
+	)),
+
+	protectedRoute("monitoring datasources collection", "/api/v1/monitoring/datasources", "/api/v1/monitoring/datasources", routeHandlerMonitoringDatasourcesCollection, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodHead, domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodPost, domain.PermissionDatasourcesManage),
+	)),
+	protectedRoute("monitoring datasources test", "/api/v1/monitoring/datasources/test", "/api/v1/monitoring/datasources/test", routeHandlerMonitoringDatasourcesTest, routeMiddlewareNormalJSON, postPolicy(domain.PermissionDatasourcesManage)),
+	protectedRoute("monitoring datasource test", "/api/v1/monitoring/datasources/{datasourceID}/test", "/api/v1/monitoring/datasources/", routeHandlerMonitoringDatasourcesItem, routeMiddlewareNormalJSON, postPolicy(domain.PermissionDatasourcesManage)),
+	protectedRoute("monitoring datasource item", "/api/v1/monitoring/datasources/{datasourceID}", "/api/v1/monitoring/datasources/", routeHandlerMonitoringDatasourcesItem, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodHead, domain.PermissionMonitoringRead, domain.PermissionLogsRead, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodPut, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodDelete, domain.PermissionDatasourcesManage),
+	)),
+	protectedRoute("monitoring query instant", "/api/v1/monitoring/query/instant", "/api/v1/monitoring/query/instant", routeHandlerMonitoringQueryInstant, routeMiddlewareNormalJSON, postPolicy(domain.PermissionMonitoringRead)),
+	protectedRoute("monitoring query range", "/api/v1/monitoring/query/range", "/api/v1/monitoring/query/range", routeHandlerMonitoringQueryRange, routeMiddlewareNormalJSON, postPolicy(domain.PermissionMonitoringRead)),
+	protectedRoute("monitoring query labels", "/api/v1/monitoring/query/labels", "/api/v1/monitoring/query/labels", routeHandlerMonitoringQueryLabels, routeMiddlewareNormalJSON, postPolicy(domain.PermissionMonitoringRead, domain.PermissionLogsRead)),
+	protectedRoute("monitoring query label values", "/api/v1/monitoring/query/label-values", "/api/v1/monitoring/query/label-values", routeHandlerMonitoringQueryLabelValues, routeMiddlewareNormalJSON, postPolicy(domain.PermissionMonitoringRead, domain.PermissionLogsRead)),
+	protectedRoute("monitoring query series", "/api/v1/monitoring/query/series", "/api/v1/monitoring/query/series", routeHandlerMonitoringQuerySeries, routeMiddlewareNormalJSON, postPolicy(domain.PermissionMonitoringRead)),
+	protectedRoute("monitoring query logs", "/api/v1/monitoring/query/logs", "/api/v1/monitoring/query/logs", routeHandlerMonitoringQueryLogs, routeMiddlewareNormalJSON, postPolicy(domain.PermissionLogsRead)),
+
+	protectedRoute("monitoring logs query", "/api/v1/monitoring/logs/query", "/api/v1/monitoring/logs/query", routeHandlerMonitoringLogsQuery, routeMiddlewareNormalJSON, postPolicy(domain.PermissionLogsRead)),
+	protectedRoute("monitoring logs histogram", "/api/v1/monitoring/logs/histogram", "/api/v1/monitoring/logs/histogram", routeHandlerMonitoringLogsHistogram, routeMiddlewareNormalJSON, postPolicy(domain.PermissionLogsRead)),
+	protectedRoute("monitoring logs aggregations", "/api/v1/monitoring/logs/aggregations", "/api/v1/monitoring/logs/aggregations", routeHandlerMonitoringLogsAggregations, routeMiddlewareNormalJSON, postPolicy(domain.PermissionLogsRead)),
+	protectedRoute("monitoring logs export", "/api/v1/monitoring/logs/export", "/api/v1/monitoring/logs/export", routeHandlerMonitoringLogsExport, routeMiddlewareBinaryDownload, postPolicy(domain.PermissionLogsRead)),
+	protectedRoute("monitoring logs tail", "/api/v1/monitoring/logs/tail", "/api/v1/monitoring/logs/tail", routeHandlerMonitoringLogsTail, routeMiddlewareSSEStream, policy(
+		methodPolicy(http.MethodGet, domain.PermissionLogsRead),
+	)),
+	protectedRoute("monitoring logs saved queries", "/api/v1/monitoring/logs/saved-queries", "/api/v1/monitoring/logs/saved-queries", routeHandlerMonitoringSavedLogQueries, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionLogsRead),
+		methodPolicy(http.MethodHead, domain.PermissionLogsRead),
+		methodPolicy(http.MethodPost, domain.PermissionLogsRead),
+	)),
+	protectedRoute("monitoring logs saved query", "/api/v1/monitoring/logs/saved-queries/{queryID}", "/api/v1/monitoring/logs/saved-queries/", routeHandlerMonitoringSavedLogQueryItem, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodPut, domain.PermissionLogsRead),
+		methodPolicy(http.MethodDelete, domain.PermissionLogsRead),
+	)),
+	protectedRoute("monitoring syslog settings", "/api/v1/monitoring/syslog/settings", "/api/v1/monitoring/syslog/settings", routeHandlerMonitoringSyslogSettings, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodHead, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodPut, domain.PermissionDatasourcesManage),
+	)),
+
+	protectedRoute("monitoring alerts active", "/api/v1/monitoring/alerts/active", "/api/v1/monitoring/alerts/active", routeHandlerMonitoringAlertsActive, routeMiddlewareNormalJSON, readPolicy(domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage)),
+	protectedRoute("monitoring alerts history", "/api/v1/monitoring/alerts/history", "/api/v1/monitoring/alerts/history", routeHandlerMonitoringAlertsHistory, routeMiddlewareNormalJSON, readPolicy(domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage)),
+	protectedRoute("monitoring alert rules collection", "/api/v1/monitoring/alerts/rules", "/api/v1/monitoring/alerts/rules", routeHandlerMonitoringAlertRulesCollection, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodHead, domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodPost, domain.PermissionAlertsManage),
+	)),
+	protectedRoute("monitoring alert rules test", "/api/v1/monitoring/alerts/rules/test", "/api/v1/monitoring/alerts/rules/test", routeHandlerMonitoringAlertRulesTest, routeMiddlewareNormalJSON, postPolicy(domain.PermissionAlertsManage)),
+	protectedRoute("monitoring alert rule test", "/api/v1/monitoring/alerts/rules/{ruleID}/test", "/api/v1/monitoring/alerts/rules/", routeHandlerMonitoringAlertRuleItem, routeMiddlewareNormalJSON, postPolicy(domain.PermissionAlertsManage)),
+	protectedRoute("monitoring alert rule item", "/api/v1/monitoring/alerts/rules/{ruleID}", "/api/v1/monitoring/alerts/rules/", routeHandlerMonitoringAlertRuleItem, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodHead, domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodPut, domain.PermissionAlertsManage),
+		methodPolicy(http.MethodDelete, domain.PermissionAlertsManage),
+	)),
+	protectedRoute("monitoring alert silences collection", "/api/v1/monitoring/alerts/silences", "/api/v1/monitoring/alerts/silences", routeHandlerMonitoringAlertSilencesCollection, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodHead, domain.PermissionMonitoringRead, domain.PermissionAlertsManage, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodPost, domain.PermissionAlertsManage),
+	)),
+	protectedRoute("monitoring alert silence item", "/api/v1/monitoring/alerts/silences/{silenceID}", "/api/v1/monitoring/alerts/silences/", routeHandlerMonitoringAlertSilenceItem, routeMiddlewareNormalJSON, deletePolicy(domain.PermissionAlertsManage)),
+	protectedRoute("monitoring alert channels collection", "/api/v1/monitoring/alerts/channels", "/api/v1/monitoring/alerts/channels", routeHandlerMonitoringAlertChannelsCollection, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionDatasourcesManage, domain.PermissionAlertsManage),
+		methodPolicy(http.MethodHead, domain.PermissionDatasourcesManage, domain.PermissionAlertsManage),
+		methodPolicy(http.MethodPost, domain.PermissionDatasourcesManage),
+	)),
+	protectedRoute("monitoring alert channels test", "/api/v1/monitoring/alerts/channels/test", "/api/v1/monitoring/alerts/channels/test", routeHandlerMonitoringAlertChannelsTest, routeMiddlewareNormalJSON, postPolicy(domain.PermissionDatasourcesManage)),
+	protectedRoute("monitoring alert channel test", "/api/v1/monitoring/alerts/channels/{channelID}/test", "/api/v1/monitoring/alerts/channels/", routeHandlerMonitoringAlertChannelItem, routeMiddlewareNormalJSON, postPolicy(domain.PermissionDatasourcesManage)),
+	protectedRoute("monitoring alert channel item", "/api/v1/monitoring/alerts/channels/{channelID}", "/api/v1/monitoring/alerts/channels/", routeHandlerMonitoringAlertChannelItem, routeMiddlewareNormalJSON, policy(
+		methodPolicy(http.MethodGet, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodHead, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodPut, domain.PermissionDatasourcesManage),
+		methodPolicy(http.MethodDelete, domain.PermissionDatasourcesManage),
+	)),
 
 	protectedRoute("health", "/api/v1/health", "/api/v1/health", routeHandlerHealth, routeMiddlewareNormalJSON, readPolicy(domain.PermissionSettingsRead)),
 	protectedRoute("prometheus health", "/api/v1/prometheus/health", "/api/v1/prometheus/health", routeHandlerPrometheusHealth, routeMiddlewareNormalJSON, readPolicy(domain.PermissionSettingsRead)),

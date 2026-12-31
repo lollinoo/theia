@@ -15,13 +15,16 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/lollinoo/theia/internal/domain"
+	"github.com/lollinoo/theia/internal/logging"
 	"github.com/lollinoo/theia/internal/repository/postgres"
 	"github.com/lollinoo/theia/internal/service"
+	"github.com/lollinoo/theia/internal/syslog"
 	"github.com/lollinoo/theia/internal/ws"
 	"gopkg.in/yaml.v3"
 )
@@ -255,6 +258,109 @@ func TestRuntimeDebugSettingsSummaryIncludesEffectivePollingConfig(t *testing.T)
 	if strings.Contains(summary, "prometheus.internal") {
 		t.Fatalf("summary leaked Prometheus URL: %q", summary)
 	}
+}
+
+func TestRuntimeDebugSettingsSummaryIncludesMonitoringFlagsWithoutLeaking(t *testing.T) {
+	tests := []struct {
+		name      string
+		cfg       *runtimeConfig
+		wantParts []string
+		denyParts []string
+	}{
+		{
+			name: "configured and enabled",
+			cfg: func() *runtimeConfig {
+				cfg := &runtimeConfig{ListenAddr: ":8080", LogLevel: "debug"}
+				cfg.Monitoring.VictoriaMetricsURL = "https://ingest:vm-secret-token@vm.internal:8428"
+				cfg.Monitoring.VictoriaLogsURL = "https://ingest:vl-secret-token@vl.internal:9428"
+				cfg.Monitoring.RemoteWriteEnabled = true
+				cfg.Monitoring.SyslogEnabled = true
+				cfg.Monitoring.SyslogUDPAddr = ":5514"
+				cfg.Monitoring.SyslogTCPAddr = ":5514"
+				cfg.Monitoring.SyslogAllowedCIDRs = "10.200.0.0/16"
+				cfg.Monitoring.AppLogsToVictoriaLogs = true
+				return cfg
+			}(),
+			wantParts: []string{
+				"victoriametrics_configured=true",
+				"victorialogs_configured=true",
+				"remote_write_enabled=true",
+				"syslog_enabled=true",
+				"app_logs_enabled=true",
+			},
+			denyParts: []string{
+				"vm.internal",
+				"vl.internal",
+				"vm-secret-token",
+				"vl-secret-token",
+				"10.200.0.0/16",
+				":5514",
+			},
+		},
+		{
+			name: "configured but remote write and syslog disabled",
+			cfg: func() *runtimeConfig {
+				cfg := &runtimeConfig{ListenAddr: ":8080", LogLevel: "info"}
+				cfg.Monitoring.VictoriaMetricsURL = "http://vm.internal:8428"
+				cfg.Monitoring.RemoteWriteEnabled = false
+				cfg.Monitoring.SyslogEnabled = true
+				cfg.Monitoring.SyslogUDPAddr = ":5514"
+				cfg.Monitoring.AppLogsToVictoriaLogs = false
+				return cfg
+			}(),
+			wantParts: []string{
+				"victoriametrics_configured=true",
+				"victorialogs_configured=false",
+				"remote_write_enabled=false",
+				"syslog_enabled=false",
+				"app_logs_enabled=false",
+			},
+			denyParts: []string{"vm.internal", ":5514"},
+		},
+		{
+			name: "nil config",
+			cfg:  nil,
+			wantParts: []string{
+				"victoriametrics_configured=false",
+				"victorialogs_configured=false",
+				"remote_write_enabled=false",
+				"syslog_enabled=false",
+				"app_logs_enabled=false",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			summary := runtimeDebugSettingsSummary(tt.cfg, runtimeDebugSettingsRepo{})
+			for _, want := range tt.wantParts {
+				if !strings.Contains(summary, want) {
+					t.Fatalf("summary missing %s: %q", want, summary)
+				}
+			}
+			for _, deny := range tt.denyParts {
+				if strings.Contains(summary, deny) {
+					t.Fatalf("summary leaked %q: %q", deny, summary)
+				}
+			}
+		})
+	}
+
+	t.Run("settings repo overrides app_logs_enabled", func(t *testing.T) {
+		cfg := &runtimeConfig{ListenAddr: ":8080", LogLevel: "info"}
+		cfg.Monitoring.VictoriaLogsURL = "https://token@vl.secret:9428"
+		cfg.Monitoring.AppLogsToVictoriaLogs = false
+		repo := runtimeDebugSettingsRepo{values: map[string]string{
+			domain.SettingMonitoringAppLogsEnabled: "true",
+		}}
+		summary := runtimeDebugSettingsSummary(cfg, repo)
+		if !strings.Contains(summary, "app_logs_enabled=true") {
+			t.Fatalf("summary missing app_logs_enabled=true: %q", summary)
+		}
+		if strings.Contains(summary, "vl.secret") || strings.Contains(summary, "token@") {
+			t.Fatalf("summary leaked VictoriaLogs credentials: %q", summary)
+		}
+	})
 }
 
 func TestProductionStagingConfigSurfacesDoNotShipSecretDefaults(t *testing.T) {
@@ -1084,12 +1190,40 @@ type githubWorkflowStep struct {
 }
 
 type composeService struct {
-	NetworkMode string   `yaml:"network_mode"`
-	Networks    []string `yaml:"networks"`
-	Ports       []string `yaml:"ports"`
-	Secrets     []string `yaml:"secrets"`
-	Entrypoint  []string `yaml:"entrypoint"`
-	Command     []string `yaml:"command"`
+	Profiles    []string            `yaml:"profiles"`
+	NetworkMode string              `yaml:"network_mode"`
+	Networks    []string            `yaml:"networks"`
+	Ports       []string            `yaml:"ports"`
+	Volumes     []string            `yaml:"volumes"`
+	Secrets     []string            `yaml:"secrets"`
+	Entrypoint  []string            `yaml:"entrypoint"`
+	Command     []string            `yaml:"command"`
+	DependsOn   composeDependsOn    `yaml:"depends_on"`
+	Healthcheck composeHealthcheck  `yaml:"healthcheck"`
+}
+
+type composeDependsOn []string
+
+func (d *composeDependsOn) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.SequenceNode:
+		deps := make([]string, 0, len(value.Content))
+		for _, item := range value.Content {
+			deps = append(deps, item.Value)
+		}
+		*d = deps
+	case yaml.MappingNode:
+		deps := make([]string, 0, len(value.Content)/2)
+		for i := 0; i+1 < len(value.Content); i += 2 {
+			deps = append(deps, value.Content[i].Value)
+		}
+		*d = deps
+	}
+	return nil
+}
+
+type composeHealthcheck struct {
+	Test []string `yaml:"test"`
 }
 
 type composeSecret struct {
@@ -1293,6 +1427,139 @@ func TestRuntimeBootstrapRunRejectsUnsafeProductionSecretsBeforeOpeningDatabase(
 	}
 }
 
+func TestDevComposeConfigDefinesNativeMonitoringAndLegacyMetricsProfile(t *testing.T) {
+	repoRoot := filepath.Clean(filepath.Join("..", ".."))
+	compose := readComposeConfig(t, filepath.Join(repoRoot, "docker-compose.yml"))
+
+	for _, tc := range []struct {
+		name      string
+		wantVol   string
+		wantFlag  string
+		wantCheck string
+	}{
+		{
+			name:      "victoriametrics",
+			wantVol:   "theia-victoriametrics-data:/victoria-metrics-data",
+			wantFlag:  "-retentionPeriod=${VICTORIAMETRICS_RETENTION:-90d}",
+			wantCheck: "-healthcheck",
+		},
+		{
+			name:      "victorialogs",
+			wantVol:   "theia-victorialogs-data:/victoria-logs-data",
+			wantFlag:  "-retentionPeriod=${VICTORIALOGS_RETENTION:-90d}",
+			wantCheck: "-healthcheck",
+		},
+	} {
+		svc, ok := compose.Services[tc.name]
+		if !ok {
+			t.Fatalf("docker-compose.yml missing %s service", tc.name)
+		}
+		if !reflect.DeepEqual(svc.Profiles, []string{"dev"}) {
+			t.Fatalf("%s profiles = %#v, want [dev]", tc.name, svc.Profiles)
+		}
+		if !stringSliceContains(svc.Volumes, tc.wantVol) {
+			t.Fatalf("%s volumes = %#v, want %q", tc.name, svc.Volumes, tc.wantVol)
+		}
+		if !stringSliceContains(svc.Command, tc.wantFlag) {
+			t.Fatalf("%s command = %#v, want %q", tc.name, svc.Command, tc.wantFlag)
+		}
+		if !stringSliceContains(svc.Healthcheck.Test, tc.wantCheck) {
+			t.Fatalf("%s healthcheck.test = %#v, want %q", tc.name, svc.Healthcheck.Test, tc.wantCheck)
+		}
+	}
+
+	for _, legacy := range []string{"prometheus", "snmp-exporter"} {
+		svc, ok := compose.Services[legacy]
+		if !ok {
+			t.Fatalf("docker-compose.yml missing legacy %s service", legacy)
+		}
+		if !reflect.DeepEqual(svc.Profiles, []string{"metrics"}) {
+			t.Fatalf("%s profiles = %#v, want [metrics]", legacy, svc.Profiles)
+		}
+	}
+
+	backend, ok := compose.Services["backend"]
+	if !ok {
+		t.Fatal("docker-compose.yml missing backend service")
+	}
+	if !stringSliceContains(backend.DependsOn, "postgres") {
+		t.Fatalf("backend depends_on = %#v, want postgres", backend.DependsOn)
+	}
+	for _, forbidden := range []string{"victoriametrics", "victorialogs"} {
+		if stringSliceContains(backend.DependsOn, forbidden) {
+			t.Fatalf("backend depends_on must not include %s: %#v", forbidden, backend.DependsOn)
+		}
+	}
+}
+
+func TestProdComposeConfigStartsNativeMonitoringInDefaultProfile(t *testing.T) {
+	repoRoot := filepath.Clean(filepath.Join("..", ".."))
+	compose := readComposeConfig(t, filepath.Join(repoRoot, "docker-compose.prod.yml"))
+
+	for _, tc := range []struct {
+		name     string
+		wantPort string
+		wantVol  string
+		wantFlag string
+	}{
+		{
+			name:     "victoriametrics",
+			wantPort: "${VICTORIAMETRICS_BIND_ADDR:-127.0.0.1}:${VICTORIAMETRICS_PORT:-8428}:8428",
+			wantVol:  "theia-prod-victoriametrics-data:/victoria-metrics-data",
+			wantFlag: "-retentionPeriod=${VICTORIAMETRICS_RETENTION:-90d}",
+		},
+		{
+			name:     "victorialogs",
+			wantPort: "${VICTORIALOGS_BIND_ADDR:-127.0.0.1}:${VICTORIALOGS_PORT:-9428}:9428",
+			wantVol:  "theia-prod-victorialogs-data:/victoria-logs-data",
+			wantFlag: "-retentionPeriod=${VICTORIALOGS_RETENTION:-90d}",
+		},
+	} {
+		svc, ok := compose.Services[tc.name]
+		if !ok {
+			t.Fatalf("docker-compose.prod.yml missing %s service", tc.name)
+		}
+		if len(svc.Profiles) != 0 {
+			t.Fatalf("%s profiles = %#v, want default profile (empty)", tc.name, svc.Profiles)
+		}
+		if !stringSliceContains(svc.Ports, tc.wantPort) {
+			t.Fatalf("%s ports = %#v, want loopback-bound %q", tc.name, svc.Ports, tc.wantPort)
+		}
+		if !stringSliceContains(svc.Volumes, tc.wantVol) {
+			t.Fatalf("%s volumes = %#v, want %q", tc.name, svc.Volumes, tc.wantVol)
+		}
+		if !stringSliceContains(svc.Command, tc.wantFlag) {
+			t.Fatalf("%s command = %#v, want %q", tc.name, svc.Command, tc.wantFlag)
+		}
+		if !stringSliceContains(svc.Healthcheck.Test, "-healthcheck") {
+			t.Fatalf("%s healthcheck.test = %#v, want -healthcheck", tc.name, svc.Healthcheck.Test)
+		}
+		if !stringSliceContains(svc.Networks, "theia-net") {
+			t.Fatalf("%s networks = %#v, want theia-net", tc.name, svc.Networks)
+		}
+	}
+
+	for _, legacy := range []string{"prometheus", "snmp-exporter"} {
+		svc, ok := compose.Services[legacy]
+		if !ok {
+			t.Fatalf("docker-compose.prod.yml missing legacy %s service", legacy)
+		}
+		if !reflect.DeepEqual(svc.Profiles, []string{"metrics"}) {
+			t.Fatalf("%s profiles = %#v, want [metrics]", legacy, svc.Profiles)
+		}
+	}
+
+	backend, ok := compose.Services["backend"]
+	if !ok {
+		t.Fatal("docker-compose.prod.yml missing backend service")
+	}
+	for _, forbidden := range []string{"victoriametrics", "victorialogs"} {
+		if stringSliceContains(backend.DependsOn, forbidden) {
+			t.Fatalf("prod backend depends_on must not include %s: %#v", forbidden, backend.DependsOn)
+		}
+	}
+}
+
 func TestRuntimeBootstrapStopRuntimeStopsChildrenInReverseOrder(t *testing.T) {
 	bootstrap := &runtimeBootstrap{}
 	var order []string
@@ -1305,6 +1572,173 @@ func TestRuntimeBootstrapStopRuntimeStopsChildrenInReverseOrder(t *testing.T) {
 	bootstrap.stopRuntime(children)
 
 	if got, want := fmt.Sprint(order), "[device-backups instance-backups pipeline]"; got != want {
+		t.Fatalf("stop order = %s, want %s", got, want)
+	}
+}
+
+func TestRuntimeBootstrapStopRuntimeOrdersMonitoringChildrenInReverse(t *testing.T) {
+	sourceBytes, err := os.ReadFile("runtime_bootstrap.go")
+	if err != nil {
+		t.Fatalf("ReadFile(runtime_bootstrap.go): %v", err)
+	}
+	source := string(sourceBytes)
+	idxRW := strings.Index(source, `name: "metrics-remote-write"`)
+	idxPipeline := strings.Index(source, `name: "pipeline"`)
+	idxSelfMetrics := strings.Index(source, `name: "self-metrics-pusher"`)
+	if idxRW < 0 || idxPipeline < 0 || idxSelfMetrics < 0 {
+		t.Fatalf("missing monitoring child registrations in runtime_bootstrap.go: rw=%d pipeline=%d self=%d", idxRW, idxPipeline, idxSelfMetrics)
+	}
+	if !(idxRW < idxPipeline && idxPipeline < idxSelfMetrics) {
+		t.Fatalf("runtimeChildren registration order invalid: rw=%d pipeline=%d self=%d (want rw < pipeline < self so reverse shutdown stops self -> pipeline -> rw)", idxRW, idxPipeline, idxSelfMetrics)
+	}
+
+	bootstrap := &runtimeBootstrap{}
+	var order []string
+	children := runtimeChildren{
+		{name: "device-service", stopper: stubRuntimeStopper{name: "device-service", stops: &order}},
+		{name: "metrics-remote-write", stopper: stubRuntimeStopper{name: "metrics-remote-write", stops: &order}},
+		{name: "pipeline", stopper: stubRuntimeStopper{name: "pipeline", stops: &order}},
+		{name: "self-metrics-pusher", stopper: stubRuntimeStopper{name: "self-metrics-pusher", stops: &order}},
+		{name: "instance-backup-scheduler", stopper: stubRuntimeStopper{name: "instance-backup-scheduler", stops: &order}},
+		{name: "device-backup-scheduler", stopper: stubRuntimeStopper{name: "device-backup-scheduler", stops: &order}},
+	}
+
+	bootstrap.stopRuntime(children)
+
+	want := "[device-backup-scheduler instance-backup-scheduler self-metrics-pusher pipeline metrics-remote-write device-service]"
+	if got := fmt.Sprint(order); got != want {
+		t.Fatalf("stop order = %s, want %s", got, want)
+	}
+}
+
+func TestComposeConfigsExposeNonRootSyslogPorts(t *testing.T) {
+	repoRoot := filepath.Clean(filepath.Join("..", ".."))
+
+	tests := []struct {
+		file          string
+		wantPorts     []string
+		wantProfiles  []string
+		wantLoopback  bool
+		checkProdNet  bool
+		checkDevDepPG bool
+	}{
+		{
+			file:          "docker-compose.yml",
+			wantPorts:     []string{"${BACKEND_PORT:-8080}:8080", "${SYSLOG_UDP_PORT:-5514}:5514/udp", "${SYSLOG_TCP_PORT:-5514}:5514/tcp"},
+			wantProfiles:  []string{"dev", "test"},
+			checkDevDepPG: true,
+		},
+		{
+			file:         "docker-compose.prod.yml",
+			wantPorts:    []string{"${SYSLOG_BIND_ADDR:-127.0.0.1}:${SYSLOG_UDP_PORT:-5514}:5514/udp", "${SYSLOG_BIND_ADDR:-127.0.0.1}:${SYSLOG_TCP_PORT:-5514}:5514/tcp"},
+			wantLoopback: true,
+			checkProdNet: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) {
+			compose := readComposeConfig(t, filepath.Join(repoRoot, tt.file))
+			backend, ok := compose.Services["backend"]
+			if !ok {
+				t.Fatalf("%s missing backend service", tt.file)
+			}
+			for _, wantPort := range tt.wantPorts {
+				if !stringSliceContains(backend.Ports, wantPort) {
+					t.Fatalf("%s backend.ports = %#v, want %q", tt.file, backend.Ports, wantPort)
+				}
+			}
+			for _, port := range backend.Ports {
+				if strings.HasSuffix(port, ":514/udp") || strings.HasSuffix(port, ":514/tcp") {
+					t.Fatalf("%s backend must not bind privileged syslog port %q", tt.file, port)
+				}
+				if tt.wantLoopback && (strings.HasSuffix(port, ":5514/udp") || strings.HasSuffix(port, ":5514/tcp")) {
+					if !strings.HasPrefix(port, "${SYSLOG_BIND_ADDR:-127.0.0.1}:") {
+						t.Fatalf("%s syslog port %q must default to loopback binding", tt.file, port)
+					}
+				}
+			}
+			if tt.wantProfiles != nil && !reflect.DeepEqual(backend.Profiles, tt.wantProfiles) {
+				t.Fatalf("%s backend.profiles = %#v, want %#v", tt.file, backend.Profiles, tt.wantProfiles)
+			}
+			if tt.checkProdNet && !stringSliceContains(backend.Networks, "theia-net") {
+				t.Fatalf("%s backend.networks = %#v, want theia-net", tt.file, backend.Networks)
+			}
+			if tt.checkDevDepPG && !stringSliceContains(backend.DependsOn, "postgres") {
+				t.Fatalf("%s backend.depends_on = %#v, want postgres", tt.file, backend.DependsOn)
+			}
+			for _, forbidden := range []string{"victoriametrics", "victorialogs"} {
+				if stringSliceContains(backend.DependsOn, forbidden) {
+					t.Fatalf("%s backend.depends_on must not include %s", tt.file, forbidden)
+				}
+			}
+			for _, legacy := range []string{"prometheus", "snmp-exporter"} {
+				svc, exists := compose.Services[legacy]
+				if !exists {
+					t.Fatalf("%s missing legacy %s service", tt.file, legacy)
+				}
+				if !reflect.DeepEqual(svc.Profiles, []string{"metrics"}) {
+					t.Fatalf("%s %s profiles = %#v, want [metrics]", tt.file, legacy, svc.Profiles)
+				}
+			}
+		})
+	}
+}
+
+func TestRuntimeBootstrapStopRuntimeOrdersLogsChildrenInReverse(t *testing.T) {
+	sourceBytes, err := os.ReadFile("runtime_bootstrap.go")
+	if err != nil {
+		t.Fatalf("ReadFile(runtime_bootstrap.go): %v", err)
+	}
+	block := markdownBlockBetween(string(sourceBytes), "children := runtimeChildren{", "var server *http.Server")
+	if block == "" {
+		t.Fatal("failed to locate runtimeChildren registration block in runtime_bootstrap.go")
+	}
+
+	idxLogsWriter := strings.Index(block, `name: "logs-writer"`)
+	idxAppLogSink := strings.Index(block, `name: "app-log-sink"`)
+	idxSyslog := strings.Index(block, `name: "syslog-receiver"`)
+	idxPipeline := strings.Index(block, `name: "pipeline"`)
+	idxDeviceBackup := strings.Index(block, `name: "device-backup-scheduler"`)
+	idxQueryProxy := strings.Index(block, `name: "monitoring-query-proxy"`)
+	idxAlertPruner := strings.Index(block, `name: "alert-history-pruner"`)
+	idxAlertDispatcher := strings.Index(block, `name: "alert-dispatcher"`)
+	idxAlertEvaluator := strings.Index(block, `name: "alert-evaluator"`)
+	idxLiveTail := strings.Index(block, `name: "logs-live-tail"`)
+	if idxLogsWriter < 0 || idxAppLogSink < 0 || idxSyslog < 0 || idxPipeline < 0 || idxDeviceBackup < 0 ||
+		idxQueryProxy < 0 || idxAlertPruner < 0 || idxAlertDispatcher < 0 || idxAlertEvaluator < 0 || idxLiveTail < 0 {
+		t.Fatalf("missing monitoring child registrations: logs-writer=%d app-log-sink=%d syslog-receiver=%d pipeline=%d device-backup-scheduler=%d monitoring-query-proxy=%d alert-history-pruner=%d alert-dispatcher=%d alert-evaluator=%d logs-live-tail=%d",
+			idxLogsWriter, idxAppLogSink, idxSyslog, idxPipeline, idxDeviceBackup, idxQueryProxy, idxAlertPruner, idxAlertDispatcher, idxAlertEvaluator, idxLiveTail)
+	}
+	// Registration order must be logs-writer < app-log-sink < syslog-receiver < pipeline < ... < device-backup-scheduler < monitoring-query-proxy < alert-history-pruner < alert-dispatcher < alert-evaluator < logs-live-tail
+	// so reverse shutdown closes live tail first, stops alert-evaluator -> alert-dispatcher -> alert-history-pruner -> monitoring-query-proxy, stops producers, and drains logs-writer last.
+	if !(idxLogsWriter < idxAppLogSink && idxAppLogSink < idxSyslog && idxSyslog < idxPipeline &&
+		idxPipeline < idxDeviceBackup && idxDeviceBackup < idxQueryProxy &&
+		idxQueryProxy < idxAlertPruner && idxAlertPruner < idxAlertDispatcher &&
+		idxAlertDispatcher < idxAlertEvaluator && idxAlertEvaluator < idxLiveTail) {
+		t.Fatalf("invalid registration order: logs-writer=%d app-log-sink=%d syslog-receiver=%d pipeline=%d device-backup-scheduler=%d monitoring-query-proxy=%d alert-history-pruner=%d alert-dispatcher=%d alert-evaluator=%d logs-live-tail=%d",
+			idxLogsWriter, idxAppLogSink, idxSyslog, idxPipeline, idxDeviceBackup, idxQueryProxy, idxAlertPruner, idxAlertDispatcher, idxAlertEvaluator, idxLiveTail)
+	}
+
+	bootstrap := &runtimeBootstrap{}
+	var order []string
+	children := runtimeChildren{
+		{name: "device-service", stopper: stubRuntimeStopper{name: "device-service", stops: &order}},
+		{name: "metrics-remote-write", stopper: stubRuntimeStopper{name: "metrics-remote-write", stops: &order}},
+		{name: "logs-writer", stopper: stubRuntimeStopper{name: "logs-writer", stops: &order}},
+		{name: "app-log-sink", stopper: stubRuntimeStopper{name: "app-log-sink", stops: &order}},
+		{name: "syslog-receiver", stopper: stubRuntimeStopper{name: "syslog-receiver", stops: &order}},
+		{name: "pipeline", stopper: stubRuntimeStopper{name: "pipeline", stops: &order}},
+		{name: "self-metrics-pusher", stopper: stubRuntimeStopper{name: "self-metrics-pusher", stops: &order}},
+		{name: "instance-backup-scheduler", stopper: stubRuntimeStopper{name: "instance-backup-scheduler", stops: &order}},
+		{name: "device-backup-scheduler", stopper: stubRuntimeStopper{name: "device-backup-scheduler", stops: &order}},
+		{name: "logs-live-tail", stopper: stubRuntimeStopper{name: "logs-live-tail", stops: &order}},
+	}
+
+	bootstrap.stopRuntime(children)
+
+	want := "[logs-live-tail device-backup-scheduler instance-backup-scheduler self-metrics-pusher pipeline syslog-receiver app-log-sink logs-writer metrics-remote-write device-service]"
+	if got := fmt.Sprint(order); got != want {
 		t.Fatalf("stop order = %s, want %s", got, want)
 	}
 }
@@ -1797,5 +2231,158 @@ func TestConfiguredDownloadLeasePoolKeepsRejectionProbeAvailable(t *testing.T) {
 	}
 	if stats := db.Stats(); stats.InUse != 6 || stats.WaitCount != 0 {
 		t.Fatalf("lease pool stats=%+v", stats)
+	}
+}
+
+type mapSettingsRepo struct {
+	mu     sync.RWMutex
+	values map[string]string
+}
+
+func newDefaultSeededSettingsRepo() *mapSettingsRepo {
+	seeded := make(map[string]string)
+	for k, v := range domain.DefaultSettings() {
+		seeded[k] = v
+	}
+	return &mapSettingsRepo{values: seeded}
+}
+
+func (r *mapSettingsRepo) Get(key string) (string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	v, ok := r.values[key]
+	if !ok {
+		return "", domain.ErrSettingNotFound
+	}
+	return v, nil
+}
+
+func (r *mapSettingsRepo) Set(key, value string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.values[key] = value
+	return nil
+}
+
+func (r *mapSettingsRepo) GetAll() (map[string]string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]string, len(r.values))
+	for k, v := range r.values {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func TestLoadInitialSyslogRuntimeSettingsSurvivesDefaultSeededRepo(t *testing.T) {
+	repo := newDefaultSeededSettingsRepo()
+	cfg := &runtimeConfig{}
+	cfg.Monitoring.SyslogUnknownIPPolicy = domain.SyslogUnknownIPPolicyAllowlist
+	cfg.Monitoring.SyslogAllowedCIDRs = "10.0.0.0/8,192.168.10.0/24"
+	cfg.Monitoring.SyslogRateLimitPerIP = 350
+	cfg.Monitoring.SyslogRateBurstPerIP = 700
+	cfg.Monitoring.AppLogsToVictoriaLogs = true
+
+	got := loadInitialSyslogRuntimeSettings(cfg, repo)
+	if got.UnknownIPPolicy != domain.SyslogUnknownIPPolicyAllowlist {
+		t.Fatalf("UnknownIPPolicy = %q, want allowlist", got.UnknownIPPolicy)
+	}
+	if !reflect.DeepEqual(got.AllowedCIDRs, []string{"10.0.0.0/8", "192.168.10.0/24"}) {
+		t.Fatalf("AllowedCIDRs = %#v, want [10.0.0.0/8 192.168.10.0/24]", got.AllowedCIDRs)
+	}
+	if got.RateLimitPerIP != 350 || got.RateBurstPerIP != 700 {
+		t.Fatalf("rate/burst = %d/%d, want 350/700", got.RateLimitPerIP, got.RateBurstPerIP)
+	}
+	if !got.AppLogsEnabled {
+		t.Fatal("AppLogsEnabled = false, want true")
+	}
+
+	// Explicit DB override still wins over YAML/env baseline.
+	_ = repo.Set(domain.SettingMonitoringSyslogUnknownIPPolicy, domain.SyslogUnknownIPPolicyDrop)
+	_ = repo.Set(domain.SettingMonitoringAppLogsEnabled, "false")
+	got = loadInitialSyslogRuntimeSettings(cfg, repo)
+	if got.UnknownIPPolicy != domain.SyslogUnknownIPPolicyDrop || got.AppLogsEnabled {
+		t.Fatalf("explicit DB override did not win: %+v", got)
+	}
+	if got.RateLimitPerIP != 350 || got.RateBurstPerIP != 700 {
+		t.Fatalf("non-overridden config values lost: %+v", got)
+	}
+}
+
+func TestSyslogRuntimePolicyConcurrentApplySnapshotAndStopSink(t *testing.T) {
+	t.Cleanup(logging.ClearSink)
+	logging.Configure("info")
+
+	var sinkCalls atomic.Int64
+	sink := logging.Sink(func(logging.Entry) {
+		sinkCalls.Add(1)
+	})
+
+	policy := newSyslogRuntimePolicy(domain.SyslogRuntimeSettings{
+		UnknownIPPolicy: domain.SyslogUnknownIPPolicyAllowlist,
+		AllowedCIDRs:    []string{"10.1.0.0/16"},
+		RateLimitPerIP:  100,
+		RateBurstPerIP:  200,
+		AppLogsEnabled:  true,
+	}, sink)
+
+	logging.Infof("syslog runtime policy sink probe enabled")
+	if sinkCalls.Load() == 0 {
+		t.Fatal("expected logging sink to receive entry when AppLogsEnabled=true")
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				if (worker+j)%2 == 0 {
+					policy.Apply(domain.SyslogRuntimeSettings{
+						UnknownIPPolicy: domain.SyslogUnknownIPPolicyAllowlist,
+						AllowedCIDRs:    []string{"10.2.0.0/16"},
+						RateLimitPerIP:  200,
+						RateBurstPerIP:  400,
+						AppLogsEnabled:  true,
+					})
+				} else {
+					policy.Apply(domain.SyslogRuntimeSettings{
+						UnknownIPPolicy: domain.SyslogUnknownIPPolicyDrop,
+						AllowedCIDRs:    nil,
+						RateLimitPerIP:  50,
+						RateBurstPerIP:  100,
+						AppLogsEnabled:  false,
+					})
+				}
+			}
+		}(i)
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				snap := policy.Snapshot()
+				if snap.UnknownIPPolicy != syslog.UnknownIPPolicyDrop && snap.UnknownIPPolicy != syslog.UnknownIPPolicyAllowlist {
+					t.Errorf("unexpected snapshot policy: %q", snap.UnknownIPPolicy)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	policy.StopSink()
+	afterStop := sinkCalls.Load()
+
+	// Subsequent Apply after StopSink must never re-attach the logging sink.
+	policy.Apply(domain.SyslogRuntimeSettings{
+		UnknownIPPolicy: domain.SyslogUnknownIPPolicyDrop,
+		RateLimitPerIP:  100,
+		RateBurstPerIP:  200,
+		AppLogsEnabled:  true,
+	})
+	logging.Infof("syslog runtime policy sink probe after stop")
+	if sinkCalls.Load() != afterStop {
+		t.Fatalf("logging sink invoked after StopSink: before=%d after=%d", afterStop, sinkCalls.Load())
 	}
 }

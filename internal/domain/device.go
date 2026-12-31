@@ -160,6 +160,7 @@ type Interface struct {
 	IfIndex     int       `json:"if_index"`
 	IfName      string    `json:"if_name"`
 	IfDescr     string    `json:"if_descr"`
+	IfType      int       `json:"if_type"`
 	Speed       int64     `json:"speed"` // bits per second
 	AdminStatus string    `json:"admin_status"`
 	OperStatus  string    `json:"oper_status"`
@@ -219,6 +220,9 @@ type Device struct {
 	MetricsSource                  MetricsSource          `json:"metrics_source"`
 	PrometheusLabelName            string                 `json:"prometheus_label_name"`
 	PrometheusLabelValue           string                 `json:"prometheus_label_value"`
+	DynamicInterfacesEnabled       *bool                  `json:"dynamic_interfaces_enabled"`
+	DynamicInterfaceRegex          string                 `json:"dynamic_interface_regex"`
+	MaxInterfaceSeries             int                    `json:"max_interface_series"`
 	TopologyDiscoveryMode          TopologyDiscoveryMode  `json:"topology_discovery_mode"`
 	EffectiveTopologyDiscoveryMode TopologyDiscoveryMode  `json:"effective_topology_discovery_mode"`
 	TopologyBootstrapState         TopologyBootstrapState `json:"topology_bootstrap_state"`

@@ -6,9 +6,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lollinoo/theia/internal/domain"
+)
+
+const (
+	monitoringDatasourcesSchemaVersion          = 32
+	monitoringNotificationChannelsSchemaVersion = 34
 )
 
 func (s *InstanceBackupService) collectRequiredCredentialKeyIDs(ctx context.Context) ([]string, error) {
@@ -41,7 +48,40 @@ func (s *InstanceBackupService) collectSensitiveCredentialValues(ctx context.Con
 		return nil, fmt.Errorf("collecting credential profile key ids: %w", err)
 	}
 	values = append(values, credentialProfileValues...)
+
+	datasourceValues, err := collectStringColumnValues(ctx, s.db, `SELECT encrypted_secret FROM monitoring_datasources WHERE encrypted_secret != ''`)
+	if err != nil {
+		if !isMissingTableBeforeSchemaVersion(ctx, s.db, err, monitoringDatasourcesSchemaVersion) {
+			return nil, fmt.Errorf("collecting monitoring datasource key ids: %w", err)
+		}
+		datasourceValues = nil
+	}
+	values = append(values, datasourceValues...)
+
+	channelValues, err := collectStringColumnValues(ctx, s.db, `SELECT encrypted_secret FROM monitoring_notification_channels WHERE encrypted_secret != ''`)
+	if err != nil {
+		if !isMissingTableBeforeSchemaVersion(ctx, s.db, err, monitoringNotificationChannelsSchemaVersion) {
+			return nil, fmt.Errorf("collecting monitoring notification channel key ids: %w", err)
+		}
+		channelValues = nil
+	}
+	values = append(values, channelValues...)
 	return values, nil
+}
+
+// isMissingTableBeforeSchemaVersion treats PostgreSQL 42P01 (undefined_table)
+// as zero rows only when schema_migrations confirms the database is still older
+// than introducedVersion (e.g. during Maintenance.Resume on an interrupted upgrade).
+func isMissingTableBeforeSchemaVersion(ctx context.Context, db *sql.DB, queryErr error, introducedVersion int) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(queryErr, &pgErr) || pgErr.Code != "42P01" {
+		return false
+	}
+	var version int
+	if err := db.QueryRowContext(ctx, `SELECT version FROM schema_migrations`).Scan(&version); err != nil {
+		return false
+	}
+	return version < introducedVersion
 }
 
 func collectSNMPCredentialJSONValues(ctx context.Context, db *sql.DB, query string) ([]string, error) {

@@ -3,6 +3,7 @@
  * Keeps validation, saved-state display, and defaults close to the controls that use them.
  */
 import { memo } from 'react';
+import { InlineNotice } from '../ui';
 import { SavedIndicator } from './SavedIndicator';
 import { controlClass, fieldLabelClass } from './settingsPanelStyles';
 
@@ -42,6 +43,11 @@ export const PrometheusSettingsSection = memo(function PrometheusSettingsSection
         />
         {prometheusError && <span className="text-xs text-status-down">{prometheusError}</span>}
       </label>
+      <InlineNotice tone="info">
+        Legacy Prometheus URL remains supported for passive alerts and compatibility. Manage bundled
+        VictoriaMetrics and external Prometheus, VictoriaMetrics, Loki, or VictoriaLogs backends
+        under Monitoring → Datasources.
+      </InlineNotice>
     </div>
   );
 });

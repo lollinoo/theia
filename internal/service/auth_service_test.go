@@ -1158,6 +1158,8 @@ func TestAuthServiceUpdatesAdminRolePermissionsAndAudits(t *testing.T) {
 		domain.PermissionDevicesRead,
 		domain.PermissionDevicesUpdate,
 		domain.PermissionBackupsRead,
+		domain.PermissionMonitoringRead,
+		domain.PermissionLogsRead,
 	}, []string{
 		domain.PermissionAccountManage,
 		domain.PermissionSettingsRead,
@@ -1166,10 +1168,96 @@ func TestAuthServiceUpdatesAdminRolePermissionsAndAudits(t *testing.T) {
 		domain.PermissionDevicesRead,
 		domain.PermissionDevicesUpdate,
 		domain.PermissionBackupsRead,
+		domain.PermissionMonitoringRead,
+		domain.PermissionLogsRead,
 	}, []string{
 		domain.PermissionAccountManage,
 		domain.PermissionBridgeTokenCreate,
 	})
+}
+
+func TestAuthServiceSeededRolesADR0007MonitoringMatrix(t *testing.T) {
+	h := newAuthServiceHarness(t)
+	ctx := context.Background()
+	actorUser := h.addUser(t, "root", "root@example.test", testAuthPassword, domain.UserStatusActive)
+	h.assignRole(t, actorUser.ID, domain.RoleSuperAdmin)
+
+	roles, err := h.service.ListAdminRoles(ctx, h.authenticatedUser(t, actorUser.ID))
+	if err != nil {
+		t.Fatalf("ListAdminRoles: %v", err)
+	}
+	byRole := make(map[string]map[string]bool, len(roles))
+	for _, role := range roles {
+		perms := make(map[string]bool, len(role.PermissionKeys))
+		for _, key := range role.PermissionKeys {
+			perms[key] = true
+		}
+		byRole[role.Role.ID] = perms
+	}
+
+	monitoringPerms := []string{
+		domain.PermissionMonitoringRead,
+		domain.PermissionLogsRead,
+		domain.PermissionDashboardsWrite,
+		domain.PermissionAlertsManage,
+		domain.PermissionDatasourcesManage,
+		domain.PermissionMonitoringSystemRead,
+	}
+	matrix := map[string]map[string]bool{
+		domain.RoleSuperAdmin: {
+			domain.PermissionMonitoringRead:       true,
+			domain.PermissionLogsRead:             true,
+			domain.PermissionDashboardsWrite:      true,
+			domain.PermissionAlertsManage:         true,
+			domain.PermissionDatasourcesManage:    true,
+			domain.PermissionMonitoringSystemRead: true,
+		},
+		domain.RoleAdmin: {
+			domain.PermissionMonitoringRead:       true,
+			domain.PermissionLogsRead:             true,
+			domain.PermissionDashboardsWrite:      true,
+			domain.PermissionAlertsManage:         true,
+			domain.PermissionDatasourcesManage:    true,
+			domain.PermissionMonitoringSystemRead: true,
+		},
+		domain.RoleManager: {
+			domain.PermissionMonitoringRead:       true,
+			domain.PermissionLogsRead:             true,
+			domain.PermissionDashboardsWrite:      true,
+			domain.PermissionAlertsManage:         true,
+			domain.PermissionDatasourcesManage:    false,
+			domain.PermissionMonitoringSystemRead: false,
+		},
+		domain.RoleUser: {
+			domain.PermissionMonitoringRead:       true,
+			domain.PermissionLogsRead:             true,
+			domain.PermissionDashboardsWrite:      false,
+			domain.PermissionAlertsManage:         false,
+			domain.PermissionDatasourcesManage:    false,
+			domain.PermissionMonitoringSystemRead: false,
+		},
+		domain.RoleViewer: {
+			domain.PermissionMonitoringRead:       true,
+			domain.PermissionLogsRead:             true,
+			domain.PermissionDashboardsWrite:      false,
+			domain.PermissionAlertsManage:         false,
+			domain.PermissionDatasourcesManage:    false,
+			domain.PermissionMonitoringSystemRead: false,
+		},
+	}
+
+	for _, roleName := range domain.SystemRoleNames() {
+		gotPerms, ok := byRole[roleName]
+		if !ok {
+			t.Fatalf("role %q missing from ListAdminRoles", roleName)
+		}
+		wantRow := matrix[roleName]
+		for _, perm := range monitoringPerms {
+			if got := gotPerms[perm]; got != wantRow[perm] {
+				t.Errorf("role %q permission %q = %t, want %t", roleName, perm, got, wantRow[perm])
+			}
+		}
+	}
 }
 
 func TestAuthServiceUpdatesAdminRolePermissionsAllowsEmptyReplacement(t *testing.T) {

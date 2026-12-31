@@ -999,3 +999,109 @@ func TestStaticCollectorPoll_RecordsBulkWalkMetrics(t *testing.T) {
 		t.Fatalf("metrics output unexpectedly recorded static sysuptime_probe:\n%s", body)
 	}
 }
+
+func TestStaticCollectorPoll_DiscoversIfTypeAndHydratesBootstrapVoltageAndSensors(t *testing.T) {
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	metrics := observability.ResetDefaultForTest()
+	t.Cleanup(func() {
+		observability.ResetDefaultForTest()
+	})
+	mikrotikOIDs := registry.ResolvePerformanceOIDs("mikrotik")
+
+	t.Run("RouterOS v6 scalar voltage and temperature with ifType", func(t *testing.T) {
+		client := &scriptedCollectorClient{
+			getResponses: map[string][]gosnmp.SnmpPDU{
+				snmp.OidSysName:               {{Name: snmp.OidSysName, Type: gosnmp.OctetString, Value: []byte("rb5009-v6")}},
+				snmp.OidSysDescr:              {{Name: snmp.OidSysDescr, Type: gosnmp.OctetString, Value: []byte("RouterOS RB5009")}},
+				snmp.OidSysObjectID:           {{Name: snmp.OidSysObjectID, Type: gosnmp.ObjectIdentifier, Value: "1.3.6.1.4.1.14988.1"}},
+				mikrotikOIDs.TemperatureOID:   {{Name: mikrotikOIDs.TemperatureOID, Type: gosnmp.Integer, Value: -50}},
+				mikrotikOIDs.VoltageOID:       {{Name: mikrotikOIDs.VoltageOID, Type: gosnmp.Integer, Value: 243}},
+			},
+			bulkWalkResponses: map[string][]gosnmp.SnmpPDU{
+				snmp.OidIfDescr: {{Name: snmp.OidIfDescr + ".1", Type: gosnmp.OctetString, Value: []byte("ether1")}},
+				snmp.OidIfType:  {{Name: snmp.OidIfType + ".1", Type: gosnmp.Integer, Value: 6}},
+				snmp.OidIfName:  {{Name: snmp.OidIfName + ".1", Type: gosnmp.OctetString, Value: []byte("ether1")}},
+			},
+		}
+		collector := NewStaticCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+			return client, nil
+		})
+
+		result := collector.Poll(context.Background(), domain.Device{
+			ID: uuid.New(),
+			IP: "192.0.2.80",
+			SNMPCredentials: domain.SNMPCredentials{
+				Version: domain.SNMPVersionV2c,
+				V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+			},
+		}, 2*time.Second, 0, domain.TopologyDiscoveryModeBootstrapOnce)
+
+		if result.Err != nil {
+			t.Fatalf("Err = %v, want nil", result.Err)
+		}
+		if len(result.Interfaces) != 1 || result.Interfaces[0].IfType != 6 {
+			t.Fatalf("Interfaces = %#v, want IfType=6", result.Interfaces)
+		}
+		assertFloatPtrEqual(t, result.Metrics.TempCelsius, -5.0, "TempCelsius")
+		assertFloatPtrEqual(t, result.Metrics.VoltageVolts, 24.3, "VoltageVolts")
+
+		body := string(metrics.MarshalPrometheus())
+		assertContainsCollectorMetric(t, body, `theia_snmp_collector_operations_total{collector="static",operation="if_type_walk",result="success"} 1`)
+	})
+
+	t.Run("RouterOS v7 mtxrGaugeTable hydrates sensors and voltage", func(t *testing.T) {
+		client := &scriptedCollectorClient{
+			getResponses: map[string][]gosnmp.SnmpPDU{
+				snmp.OidSysName:             {{Name: snmp.OidSysName, Type: gosnmp.OctetString, Value: []byte("ccr-v7")}},
+				snmp.OidSysDescr:            {{Name: snmp.OidSysDescr, Type: gosnmp.OctetString, Value: []byte("RouterOS CCR2004")}},
+				snmp.OidSysObjectID:         {{Name: snmp.OidSysObjectID, Type: gosnmp.ObjectIdentifier, Value: "1.3.6.1.4.1.14988.1"}},
+				mikrotikOIDs.TemperatureOID: {{Name: mikrotikOIDs.TemperatureOID, Type: gosnmp.NoSuchObject}},
+				mikrotikOIDs.VoltageOID:     {{Name: mikrotikOIDs.VoltageOID, Type: gosnmp.NoSuchObject}},
+			},
+			bulkWalkResponses: map[string][]gosnmp.SnmpPDU{
+				snmp.OidIfDescr: {{Name: snmp.OidIfDescr + ".1", Type: gosnmp.OctetString, Value: []byte("sfp-sfpplus1")}},
+				snmp.OidIfType:  {{Name: snmp.OidIfType + ".1", Type: gosnmp.Integer, Value: 161}},
+				snmp.OidIfName:  {{Name: snmp.OidIfName + ".1", Type: gosnmp.OctetString, Value: []byte("lag1")}},
+				mikrotikOIDs.GaugeTableNameOID: {
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".1", Type: gosnmp.OctetString, Value: []byte("cpu-temperature")},
+					{Name: mikrotikOIDs.GaugeTableNameOID + ".2", Type: gosnmp.OctetString, Value: []byte("voltage")},
+				},
+				mikrotikOIDs.GaugeTableValueOID: {
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".1", Type: gosnmp.Integer, Value: 49},
+					{Name: mikrotikOIDs.GaugeTableValueOID + ".2", Type: gosnmp.Integer, Value: 245},
+				},
+				mikrotikOIDs.GaugeTableUnitOID: {
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".1", Type: gosnmp.Integer, Value: 1},
+					{Name: mikrotikOIDs.GaugeTableUnitOID + ".2", Type: gosnmp.Integer, Value: 3},
+				},
+			},
+		}
+		collector := NewStaticCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+			return client, nil
+		})
+
+		result := collector.Poll(context.Background(), domain.Device{
+			ID: uuid.New(),
+			IP: "192.0.2.81",
+			SNMPCredentials: domain.SNMPCredentials{
+				Version: domain.SNMPVersionV2c,
+				V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+			},
+		}, 2*time.Second, 0, domain.TopologyDiscoveryModeBootstrapOnce)
+
+		if result.Err != nil {
+			t.Fatalf("Err = %v, want nil", result.Err)
+		}
+		if len(result.Interfaces) != 1 || result.Interfaces[0].IfType != 161 {
+			t.Fatalf("Interfaces = %#v, want IfType=161", result.Interfaces)
+		}
+		assertFloatPtrEqual(t, result.Metrics.TempCelsius, 49, "TempCelsius")
+		assertFloatPtrEqual(t, result.Metrics.VoltageVolts, 24.5, "VoltageVolts")
+		if len(result.Metrics.Sensors) != 2 {
+			t.Fatalf("Sensors = %#v, want 2 sensors", result.Metrics.Sensors)
+		}
+	})
+}

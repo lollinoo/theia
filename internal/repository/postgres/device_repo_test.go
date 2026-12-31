@@ -3,8 +3,12 @@ package postgres
 // This file exercises device repo behavior so refactors preserve the documented contract.
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1288,4 +1292,472 @@ func isDeviceIPInvariantError(err error) bool {
 		strings.Contains(message, "devices_ip_physical_virtual_excl") ||
 		strings.Contains(message, "duplicate key") ||
 		strings.Contains(message, "exclusion constraint")
+}
+
+// --- In-memory database/sql/driver stub for query/arg/scan alignment tests ---
+
+type recordedSQLCall struct {
+	query string
+	args  []driver.Value
+}
+
+type stubSQLRowsData struct {
+	columns []string
+	values  [][]driver.Value
+}
+
+type stubSQLHandler struct {
+	calls []recordedSQLCall
+	query func(query string, args []driver.Value) (stubSQLRowsData, error)
+	exec  func(query string, args []driver.Value) (int64, error)
+}
+
+func newStubSQLDB(t *testing.T, handler *stubSQLHandler) *sql.DB {
+	t.Helper()
+	db := sql.OpenDB(&stubSQLConnector{handler: handler})
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+type stubSQLConnector struct {
+	handler *stubSQLHandler
+}
+
+func (c *stubSQLConnector) Connect(context.Context) (driver.Conn, error) {
+	return &stubSQLConn{handler: c.handler}, nil
+}
+
+func (c *stubSQLConnector) Driver() driver.Driver { return stubSQLDriver{} }
+
+type stubSQLDriver struct{}
+
+func (stubSQLDriver) Open(string) (driver.Conn, error) {
+	return nil, errors.New("stubSQLDriver requires OpenDB")
+}
+
+type stubSQLConn struct {
+	handler *stubSQLHandler
+}
+
+func (c *stubSQLConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("Prepare not implemented in stub")
+}
+func (c *stubSQLConn) Close() error              { return nil }
+func (c *stubSQLConn) Begin() (driver.Tx, error) { return stubSQLTx{}, nil }
+func (c *stubSQLConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	return stubSQLTx{}, nil
+}
+
+func (c *stubSQLConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	vals := namedValuesToValues(args)
+	c.handler.calls = append(c.handler.calls, recordedSQLCall{query: query, args: vals})
+	if c.handler.exec != nil {
+		n, err := c.handler.exec(query, vals)
+		if err != nil {
+			return nil, err
+		}
+		return stubSQLResult(n), nil
+	}
+	return stubSQLResult(1), nil
+}
+
+func (c *stubSQLConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	vals := namedValuesToValues(args)
+	c.handler.calls = append(c.handler.calls, recordedSQLCall{query: query, args: vals})
+	if c.handler.query != nil {
+		data, err := c.handler.query(query, vals)
+		if err != nil {
+			return nil, err
+		}
+		return &stubSQLRows{columns: data.columns, values: data.values}, nil
+	}
+	return &stubSQLRows{}, nil
+}
+
+type stubSQLTx struct{}
+
+func (stubSQLTx) Commit() error   { return nil }
+func (stubSQLTx) Rollback() error { return nil }
+
+type stubSQLResult int64
+
+func (r stubSQLResult) LastInsertId() (int64, error) { return 0, nil }
+func (r stubSQLResult) RowsAffected() (int64, error) { return int64(r), nil }
+
+type stubSQLRows struct {
+	columns []string
+	values  [][]driver.Value
+	idx     int
+}
+
+func (r *stubSQLRows) Columns() []string { return r.columns }
+func (r *stubSQLRows) Close() error      { return nil }
+func (r *stubSQLRows) Next(dest []driver.Value) error {
+	if r.idx >= len(r.values) {
+		return io.EOF
+	}
+	row := r.values[r.idx]
+	r.idx++
+	if len(dest) != len(row) {
+		return errors.New("stub column/dest count mismatch")
+	}
+	copy(dest, row)
+	return nil
+}
+
+func namedValuesToValues(args []driver.NamedValue) []driver.Value {
+	vals := make([]driver.Value, len(args))
+	for i, arg := range args {
+		vals[i] = arg.Value
+	}
+	return vals
+}
+
+var pgPlaceholderRe = regexp.MustCompile(`\$(\d+)`)
+
+func countMaxPlaceholder(query string) int {
+	maxIdx := 0
+	for _, match := range pgPlaceholderRe.FindAllStringSubmatch(query, -1) {
+		var idx int
+		for _, ch := range match[1] {
+			idx = idx*10 + int(ch-'0')
+		}
+		if idx > maxIdx {
+			maxIdx = idx
+		}
+	}
+	return maxIdx
+}
+
+func findRecordedCall(calls []recordedSQLCall, substr string) (recordedSQLCall, bool) {
+	for _, call := range calls {
+		if strings.Contains(call.query, substr) {
+			return call, true
+		}
+	}
+	return recordedSQLCall{}, false
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func stubDeviceRow(id uuid.UUID, dynamicEnabled any, regex string, maxSeries int64) []driver.Value {
+	now := time.Now().UTC()
+	return []driver.Value{
+		id.String(), "edge-01", "10.0.0.10", `{}`, "router", "up",
+		"edge-01", "RouterOS", ".1.3.6.1.4.1.14988.1", "CCR2004", "7.15",
+		"mikrotik", int64(1), `{}`, now, now,
+		"snmp", "", "",
+		"standard", nil, int64(1), nil,
+		"", "inherit", "idle", nil, "",
+		dynamicEnabled, regex, maxSeries,
+	}
+}
+
+func stubDeviceTopologyRow(id uuid.UUID, dynamicEnabled any, regex string, maxSeries int64) []driver.Value {
+	now := time.Now().UTC()
+	return []driver.Value{
+		id.String(), "edge-01", "10.0.0.10", "router", "up",
+		"edge-01", "RouterOS", ".1.3.6.1.4.1.14988.1", "CCR2004", "7.15",
+		"mikrotik", int64(1), `{}`, now, now,
+		"snmp", "", "",
+		"standard", nil, int64(1), nil,
+		"inherit", "idle", nil, "",
+		dynamicEnabled, regex, maxSeries,
+	}
+}
+
+func stubInterfaceRow(deviceID uuid.UUID, ifIndex, ifType int64) []driver.Value {
+	now := time.Now().UTC()
+	return []driver.Value{
+		uuid.New().String(), deviceID.String(), ifIndex, "ether1", "uplink", ifType,
+		int64(1000000000), "up", "up", now, now,
+	}
+}
+
+var stubDeviceColumns = []string{
+	"id", "hostname", "ip", "snmp_credentials_json", "device_type", "status",
+	"sys_name", "sys_descr", "sys_object_id", "hardware_model", "os_version",
+	"vendor", "managed", "tags_json", "created_at", "updated_at",
+	"metrics_source", "prometheus_label_name", "prometheus_label_value",
+	"poll_class", "poll_interval_override", "polling_enabled", "notes",
+	"probe_ports", "topology_discovery_mode", "topology_bootstrap_state", "last_topology_discovery_at", "last_topology_discovery_result",
+	"dynamic_interfaces_enabled", "dynamic_interface_regex", "max_interface_series",
+}
+
+var stubDeviceTopologyColumns = []string{
+	"id", "hostname", "ip", "device_type", "status",
+	"sys_name", "sys_descr", "sys_object_id", "hardware_model", "os_version",
+	"vendor", "managed", "tags_json", "created_at", "updated_at",
+	"metrics_source", "prometheus_label_name", "prometheus_label_value",
+	"poll_class", "poll_interval_override", "polling_enabled", "notes",
+	"topology_discovery_mode", "topology_bootstrap_state", "last_topology_discovery_at", "last_topology_discovery_result",
+	"dynamic_interfaces_enabled", "dynamic_interface_regex", "max_interface_series",
+}
+
+var stubInterfaceColumns = []string{
+	"id", "device_id", "if_index", "if_name", "if_descr", "if_type",
+	"speed", "admin_status", "oper_status", "created_at", "updated_at",
+}
+
+func TestMigration000030MonitoringSNMPCollection(t *testing.T) {
+	if got := SupportedSchemaVersion(); got < 30 {
+		t.Fatalf("SupportedSchemaVersion() = %d, want >= 30", got)
+	}
+
+	upBytes, err := migrationsFS.ReadFile("migrations/000030_monitoring_snmp_collection.up.sql")
+	if err != nil {
+		t.Fatalf("read 000030 up migration: %v", err)
+	}
+	upSQL := string(upBytes)
+	for _, want := range []string{
+		"ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS if_type INTEGER NOT NULL DEFAULT 0;",
+		"ALTER TABLE devices ADD COLUMN IF NOT EXISTS dynamic_interfaces_enabled BOOLEAN;",
+		"ALTER TABLE devices ADD COLUMN IF NOT EXISTS dynamic_interface_regex TEXT NOT NULL DEFAULT '';",
+		"ALTER TABLE devices ADD COLUMN IF NOT EXISTS max_interface_series INTEGER NOT NULL DEFAULT 0;",
+		"ALTER TABLE snmp_profiles ADD COLUMN IF NOT EXISTS dynamic_interfaces_enabled BOOLEAN NOT NULL DEFAULT FALSE;",
+		"ALTER TABLE snmp_profiles ADD COLUMN IF NOT EXISTS dynamic_interface_regex TEXT NOT NULL DEFAULT '';",
+		"ALTER TABLE snmp_profiles ADD COLUMN IF NOT EXISTS max_interface_series INTEGER NOT NULL DEFAULT 0;",
+	} {
+		if !strings.Contains(upSQL, want) {
+			t.Fatalf("000030 up migration missing %q", want)
+		}
+	}
+	if strings.Contains(upSQL, "devices ADD COLUMN IF NOT EXISTS dynamic_interfaces_enabled BOOLEAN NOT NULL") {
+		t.Fatal("devices.dynamic_interfaces_enabled must remain nullable to represent inherit")
+	}
+
+	downBytes, err := migrationsFS.ReadFile("migrations/000030_monitoring_snmp_collection.down.sql")
+	if err != nil {
+		t.Fatalf("read 000030 down migration: %v", err)
+	}
+	downSQL := string(downBytes)
+	for _, want := range []string{
+		"ALTER TABLE snmp_profiles DROP COLUMN IF EXISTS max_interface_series;",
+		"ALTER TABLE snmp_profiles DROP COLUMN IF EXISTS dynamic_interface_regex;",
+		"ALTER TABLE snmp_profiles DROP COLUMN IF EXISTS dynamic_interfaces_enabled;",
+		"ALTER TABLE devices DROP COLUMN IF EXISTS max_interface_series;",
+		"ALTER TABLE devices DROP COLUMN IF EXISTS dynamic_interface_regex;",
+		"ALTER TABLE devices DROP COLUMN IF EXISTS dynamic_interfaces_enabled;",
+		"ALTER TABLE interfaces DROP COLUMN IF EXISTS if_type;",
+	} {
+		if !strings.Contains(downSQL, want) {
+			t.Fatalf("000030 down migration missing %q", want)
+		}
+	}
+
+	// Verify RequireCurrentSchema matches the current schema version and rejects stale or dirty states.
+	currentVersion := int64(SupportedSchemaVersion())
+	for _, tc := range []struct {
+		name    string
+		version int64
+		dirty   bool
+		wantErr bool
+	}{
+		{name: "current version clean", version: currentVersion, dirty: false, wantErr: false},
+		{name: "stale version", version: currentVersion - 1, dirty: false, wantErr: true},
+		{name: "current version dirty", version: currentVersion, dirty: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newStubSQLDB(t, &stubSQLHandler{
+				query: func(query string, _ []driver.Value) (stubSQLRowsData, error) {
+					return stubSQLRowsData{
+						columns: []string{"version", "dirty"},
+						values:  [][]driver.Value{{tc.version, tc.dirty}},
+					}, nil
+				},
+			})
+			err := RequireCurrentSchema(context.Background(), db)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("RequireCurrentSchema() error = %v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDeviceRepoQueryAndScanAlignment_DynamicPolicyAndIfType(t *testing.T) {
+	deviceID := uuid.New()
+	handler := &stubSQLHandler{
+		query: func(query string, _ []driver.Value) (stubSQLRowsData, error) {
+			switch {
+			case strings.Contains(query, "FROM device_addresses"):
+				return stubSQLRowsData{columns: []string{"address", "id"}}, nil
+			case strings.Contains(query, "FROM interfaces"):
+				return stubSQLRowsData{
+					columns: stubInterfaceColumns,
+					values:  [][]driver.Value{stubInterfaceRow(deviceID, 1, 6)},
+				}, nil
+			case strings.Contains(query, "FROM device_areas"):
+				return stubSQLRowsData{columns: []string{"device_id", "area_id"}}, nil
+			case strings.Contains(query, "FROM devices") && !strings.Contains(query, "snmp_credentials_json"):
+				return stubSQLRowsData{
+					columns: stubDeviceTopologyColumns,
+					values:  [][]driver.Value{stubDeviceTopologyRow(deviceID, nil, "^tun-.*", 64)},
+				}, nil
+			case strings.Contains(query, "FROM devices"):
+				return stubSQLRowsData{
+					columns: stubDeviceColumns,
+					values:  [][]driver.Value{stubDeviceRow(deviceID, true, "^pppoe-.*", 512)},
+				}, nil
+			default:
+				return stubSQLRowsData{}, nil
+			}
+		},
+	}
+	repo := NewDeviceRepo(newStubSQLDB(t, handler), testKeyring, nil)
+
+	device := &domain.Device{
+		ID:                       deviceID,
+		Hostname:                 "edge-01",
+		IP:                       "10.0.0.10",
+		Tags:                     map[string]string{},
+		DynamicInterfacesEnabled: boolPtr(true),
+		DynamicInterfaceRegex:    "^pppoe-.*",
+		MaxInterfaceSeries:       512,
+		Interfaces:               []domain.Interface{{IfIndex: 1, IfName: "ether1", IfType: 6}},
+	}
+	if err := repo.Create(device); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	insertDev, ok := findRecordedCall(handler.calls, "INSERT INTO devices")
+	if !ok {
+		t.Fatal("missing INSERT INTO devices call")
+	}
+	if got := countMaxPlaceholder(insertDev.query); got != len(insertDev.args) {
+		t.Fatalf("INSERT INTO devices placeholders = %d, args = %d", got, len(insertDev.args))
+	}
+	for _, col := range []string{"dynamic_interfaces_enabled", "dynamic_interface_regex", "max_interface_series"} {
+		if !strings.Contains(insertDev.query, col) {
+			t.Fatalf("INSERT INTO devices missing %s: %s", col, insertDev.query)
+		}
+	}
+	if n := len(insertDev.args); insertDev.args[n-3] != true || insertDev.args[n-2] != "^pppoe-.*" || insertDev.args[n-1] != int64(512) {
+		t.Fatalf("INSERT INTO devices trailing policy args = %#v", insertDev.args[n-3:])
+	}
+
+	insertIface, ok := findRecordedCall(handler.calls, "INSERT INTO interfaces")
+	if !ok {
+		t.Fatal("missing INSERT INTO interfaces call")
+	}
+	if got := countMaxPlaceholder(insertIface.query); got != len(insertIface.args) {
+		t.Fatalf("INSERT INTO interfaces placeholders = %d, args = %d", got, len(insertIface.args))
+	}
+	if !strings.Contains(insertIface.query, "if_type") || insertIface.args[5] != int64(6) {
+		t.Fatalf("INSERT INTO interfaces missing if_type arg: query=%s args=%#v", insertIface.query, insertIface.args)
+	}
+
+	handler.calls = nil
+	device.DynamicInterfacesEnabled = nil
+	device.DynamicInterfaceRegex = ""
+	device.MaxInterfaceSeries = 0
+	if err := repo.Update(device); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	updateDev, ok := findRecordedCall(handler.calls, "UPDATE devices SET")
+	if !ok {
+		t.Fatal("missing UPDATE devices call")
+	}
+	if got := countMaxPlaceholder(updateDev.query); got != len(updateDev.args) {
+		t.Fatalf("UPDATE devices placeholders = %d, args = %d", got, len(updateDev.args))
+	}
+	if n := len(updateDev.args); updateDev.args[n-4] != nil || updateDev.args[n-3] != "" || updateDev.args[n-2] != int64(0) {
+		t.Fatalf("UPDATE devices trailing policy args = %#v, want [nil \"\" 0]", updateDev.args[n-4:n-1])
+	}
+	updateIface, ok := findRecordedCall(handler.calls, "INSERT INTO interfaces")
+	if !ok || !strings.Contains(updateIface.query, "if_type") || countMaxPlaceholder(updateIface.query) != len(updateIface.args) {
+		t.Fatalf("replaceInterfacesTx INSERT INTO interfaces misaligned: %+v", updateIface)
+	}
+
+	// Verify every SELECT path scans all new columns cleanly.
+	assertLoaded := func(label string, d *domain.Device, wantEnabled *bool, wantRegex string, wantMax int) {
+		t.Helper()
+		if (d.DynamicInterfacesEnabled == nil) != (wantEnabled == nil) ||
+			(wantEnabled != nil && *d.DynamicInterfacesEnabled != *wantEnabled) ||
+			d.DynamicInterfaceRegex != wantRegex ||
+			d.MaxInterfaceSeries != wantMax {
+			t.Fatalf("%s policy mismatch: enabled=%v regex=%q max=%d", label, d.DynamicInterfacesEnabled, d.DynamicInterfaceRegex, d.MaxInterfaceSeries)
+		}
+		if len(d.Interfaces) != 1 || d.Interfaces[0].IfType != 6 {
+			t.Fatalf("%s interfaces if_type mismatch: %+v", label, d.Interfaces)
+		}
+	}
+
+	got, err := repo.GetByID(deviceID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	assertLoaded("GetByID", got, boolPtr(true), "^pppoe-.*", 512)
+
+	got, err = repo.GetByIP("10.0.0.10")
+	if err != nil || got == nil {
+		t.Fatalf("GetByIP: %v %v", got, err)
+	}
+	assertLoaded("GetByIP", got, boolPtr(true), "^pppoe-.*", 512)
+
+	got, err = repo.GetBySysName("edge-01")
+	if err != nil || got == nil {
+		t.Fatalf("GetBySysName: %v %v", got, err)
+	}
+	assertLoaded("GetBySysName", got, boolPtr(true), "^pppoe-.*", 512)
+
+	for name, fetch := range map[string]func() ([]domain.Device, error){
+		"GetAll":     repo.GetAll,
+		"GetOrphans": repo.GetOrphans,
+		"GetByIDs":   func() ([]domain.Device, error) { return repo.GetByIDs([]uuid.UUID{deviceID}) },
+	} {
+		list, err := fetch()
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%s: len=%d err=%v", name, len(list), err)
+		}
+		assertLoaded(name, &list[0], boolPtr(true), "^pppoe-.*", 512)
+	}
+
+	topo, err := repo.GetByIDsForTopology([]uuid.UUID{deviceID})
+	if err != nil || len(topo) != 1 {
+		t.Fatalf("GetByIDsForTopology: len=%d err=%v", len(topo), err)
+	}
+	assertLoaded("GetByIDsForTopology", &topo[0], nil, "^tun-.*", 64)
+}
+
+func TestDeviceRepo_DynamicInterfacePolicyAndIfTypeRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewDeviceRepo(db, testKeyring, nil)
+
+	device := &domain.Device{
+		ID:                       uuid.New(),
+		Hostname:                 "policy-router",
+		IP:                       "10.1.0.9",
+		Status:                   domain.DeviceStatusUnknown,
+		Tags:                     map[string]string{},
+		DynamicInterfacesEnabled: boolPtr(true),
+		DynamicInterfaceRegex:    "^pppoe-.*",
+		MaxInterfaceSeries:       320,
+		Interfaces:               []domain.Interface{{IfIndex: 2, IfName: "ether2", IfType: 6}},
+	}
+	if err := repo.Create(device); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	got, err := repo.GetByID(device.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if got.DynamicInterfacesEnabled == nil || !*got.DynamicInterfacesEnabled || got.DynamicInterfaceRegex != "^pppoe-.*" || got.MaxInterfaceSeries != 320 {
+		t.Fatalf("policy mismatch after create: %+v", got)
+	}
+	if len(got.Interfaces) != 1 || got.Interfaces[0].IfType != 6 {
+		t.Fatalf("if_type mismatch after create: %+v", got.Interfaces)
+	}
+
+	got.DynamicInterfacesEnabled = nil
+	got.DynamicInterfaceRegex = ""
+	got.MaxInterfaceSeries = 0
+	if err := repo.Update(got); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	cleared, err := repo.GetByID(device.ID)
+	if err != nil {
+		t.Fatalf("GetByID after clear: %v", err)
+	}
+	if cleared.DynamicInterfacesEnabled != nil || cleared.DynamicInterfaceRegex != "" || cleared.MaxInterfaceSeries != 0 {
+		t.Fatalf("policy mismatch after clear: %+v", cleared)
+	}
 }

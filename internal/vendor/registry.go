@@ -318,6 +318,9 @@ func (r *Registry) ResolveOperationalOIDs(vendorName string) OperationalOIDs {
 		if cfg.SNMP.Operational.SysUpTimeOID != "" {
 			result.SysUpTimeOID = cfg.SNMP.Operational.SysUpTimeOID
 		}
+		if cfg.SNMP.Operational.HrSystemUptimeOID != "" {
+			result.HrSystemUptimeOID = cfg.SNMP.Operational.HrSystemUptimeOID
+		}
 		if cfg.SNMP.Operational.IfOperStatusOID != "" {
 			result.IfOperStatusOID = cfg.SNMP.Operational.IfOperStatusOID
 		}
@@ -333,20 +336,48 @@ func (r *Registry) ResolvePerformanceOIDs(vendorName string) PerformanceOIDs {
 	defer r.mu.RUnlock()
 	result := r.fallback.SNMP.Performance
 	if cfg := r.getByName(vendorName); cfg != nil {
-		if cfg.SNMP.Performance.CPUOID != "" {
-			result.CPUOID = cfg.SNMP.Performance.CPUOID
+		p := cfg.SNMP.Performance
+		if p.CPUOID != "" {
+			result.CPUOID = p.CPUOID
 		}
-		if cfg.SNMP.Performance.MemoryUsedOID != "" {
-			result.MemoryUsedOID = cfg.SNMP.Performance.MemoryUsedOID
+		if p.MemoryUsedOID != "" {
+			result.MemoryUsedOID = p.MemoryUsedOID
 		}
-		if cfg.SNMP.Performance.MemoryTotalOID != "" {
-			result.MemoryTotalOID = cfg.SNMP.Performance.MemoryTotalOID
+		if p.MemoryTotalOID != "" {
+			result.MemoryTotalOID = p.MemoryTotalOID
 		}
-		if cfg.SNMP.Performance.TemperatureOID != "" {
-			result.TemperatureOID = cfg.SNMP.Performance.TemperatureOID
+		if p.TemperatureOID != "" {
+			result.TemperatureOID = p.TemperatureOID
 		}
-		if cfg.SNMP.Performance.TemperatureScale != 0 {
-			result.TemperatureScale = cfg.SNMP.Performance.TemperatureScale
+		if p.TemperatureScale != 0 {
+			result.TemperatureScale = p.TemperatureScale
+		}
+		if p.VoltageOID != "" {
+			result.VoltageOID = p.VoltageOID
+		}
+		if p.VoltageScale != 0 {
+			result.VoltageScale = p.VoltageScale
+		}
+		if p.GaugeTableNameOID != "" {
+			result.GaugeTableNameOID = p.GaugeTableNameOID
+		}
+		if p.GaugeTableValueOID != "" {
+			result.GaugeTableValueOID = p.GaugeTableValueOID
+		}
+		if p.GaugeTableUnitOID != "" {
+			result.GaugeTableUnitOID = p.GaugeTableUnitOID
+		}
+		if p.InterfaceStatsNameOID != "" {
+			result.InterfaceStatsNameOID = p.InterfaceStatsNameOID
+		}
+		if p.InterfaceStatsLinkDownsOID != "" {
+			result.InterfaceStatsLinkDownsOID = p.InterfaceStatsLinkDownsOID
+		}
+		if p.InterfaceStatsRxFCSErrorOID != "" {
+			result.InterfaceStatsRxFCSErrorOID = p.InterfaceStatsRxFCSErrorOID
+		}
+		if p.InterfaceStatsTxFCSErrorOID != "" {
+			result.InterfaceStatsTxFCSErrorOID = p.InterfaceStatsTxFCSErrorOID
 		}
 	}
 	return result

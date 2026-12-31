@@ -1,0 +1,726 @@
+{
+  "uid": "builtin-device-operations",
+  "title": "Device / MikroTik Operations",
+  "description": "Operational device telemetry, system resources, physical and PPPoE traffic, and interface health using canonical Theia SNMP metrics.",
+  "folder": "Built-in",
+  "tags": [
+    "builtin",
+    "device",
+    "mikrotik",
+    "snmp",
+    "operations"
+  ],
+  "is_builtin": true,
+  "builtin_version": 1,
+  "required_permission": "",
+  "schema_version": 1,
+  "spec": {
+    "time_range": {
+      "from": "now-1h",
+      "to": "now"
+    },
+    "refresh": "30s",
+    "timezone": "browser",
+    "variables": [
+      {
+        "name": "datasource",
+        "label": "Metrics Datasource",
+        "type": "datasource",
+        "datasource_kind": "metrics"
+      },
+      {
+        "name": "device_id",
+        "label": "Device",
+        "type": "topology",
+        "topology_source": "device"
+      }
+    ],
+    "panels": [
+      {
+        "id": "100",
+        "type": "row",
+        "title": "Device Overview",
+        "description": "Current device identity, hardware platform, software version, uptime, and environment.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 0, "w": 24, "h": 1 }
+      },
+      {
+        "id": "101",
+        "type": "stat",
+        "title": "Identity",
+        "description": "Administrative system identity reported by theia_device_info.",
+        "grid_pos": { "x": 0, "y": 1, "w": 5, "h": 4 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_device_info{device_id=\"$device_id\"}",
+            "instant": true,
+            "legend_format": "{{sys_name}}"
+          }
+        ],
+        "options": {
+          "text_mode": "name",
+          "label_field": "sys_name",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "102",
+        "type": "stat",
+        "title": "Hardware",
+        "description": "Device hardware model reported by theia_device_info.",
+        "grid_pos": { "x": 5, "y": 1, "w": 5, "h": 4 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_device_info{device_id=\"$device_id\"}",
+            "instant": true,
+            "legend_format": "{{hardware_model}}"
+          }
+        ],
+        "options": {
+          "text_mode": "name",
+          "label_field": "hardware_model",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          },
+          "transformations": [
+            {
+              "id": "renameByRegex",
+              "options": {
+                "regex": "RouterOS\\s+(.*)",
+                "renamePattern": "$1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "103",
+        "type": "stat",
+        "title": "OS Version",
+        "description": "Operating system or firmware version reported by theia_device_info.",
+        "grid_pos": { "x": 10, "y": 1, "w": 4, "h": 4 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_device_info{device_id=\"$device_id\"}",
+            "instant": true,
+            "legend_format": "{{os_version}}"
+          }
+        ],
+        "options": {
+          "text_mode": "name",
+          "label_field": "os_version",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "104",
+        "type": "stat",
+        "title": "Uptime",
+        "description": "Device uptime reported by theia_device_uptime_seconds.",
+        "grid_pos": { "x": 14, "y": 1, "w": 4, "h": 4 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_device_uptime_seconds{device_id=\"$device_id\"}",
+            "instant": true,
+            "legend_format": "Uptime"
+          }
+        ],
+        "options": {
+          "unit": "dtdhms",
+          "text_mode": "value",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "105",
+        "type": "gauge",
+        "title": "Temperature",
+        "description": "Current device temperature reported by theia_device_temperature_celsius.",
+        "grid_pos": { "x": 18, "y": 1, "w": 3, "h": 4 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_device_temperature_celsius{device_id=\"$device_id\"}",
+            "instant": true,
+            "legend_format": "Temperature"
+          }
+        ],
+        "options": {
+          "unit": "celsius",
+          "min": 0,
+          "max": 100,
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" },
+              { "value": 70, "color": "yellow" },
+              { "value": 85, "color": "red" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "106",
+        "type": "stat",
+        "title": "Input Voltage",
+        "description": "Current device input voltage reported by theia_device_voltage_volts.",
+        "grid_pos": { "x": 21, "y": 1, "w": 3, "h": 4 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_device_voltage_volts{device_id=\"$device_id\"}",
+            "instant": true,
+            "legend_format": "Voltage"
+          }
+        ],
+        "options": {
+          "unit": "volt",
+          "text_mode": "auto",
+          "graph_mode": "none",
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "107",
+        "type": "row",
+        "title": "System Resources",
+        "description": "CPU, RAM, temperature, and input-voltage history for the selected device.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 5, "w": 24, "h": 1 }
+      },
+      {
+        "id": "108",
+        "type": "timeseries",
+        "title": "CPU Usage",
+        "description": "Device CPU utilization percentage over time.",
+        "grid_pos": { "x": 0, "y": 6, "w": 12, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_device_cpu_utilization_percent{device_id=\"$device_id\"}",
+            "legend_format": "CPU average"
+          }
+        ],
+        "options": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "draw_style": "line",
+          "fill_opacity": 15,
+          "line_width": 2,
+          "legend": {
+            "show": true,
+            "placement": "right",
+            "display_mode": "table",
+            "calcs": ["lastNotNull", "mean", "max"]
+          },
+          "tooltip": { "mode": "multi", "sort": "desc" },
+          "thresholds": {
+            "mode": "absolute",
+            "style": "area",
+            "steps": [
+              { "value": 0, "color": "green" },
+              { "value": 70, "color": "yellow" },
+              { "value": 90, "color": "red" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "109",
+        "type": "timeseries",
+        "title": "RAM Usage",
+        "description": "Device memory utilization percentage over time.",
+        "grid_pos": { "x": 12, "y": 6, "w": 12, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_device_memory_utilization_percent{device_id=\"$device_id\"}",
+            "legend_format": "RAM used"
+          }
+        ],
+        "options": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "draw_style": "line",
+          "fill_opacity": 15,
+          "line_width": 2,
+          "legend": {
+            "show": true,
+            "placement": "right",
+            "display_mode": "table",
+            "calcs": ["lastNotNull", "mean", "max"]
+          },
+          "tooltip": { "mode": "multi", "sort": "desc" },
+          "thresholds": {
+            "mode": "absolute",
+            "style": "area",
+            "steps": [
+              { "value": 0, "color": "green" },
+              { "value": 80, "color": "yellow" },
+              { "value": 90, "color": "red" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "110",
+        "type": "timeseries",
+        "title": "Temperature History",
+        "description": "Device temperature over time from theia_device_temperature_celsius.",
+        "grid_pos": { "x": 0, "y": 14, "w": 12, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_device_temperature_celsius{device_id=\"$device_id\"}",
+            "legend_format": "Temperature"
+          }
+        ],
+        "options": {
+          "unit": "celsius",
+          "min": 0,
+          "draw_style": "line",
+          "fill_opacity": 15,
+          "line_width": 2,
+          "legend": {
+            "show": true,
+            "placement": "right",
+            "display_mode": "table",
+            "calcs": ["lastNotNull", "mean", "max"]
+          },
+          "tooltip": { "mode": "multi", "sort": "desc" },
+          "thresholds": {
+            "mode": "absolute",
+            "style": "area",
+            "steps": [
+              { "value": 0, "color": "green" },
+              { "value": 70, "color": "yellow" },
+              { "value": 85, "color": "red" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "111",
+        "type": "timeseries",
+        "title": "Input Voltage History",
+        "description": "Device input voltage over time from theia_device_voltage_volts.",
+        "grid_pos": { "x": 12, "y": 14, "w": 12, "h": 8 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_device_voltage_volts{device_id=\"$device_id\"}",
+            "legend_format": "Voltage"
+          }
+        ],
+        "options": {
+          "unit": "volt",
+          "min": 0,
+          "draw_style": "line",
+          "fill_opacity": 15,
+          "line_width": 2,
+          "legend": {
+            "show": true,
+            "placement": "right",
+            "display_mode": "table",
+            "calcs": ["lastNotNull", "mean", "max"]
+          },
+          "tooltip": { "mode": "multi", "sort": "desc" },
+          "thresholds": {
+            "mode": "absolute",
+            "style": "off",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "112",
+        "type": "row",
+        "title": "Network Traffic",
+        "description": "Aggregate and per-interface receive/transmit rates for physical ports.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 22, "w": 24, "h": 1 }
+      },
+      {
+        "id": "113",
+        "type": "timeseries",
+        "title": "Aggregate Physical Traffic",
+        "description": "Total RX and TX rate across Ethernet and SFP interfaces.",
+        "grid_pos": { "x": 0, "y": 23, "w": 8, "h": 9 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum(rate(theia_interface_rx_bytes_total{device_id=\"$device_id\",if_name=~\"ether.*|eth.*|sfp.*\"}[$__rate_interval])) * 8",
+            "legend_format": "RX total"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "sum(rate(theia_interface_tx_bytes_total{device_id=\"$device_id\",if_name=~\"ether.*|eth.*|sfp.*\"}[$__rate_interval])) * 8",
+            "legend_format": "TX total"
+          }
+        ],
+        "options": {
+          "unit": "bps",
+          "min": 0,
+          "draw_style": "line",
+          "fill_opacity": 15,
+          "line_width": 2,
+          "legend": {
+            "show": true,
+            "placement": "right",
+            "display_mode": "table",
+            "calcs": ["lastNotNull", "mean", "max"]
+          },
+          "tooltip": { "mode": "multi", "sort": "desc" }
+        }
+      },
+      {
+        "id": "114",
+        "type": "timeseries",
+        "title": "Per-Interface Physical Traffic",
+        "description": "RX and TX rates for each Ethernet or SFP interface.",
+        "grid_pos": { "x": 8, "y": 23, "w": 16, "h": 9 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "rate(theia_interface_rx_bytes_total{device_id=\"$device_id\",if_name=~\"ether.*|eth.*|sfp.*\"}[$__rate_interval]) * 8",
+            "legend_format": "RX | {{if_name}}"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "rate(theia_interface_tx_bytes_total{device_id=\"$device_id\",if_name=~\"ether.*|eth.*|sfp.*\"}[$__rate_interval]) * 8",
+            "legend_format": "TX | {{if_name}}"
+          }
+        ],
+        "options": {
+          "unit": "bps",
+          "min": 0,
+          "draw_style": "line",
+          "fill_opacity": 15,
+          "line_width": 2,
+          "legend": {
+            "show": true,
+            "placement": "right",
+            "display_mode": "table",
+            "calcs": ["lastNotNull", "mean", "max"]
+          },
+          "tooltip": { "mode": "multi", "sort": "desc" }
+        }
+      },
+      {
+        "id": "115",
+        "type": "row",
+        "title": "Client Traffic",
+        "description": "Subscriber-facing PPPoE download and upload rates by client interface.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 32, "w": 24, "h": 1 }
+      },
+      {
+        "id": "116",
+        "type": "timeseries",
+        "title": "PPPoE Client Download",
+        "description": "Router egress rate (TX) per PPPoE interface, representing subscriber download traffic.",
+        "grid_pos": { "x": 0, "y": 33, "w": 12, "h": 9 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (if_name, device_id) (rate(theia_interface_tx_bytes_total{device_id=\"$device_id\",if_name=~\"<pppoe-.*>\"}[$__rate_interval])) * 8",
+            "legend_format": "Download | {{if_name}}"
+          }
+        ],
+        "options": {
+          "unit": "bps",
+          "min": 0,
+          "draw_style": "line",
+          "fill_opacity": 15,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "table",
+            "calcs": ["mean", "max", "min"]
+          },
+          "tooltip": { "mode": "single", "sort": "none" }
+        }
+      },
+      {
+        "id": "117",
+        "type": "timeseries",
+        "title": "PPPoE Client Upload",
+        "description": "Router ingress rate (RX) per PPPoE interface, representing subscriber upload traffic.",
+        "grid_pos": { "x": 12, "y": 33, "w": 12, "h": 9 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "sum by (if_name, device_id) (rate(theia_interface_rx_bytes_total{device_id=\"$device_id\",if_name=~\"<pppoe-.*>\"}[$__rate_interval])) * 8",
+            "legend_format": "Upload | {{if_name}}"
+          }
+        ],
+        "options": {
+          "unit": "bps",
+          "min": 0,
+          "draw_style": "line",
+          "fill_opacity": 15,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "bottom",
+            "display_mode": "table",
+            "calcs": ["mean", "max", "min"]
+          },
+          "tooltip": { "mode": "single", "sort": "none" }
+        }
+      },
+      {
+        "id": "118",
+        "type": "row",
+        "title": "Interface Health",
+        "description": "Operational state, negotiated capacity, link changes, and frame errors.",
+        "collapsed": false,
+        "grid_pos": { "x": 0, "y": 42, "w": 24, "h": 1 }
+      },
+      {
+        "id": "119",
+        "type": "state-timeline",
+        "title": "Ethernet Port Status",
+        "description": "Operational state history for Ethernet and SFP interfaces using RFC 2863 status codes 1..7.",
+        "grid_pos": { "x": 0, "y": 43, "w": 12, "h": 9 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "theia_interface_oper_status{device_id=\"$device_id\",if_name=~\"ether.*|eth.*|sfp.*\"}",
+            "legend_format": "{{if_name}}"
+          }
+        ],
+        "options": {
+          "min": 1,
+          "max": 7,
+          "fill_opacity": 50,
+          "line_width": 2,
+          "merge_values": true,
+          "row_height": 0.85,
+          "legend": {
+            "show": false,
+            "placement": "bottom",
+            "display_mode": "list"
+          },
+          "tooltip": { "mode": "single", "sort": "none" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 1, "color": "green" },
+              { "value": 2, "color": "red" },
+              { "value": 3, "color": "yellow" },
+              { "value": 4, "color": "gray" },
+              { "value": 5, "color": "yellow" },
+              { "value": 6, "color": "gray" },
+              { "value": 7, "color": "red" }
+            ]
+          },
+          "value_mappings": [
+            { "type": "value", "match": "1", "text": "Up", "color": "green" },
+            { "type": "value", "match": "2", "text": "Down", "color": "red" },
+            { "type": "value", "match": "3", "text": "Testing", "color": "yellow" },
+            { "type": "value", "match": "4", "text": "Unknown", "color": "gray" },
+            { "type": "value", "match": "5", "text": "Dormant", "color": "yellow" },
+            { "type": "value", "match": "6", "text": "NotPresent", "color": "gray" },
+            { "type": "value", "match": "7", "text": "LowerLayerDown", "color": "red" }
+          ]
+        }
+      },
+      {
+        "id": "120",
+        "type": "table",
+        "title": "Negotiated Ethernet Capacity",
+        "description": "Current negotiated capacity in Mbit/s for Ethernet and SFP interfaces that are operationally up.",
+        "grid_pos": { "x": 12, "y": 43, "w": 12, "h": 9 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "(theia_interface_speed_bps{device_id=\"$device_id\",if_name=~\"ether.*|eth.*|sfp.*\"} / 1e6) and on(device_id, if_name) (theia_interface_oper_status{device_id=\"$device_id\"} == 1)",
+            "instant": true,
+            "format": "table",
+            "legend_format": "{{if_name}}"
+          }
+        ],
+        "options": {
+          "unit": "Mbits",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" }
+            ]
+          },
+          "transformations": [
+            { "id": "seriesToRows", "options": {} },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true,
+                  "device_id": true,
+                  "hostname": true,
+                  "ip": true,
+                  "vendor": true,
+                  "if_type": true
+                },
+                "renameByName": {
+                  "if_name": "Interface",
+                  "Value": "Rate"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "121",
+        "type": "gauge",
+        "title": "Ethernet Ports: Link Downs (Selected Range)",
+        "description": "Total interface link-down events across the selected dashboard time range.",
+        "grid_pos": { "x": 0, "y": 52, "w": 12, "h": 9 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "increase(theia_interface_link_downs_total{device_id=\"$device_id\",if_name!~\"<.*>\"}[$__range])",
+            "instant": true,
+            "legend_format": "{{if_name}}"
+          }
+        ],
+        "options": {
+          "decimals": 0,
+          "min": 0,
+          "reduce_calc": "lastNotNull",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "value": 0, "color": "green" },
+              { "value": 1, "color": "red" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "122",
+        "type": "timeseries",
+        "title": "Ethernet Ports: FCS Errors",
+        "description": "RX and TX frame-check-sequence errors observed in each sampling interval.",
+        "grid_pos": { "x": 12, "y": 52, "w": 12, "h": 9 },
+        "datasource_uid": "$datasource",
+        "targets": [
+          {
+            "ref_id": "A",
+            "kind": "metrics",
+            "expr": "increase(theia_interface_rx_fcs_errors_total{device_id=\"$device_id\",if_name=~\"ether.*|sfp.*|wlan.*|eth.*\"}[$__rate_interval])",
+            "legend_format": "{{if_name}} (RX)"
+          },
+          {
+            "ref_id": "B",
+            "kind": "metrics",
+            "expr": "increase(theia_interface_tx_fcs_errors_total{device_id=\"$device_id\",if_name=~\"ether.*|sfp.*|wlan.*|eth.*\"}[$__rate_interval])",
+            "legend_format": "{{if_name}} (TX)"
+          }
+        ],
+        "options": {
+          "decimals": 0,
+          "draw_style": "bars",
+          "bar_alignment": -1,
+          "fill_opacity": 100,
+          "line_width": 1,
+          "legend": {
+            "show": true,
+            "placement": "right",
+            "display_mode": "table",
+            "calcs": ["sum"]
+          },
+          "tooltip": { "mode": "multi", "sort": "none" },
+          "thresholds": {
+            "mode": "absolute",
+            "style": "off",
+            "steps": [
+              { "value": 0, "color": "green" },
+              { "value": 1, "color": "red" }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

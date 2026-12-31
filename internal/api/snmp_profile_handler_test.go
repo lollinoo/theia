@@ -751,3 +751,151 @@ func TestSNMPProfile_NameExactly255_201(t *testing.T) {
 		t.Fatalf("expected 201 for name exactly 255 chars, got %d; body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSNMPProfileHandler_DynamicInterfacePolicyCRUD(t *testing.T) {
+	repo := newMockSNMPProfileRepo()
+	h := NewSNMPProfileHandler(repo)
+
+	createBody := `{
+		"name":"edge-profile",
+		"description":"dynamic policy test",
+		"dynamic_interfaces_enabled":true,
+		"dynamic_interface_regex":"  ^l2tp-.*  ",
+		"max_interface_series":300,
+		"snmp":{"version":"2c","community":"public"}
+	}`
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/snmp-profiles", strings.NewReader(createBody))
+	createRec := httptest.NewRecorder()
+	h.HandleCreate(createRec, createReq)
+
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201; body=%s", createRec.Code, createRec.Body.String())
+	}
+	var createResp struct {
+		Data snmpProfileResponse `json:"data"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &createResp); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	if !createResp.Data.DynamicInterfacesEnabled || createResp.Data.DynamicInterfaceRegex != "^l2tp-.*" || createResp.Data.MaxInterfaceSeries != 300 {
+		t.Fatalf("create policy = %+v", createResp.Data)
+	}
+
+	// Verify GET returns the policy fields.
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/snmp-profiles/"+createResp.Data.ID, nil)
+	getRec := httptest.NewRecorder()
+	h.HandleGet(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get status = %d, want 200; body=%s", getRec.Code, getRec.Body.String())
+	}
+	var getResp struct {
+		Data snmpProfileResponse `json:"data"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &getResp); err != nil {
+		t.Fatalf("decode get response: %v", err)
+	}
+	if !getResp.Data.DynamicInterfacesEnabled || getResp.Data.DynamicInterfaceRegex != "^l2tp-.*" || getResp.Data.MaxInterfaceSeries != 300 {
+		t.Fatalf("get policy = %+v", getResp.Data)
+	}
+
+	// Verify LIST returns the policy fields.
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/snmp-profiles", nil)
+	listRec := httptest.NewRecorder()
+	h.HandleList(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want 200; body=%s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		Data []snmpProfileResponse `json:"data"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+	if len(listResp.Data) != 1 || !listResp.Data[0].DynamicInterfacesEnabled || listResp.Data[0].DynamicInterfaceRegex != "^l2tp-.*" || listResp.Data[0].MaxInterfaceSeries != 300 {
+		t.Fatalf("list policy = %+v", listResp.Data)
+	}
+
+	// Verify UPDATE modifies and can clear the policy back to defaults.
+	updateBody := `{
+		"name":"edge-profile",
+		"dynamic_interfaces_enabled":false,
+		"dynamic_interface_regex":"",
+		"max_interface_series":0,
+		"snmp":{"version":"2c"}
+	}`
+	updateReq := httptest.NewRequest(http.MethodPut, "/api/v1/snmp-profiles/"+createResp.Data.ID, strings.NewReader(updateBody))
+	updateRec := httptest.NewRecorder()
+	h.HandleUpdate(updateRec, updateReq)
+	if updateRec.Code != http.StatusOK {
+		t.Fatalf("update status = %d, want 200; body=%s", updateRec.Code, updateRec.Body.String())
+	}
+	var updateResp struct {
+		Data snmpProfileResponse `json:"data"`
+	}
+	if err := json.Unmarshal(updateRec.Body.Bytes(), &updateResp); err != nil {
+		t.Fatalf("decode update response: %v", err)
+	}
+	if updateResp.Data.DynamicInterfacesEnabled || updateResp.Data.DynamicInterfaceRegex != "" || updateResp.Data.MaxInterfaceSeries != 0 {
+		t.Fatalf("update policy = %+v", updateResp.Data)
+	}
+}
+
+func TestSNMPProfileHandler_DynamicInterfacePolicyValidation_400(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{
+			name:    "invalid regex",
+			body:    `{"name":"p","dynamic_interface_regex":"[bad","snmp":{"version":"2c","community":"public"}}`,
+			wantErr: "invalid dynamic_interface_regex",
+		},
+		{
+			name:    "regex over 256 chars",
+			body:    fmt.Sprintf(`{"name":"p","dynamic_interface_regex":"%s","snmp":{"version":"2c","community":"public"}}`, strings.Repeat("x", 257)),
+			wantErr: "dynamic_interface_regex too long",
+		},
+		{
+			name:    "negative max_interface_series",
+			body:    `{"name":"p","max_interface_series":-1,"snmp":{"version":"2c","community":"public"}}`,
+			wantErr: "max_interface_series must be between 0 and 4096",
+		},
+		{
+			name:    "max_interface_series above hard max",
+			body:    fmt.Sprintf(`{"name":"p","max_interface_series":%d,"snmp":{"version":"2c","community":"public"}}`, domain.HardMaxInterfaceSeries+1),
+			wantErr: "max_interface_series must be between 0 and 4096",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run("create "+tt.name, func(t *testing.T) {
+			repo := newMockSNMPProfileRepo()
+			h := NewSNMPProfileHandler(repo)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/snmp-profiles", strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+			h.HandleCreate(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), tt.wantErr) {
+				t.Fatalf("body = %s, want error containing %q", rec.Body.String(), tt.wantErr)
+			}
+		})
+
+		t.Run("update "+tt.name, func(t *testing.T) {
+			repo := newMockSNMPProfileRepo()
+			id := seedV2cProfile(t, repo)
+			h := NewSNMPProfileHandler(repo)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/snmp-profiles/"+id.String(), strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+			h.HandleUpdate(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), tt.wantErr) {
+				t.Fatalf("body = %s, want error containing %q", rec.Body.String(), tt.wantErr)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ package snmp
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -54,6 +55,7 @@ const (
 
 	// OIDs for live device metrics (HOST-RESOURCES-MIB, ENTITY-SENSOR-MIB)
 	OidSysUpTime           = ".1.3.6.1.2.1.1.3.0"
+	OidHrSystemUptime      = ".1.3.6.1.2.1.25.1.1.0"
 	OidHrProcessorLoad     = ".1.3.6.1.2.1.25.3.3.1.2"
 	OidHrStorageType       = ".1.3.6.1.2.1.25.2.3.1.2"
 	OidHrStorageAllocUnits = ".1.3.6.1.2.1.25.2.3.1.4"
@@ -72,6 +74,13 @@ type InterfaceCounter struct {
 	OutOctets uint64
 }
 
+// InterfaceOperStatus holds the normalized operational status label and raw
+// RFC 2863 ifOperStatus integer code (1..7, or 0 when out of range).
+type InterfaceOperStatus struct {
+	Status string
+	Code   int
+}
+
 // PollOperationalStatus collects sysUpTime and per-interface ifOperStatus
 // values using vendor-resolved operational OIDs. Missing fields remain partial;
 // a poll fails only when no usable uptime or interface status data is returned.
@@ -82,6 +91,23 @@ func PollOperationalStatus(client ClientInterface, operationalOIDs vendor.Operat
 // PollOperationalStatusWithInterfaces collects operational status while using
 // cached ifIndex mappings when static discovery has already populated them.
 func PollOperationalStatusWithInterfaces(client ClientInterface, operationalOIDs vendor.OperationalOIDs, interfaces []domain.Interface) (uptimeSecs *float64, statuses map[string]string, err error) {
+	uptimeSecs, detailed, err := PollOperationalStatusDetailedWithInterfaces(client, operationalOIDs, interfaces)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(detailed) > 0 {
+		statuses = make(map[string]string, len(detailed))
+		for ifName, entry := range detailed {
+			statuses[ifName] = entry.Status
+		}
+	}
+	return uptimeSecs, statuses, nil
+}
+
+// PollOperationalStatusDetailedWithInterfaces collects operational status
+// including raw RFC 2863 ifOperStatus integer codes (1..7) while using cached
+// ifIndex mappings when static discovery has already populated them.
+func PollOperationalStatusDetailedWithInterfaces(client ClientInterface, operationalOIDs vendor.OperationalOIDs, interfaces []domain.Interface) (uptimeSecs *float64, statuses map[string]InterfaceOperStatus, err error) {
 	uptimeOID := operationalOIDs.SysUpTimeOID
 	if uptimeOID == "" {
 		uptimeOID = OidSysUpTime
@@ -92,19 +118,7 @@ func PollOperationalStatusWithInterfaces(client ClientInterface, operationalOIDs
 		statusOID = OidIfOperStatus
 	}
 
-	pdus, uptimeErr := client.Get([]string{uptimeOID})
-	if uptimeErr == nil {
-		for _, pdu := range pdus {
-			if pdu.Name != uptimeOID {
-				continue
-			}
-			if v := uint32FromPDU(pdu); v > 0 {
-				secs := float64(v) / 100.0
-				uptimeSecs = &secs
-				break
-			}
-		}
-	}
+	uptimeSecs, uptimeErr := pollUptimeSecs(client, operationalOIDs.HrSystemUptimeOID, uptimeOID)
 
 	ifNames := interfaceNamesByIndex(interfaces)
 	if len(ifNames) == 0 {
@@ -121,9 +135,12 @@ func PollOperationalStatusWithInterfaces(client ClientInterface, operationalOIDs
 			return nil
 		}
 		if statuses == nil {
-			statuses = make(map[string]string)
+			statuses = make(map[string]InterfaceOperStatus)
 		}
-		statuses[ifName] = statusString(pdu.Value)
+		statuses[ifName] = InterfaceOperStatus{
+			Status: statusString(pdu.Value),
+			Code:   operStatusCodeFromPDU(pdu),
+		}
 		return nil
 	})
 
@@ -137,6 +154,14 @@ func PollOperationalStatusWithInterfaces(client ClientInterface, operationalOIDs
 	}
 
 	return uptimeSecs, statuses, nil
+}
+
+func operStatusCodeFromPDU(pdu gosnmp.SnmpPDU) int {
+	v, ok := signedInt64FromPDU(pdu)
+	if !ok || v < 1 || v > 7 {
+		return 0
+	}
+	return int(v)
 }
 
 // PollInterfaceCounters walks ifHCInOctets and ifHCOutOctets (64-bit counters)
@@ -445,6 +470,11 @@ func discoverInterfaces(client ClientInterface) []domain.Interface {
 		iface.IfDescr = stringFromPDU(pdu)
 		if iface.IfName == "" {
 			iface.IfName = iface.IfDescr
+		}
+	})
+	walkInterfaceColumn(client, OidIfType, func(index int, pdu gosnmp.SnmpPDU) {
+		if v, ok := signedInt64FromPDU(pdu); ok && v > 0 {
+			ensureDiscoveredInterface(ifMap, index).IfType = int(v)
 		}
 	})
 	walkInterfaceColumn(client, OidIfSpeed, func(index int, pdu gosnmp.SnmpPDU) {
@@ -889,22 +919,49 @@ func PollDeviceMetrics(client ClientInterface, perfOIDs vendor.PerformanceOIDs) 
 	return
 }
 
+// DeviceHealthMetrics holds detailed hardware health metrics from one SNMP poll.
+type DeviceHealthMetrics struct {
+	CPUPercent   *float64
+	MemPercent   *float64
+	TempCelsius  *float64
+	VoltageVolts *float64
+	Sensors      []domain.DeviceSensor
+}
+
+// InterfaceVendorStats holds optional vendor-specific per-interface counters
+// (for example MikroTik mtxrInterfaceStatsTable).
+type InterfaceVendorStats struct {
+	IfName     string
+	LinkDowns  *uint64
+	RxFCSError *uint64
+	TxFCSError *uint64
+}
+
 // PollDeviceHealthMetrics collects low-priority CPU, memory, and temperature
 // metrics. Static polling owns these table walks so the fast performance lane
 // can focus on uptime and interface counters.
 func PollDeviceHealthMetrics(client ClientInterface, perfOIDs vendor.PerformanceOIDs) (cpuPercent, memPercent, tempCelsius *float64) {
+	health := PollDeviceHealthMetricsDetailed(client, perfOIDs)
+	return health.CPUPercent, health.MemPercent, health.TempCelsius
+}
+
+// PollDeviceHealthMetricsDetailed collects CPU, memory, scalar temperature and
+// voltage (RouterOS v6), mtxrGaugeTable sensors (RouterOS v7), and
+// ENTITY-SENSOR-MIB fallback temperature readings.
+func PollDeviceHealthMetricsDetailed(client ClientInterface, perfOIDs vendor.PerformanceOIDs) DeviceHealthMetrics {
+	var health DeviceHealthMetrics
+
 	// CPU — average of all hrProcessorLoad entries (one per CPU core)
-	cpuOID := OidHrProcessorLoad
-	if perfOIDs.CPUOID != "" {
-		cpuOID = perfOIDs.CPUOID
+	cpuOID := strings.TrimSpace(perfOIDs.CPUOID)
+	if cpuOID == "" {
+		cpuOID = OidHrProcessorLoad
 	}
 	if pdus, _ := client.BulkWalk(cpuOID); len(pdus) > 0 {
 		var sum float64
 		count := 0
 		for _, pdu := range pdus {
 			if matchOIDColumn(pdu.Name, cpuOID) {
-				v := int64FromPDU(pdu)
-				if v >= 0 {
+				if v, ok := signedInt64FromPDU(pdu); ok && v >= 0 {
 					sum += float64(v)
 					count++
 				}
@@ -912,34 +969,309 @@ func PollDeviceHealthMetrics(client ClientInterface, perfOIDs vendor.Performance
 		}
 		if count > 0 {
 			avg := sum / float64(count)
-			cpuPercent = &avg
+			health.CPUPercent = &avg
 		}
 	}
 
-	memPercent = pollMemoryPercent(client)
+	health.MemPercent = pollMemoryPercent(client)
 
-	tempOID := perfOIDs.TemperatureOID
-	tempScale := perfOIDs.TemperatureScale
-	if tempOID != "" {
+	if tempOID := strings.TrimSpace(perfOIDs.TemperatureOID); tempOID != "" {
 		if pdus, err := client.Get([]string{tempOID}); err == nil {
 			for _, pdu := range pdus {
-				if pdu.Name == tempOID {
-					if v := int64FromPDU(pdu); v > 0 {
-						c := float64(v)
-						if tempScale > 0 {
-							c *= tempScale
-						}
-						tempCelsius = &c
+				if !sameOID(pdu.Name, tempOID) {
+					continue
+				}
+				if v, ok := signedInt64FromPDU(pdu); ok {
+					c := float64(v)
+					if perfOIDs.TemperatureScale > 0 {
+						c *= perfOIDs.TemperatureScale
 					}
+					health.TempCelsius = &c
+					break
 				}
 			}
 		}
 	}
-	if tempCelsius == nil {
-		tempCelsius = pollEntitySensorTemp(client)
+
+	if voltageOID := strings.TrimSpace(perfOIDs.VoltageOID); voltageOID != "" {
+		if pdus, err := client.Get([]string{voltageOID}); err == nil {
+			for _, pdu := range pdus {
+				if !sameOID(pdu.Name, voltageOID) {
+					continue
+				}
+				if v, ok := signedInt64FromPDU(pdu); ok && v > 0 {
+					volts := float64(v)
+					if perfOIDs.VoltageScale > 0 {
+						volts *= perfOIDs.VoltageScale
+					}
+					health.VoltageVolts = &volts
+					break
+				}
+			}
+		}
 	}
 
-	return
+	gaugeNameOID := strings.TrimSpace(perfOIDs.GaugeTableNameOID)
+	gaugeValueOID := strings.TrimSpace(perfOIDs.GaugeTableValueOID)
+	gaugeUnitOID := strings.TrimSpace(perfOIDs.GaugeTableUnitOID)
+	if (health.TempCelsius == nil || health.VoltageVolts == nil) && gaugeNameOID != "" && gaugeValueOID != "" && gaugeUnitOID != "" {
+		health.Sensors = pollGaugeTableSensors(client, gaugeNameOID, gaugeValueOID, gaugeUnitOID)
+		if health.TempCelsius == nil {
+			health.TempCelsius = maxCelsiusSensor(health.Sensors)
+		}
+		if health.VoltageVolts == nil {
+			health.VoltageVolts = preferredVoltageSensor(health.Sensors)
+		}
+	}
+
+	if health.TempCelsius == nil {
+		health.TempCelsius = pollEntitySensorTemp(client)
+	}
+
+	return health
+}
+
+func pollGaugeTableSensors(client ClientInterface, nameOID, valueOID, unitOID string) []domain.DeviceSensor {
+	names := make(map[int]string)
+	_ = VisitBulkWalk(client, nameOID, func(pdu gosnmp.SnmpPDU) error {
+		if isAbsentPDUType(pdu.Type) {
+			return nil
+		}
+		if idx := lastOIDIndex(pdu.Name, nameOID); idx >= 0 {
+			if name := strings.TrimSpace(stringFromPDU(pdu)); name != "" {
+				names[idx] = name
+			}
+		}
+		return nil
+	})
+	if len(names) == 0 {
+		return nil
+	}
+
+	vals := make(map[int]int64, len(names))
+	_ = VisitBulkWalk(client, valueOID, func(pdu gosnmp.SnmpPDU) error {
+		if idx := lastOIDIndex(pdu.Name, valueOID); idx >= 0 {
+			if v, ok := signedInt64FromPDU(pdu); ok {
+				vals[idx] = v
+			}
+		}
+		return nil
+	})
+
+	units := make(map[int]int64, len(names))
+	_ = VisitBulkWalk(client, unitOID, func(pdu gosnmp.SnmpPDU) error {
+		if idx := lastOIDIndex(pdu.Name, unitOID); idx >= 0 {
+			if u, ok := signedInt64FromPDU(pdu); ok {
+				units[idx] = u
+			}
+		}
+		return nil
+	})
+
+	indices := make([]int, 0, len(names))
+	for idx := range names {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+
+	sensors := make([]domain.DeviceSensor, 0, len(indices))
+	for _, idx := range indices {
+		rawVal, hasVal := vals[idx]
+		unitCode, hasUnit := units[idx]
+		if !hasVal || !hasUnit {
+			continue
+		}
+		unitName, scale, ok := mapGaugeSensorUnit(unitCode)
+		if !ok {
+			continue
+		}
+		sensors = append(sensors, domain.DeviceSensor{
+			Name:  names[idx],
+			Unit:  unitName,
+			Value: float64(rawVal) * scale,
+		})
+	}
+	if len(sensors) == 0 {
+		return nil
+	}
+	return sensors
+}
+
+func mapGaugeSensorUnit(code int64) (string, float64, bool) {
+	switch code {
+	case 1:
+		return "celsius", 1.0, true
+	case 2:
+		return "rpm", 1.0, true
+	case 3:
+		return "volts", 0.1, true
+	case 4:
+		return "amps", 0.1, true
+	case 5:
+		return "watts", 0.1, true
+	case 6:
+		return "status", 1.0, true
+	default:
+		return "", 0, false
+	}
+}
+
+func maxCelsiusSensor(sensors []domain.DeviceSensor) *float64 {
+	var maxTemp *float64
+	for _, sensor := range sensors {
+		if sensor.Unit != "celsius" {
+			continue
+		}
+		v := sensor.Value
+		if maxTemp == nil || v > *maxTemp {
+			maxTemp = &v
+		}
+	}
+	return maxTemp
+}
+
+func preferredVoltageSensor(sensors []domain.DeviceSensor) *float64 {
+	var named *float64
+	var maxVolts *float64
+	for _, sensor := range sensors {
+		if sensor.Unit != "volts" || sensor.Value <= 0 {
+			continue
+		}
+		v := sensor.Value
+		if strings.EqualFold(strings.TrimSpace(sensor.Name), "voltage") {
+			named = &v
+			break
+		}
+		if maxVolts == nil || v > *maxVolts {
+			maxVolts = &v
+		}
+	}
+	if named != nil {
+		return named
+	}
+	return maxVolts
+}
+
+// PollVendorInterfaceStats walks vendor-specific interface statistics tables
+// (such as MikroTik mtxrInterfaceStatsTable), exiting early when the name
+// column is empty.
+func PollVendorInterfaceStats(client ClientInterface, perfOIDs vendor.PerformanceOIDs) []InterfaceVendorStats {
+	nameOID := strings.TrimSpace(perfOIDs.InterfaceStatsNameOID)
+	linkDownsOID := strings.TrimSpace(perfOIDs.InterfaceStatsLinkDownsOID)
+	rxFCSOID := strings.TrimSpace(perfOIDs.InterfaceStatsRxFCSErrorOID)
+	txFCSOID := strings.TrimSpace(perfOIDs.InterfaceStatsTxFCSErrorOID)
+	if nameOID == "" || (linkDownsOID == "" && rxFCSOID == "" && txFCSOID == "") {
+		return nil
+	}
+
+	rowNames := make(map[int]string)
+	_ = VisitBulkWalk(client, nameOID, func(pdu gosnmp.SnmpPDU) error {
+		if isAbsentPDUType(pdu.Type) {
+			return nil
+		}
+		if idx := lastOIDIndex(pdu.Name, nameOID); idx >= 0 {
+			if name := strings.TrimSpace(stringFromPDU(pdu)); name != "" {
+				rowNames[idx] = name
+			}
+		}
+		return nil
+	})
+	if len(rowNames) == 0 {
+		return nil
+	}
+
+	linkDowns := walkOptionalUint64Column(client, linkDownsOID)
+	rxFCS := walkOptionalUint64Column(client, rxFCSOID)
+	txFCS := walkOptionalUint64Column(client, txFCSOID)
+
+	indices := make([]int, 0, len(rowNames))
+	for idx := range rowNames {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+
+	stats := make([]InterfaceVendorStats, 0, len(indices))
+	for _, idx := range indices {
+		entry := InterfaceVendorStats{IfName: rowNames[idx]}
+		if v, ok := linkDowns[idx]; ok {
+			val := v
+			entry.LinkDowns = &val
+		}
+		if v, ok := rxFCS[idx]; ok {
+			val := v
+			entry.RxFCSError = &val
+		}
+		if v, ok := txFCS[idx]; ok {
+			val := v
+			entry.TxFCSError = &val
+		}
+		if entry.LinkDowns != nil || entry.RxFCSError != nil || entry.TxFCSError != nil {
+			stats = append(stats, entry)
+		}
+	}
+	if len(stats) == 0 {
+		return nil
+	}
+	return stats
+}
+
+func walkOptionalUint64Column(client ClientInterface, columnOID string) map[int]uint64 {
+	if columnOID == "" {
+		return nil
+	}
+	values := make(map[int]uint64)
+	_ = VisitBulkWalk(client, columnOID, func(pdu gosnmp.SnmpPDU) error {
+		if idx := lastOIDIndex(pdu.Name, columnOID); idx >= 0 {
+			if v, ok := uint64FromPDUStrict(pdu); ok {
+				values[idx] = v
+			}
+		}
+		return nil
+	})
+	return values
+}
+
+// pollUptimeSecs batches hrSystemUptime and sysUpTime in a single SNMP GET
+// when both are distinct, retrying sysUpTime alone on legacy SNMPv1 noSuchName
+// errors (never retrying timeouts), and prefers hrSystemUptime over sysUpTime.
+func pollUptimeSecs(client ClientInterface, hrOID, sysOID string) (*float64, error) {
+	hrOID = strings.TrimSpace(hrOID)
+	sysOID = strings.TrimSpace(sysOID)
+	if sysOID == "" {
+		sysOID = OidSysUpTime
+	}
+
+	oids := []string{sysOID}
+	if hrOID != "" && !sameOID(hrOID, sysOID) {
+		oids = []string{hrOID, sysOID}
+	}
+
+	pdus, err := client.Get(oids)
+	if err != nil && len(oids) == 2 && strings.Contains(strings.ToLower(err.Error()), "nosuchname") {
+		pdus, err = client.Get([]string{sysOID})
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var hrSecs *float64
+	var sysSecs *float64
+	for _, pdu := range pdus {
+		v, ok := uint64FromPDUStrict(pdu)
+		if !ok || v == 0 {
+			continue
+		}
+		secs := float64(v) / 100.0
+		if hrOID != "" && sameOID(pdu.Name, hrOID) {
+			hrSecs = &secs
+		} else if sameOID(pdu.Name, sysOID) {
+			sysSecs = &secs
+		}
+	}
+	if hrSecs != nil {
+		return hrSecs, nil
+	}
+	return sysSecs, nil
 }
 
 // EssentialMetricField represents essential metric field data used by the SNMP integration.
@@ -966,14 +1298,9 @@ func PollEssentialMetrics(client ClientInterface, perfOIDs vendor.PerformanceOID
 		Memory: &EssentialMetricField{State: "missing"},
 	}
 
-	if pdus, err := client.Get([]string{OidSysUpTime}); err == nil {
-		for _, pdu := range pdus {
-			if pdu.Name == OidSysUpTime {
-				if v := uint32FromPDU(pdu); v > 0 {
-					secs := float64(v) / 100.0
-					result.Uptime = &EssentialMetricField{Value: &secs, State: "ok"}
-				}
-			}
+	if uptimeSecs, err := pollUptimeSecs(client, OidHrSystemUptime, OidSysUpTime); err == nil {
+		if uptimeSecs != nil {
+			result.Uptime = &EssentialMetricField{Value: uptimeSecs, State: "ok"}
 		}
 	} else {
 		result.Uptime = &EssentialMetricField{State: "error", Error: err.Error()}
@@ -1100,8 +1427,13 @@ func pollEntitySensorTemp(client ClientInterface) *float64 {
 	sensorTypes := make(map[int]int64)
 	for _, pdu := range bulkWalkSafe(client, OidEntPhySensorType) {
 		if idx := lastOIDIndex(pdu.Name, OidEntPhySensorType); idx >= 0 {
-			sensorTypes[idx] = int64FromPDU(pdu)
+			if v, ok := signedInt64FromPDU(pdu); ok {
+				sensorTypes[idx] = v
+			}
 		}
+	}
+	if len(sensorTypes) == 0 {
+		return nil
 	}
 
 	var maxTemp *float64
@@ -1113,8 +1445,8 @@ func pollEntitySensorTemp(client ClientInterface) *float64 {
 		if sensorTypes[idx] != 8 { // 8 = celsius
 			continue
 		}
-		v := int64FromPDU(pdu)
-		if v <= 0 {
+		v, ok := signedInt64FromPDU(pdu)
+		if !ok {
 			continue
 		}
 		c := float64(v)
@@ -1127,14 +1459,86 @@ func pollEntitySensorTemp(client ClientInterface) *float64 {
 
 // --- Numeric helpers ---
 
+func sameOID(a, b string) bool {
+	return strings.TrimPrefix(strings.TrimSpace(a), ".") == strings.TrimPrefix(strings.TrimSpace(b), ".")
+}
+
+func isAbsentPDUType(t gosnmp.Asn1BER) bool {
+	switch t {
+	case gosnmp.NoSuchObject, gosnmp.NoSuchInstance, gosnmp.EndOfMibView, gosnmp.Null:
+		return true
+	default:
+		return false
+	}
+}
+
+func signedInt64FromPDU(pdu gosnmp.SnmpPDU) (int64, bool) {
+	if isAbsentPDUType(pdu.Type) {
+		return 0, false
+	}
+	switch v := pdu.Value.(type) {
+	case int:
+		return int64(v), true
+	case int8:
+		return int64(v), true
+	case int16:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case int64:
+		return v, true
+	case uint:
+		return int64(v), true
+	case uint8:
+		return int64(v), true
+	case uint16:
+		return int64(v), true
+	case uint32:
+		return int64(v), true
+	case uint64:
+		return int64(v), true
+	default:
+		return 0, false
+	}
+}
+
+func uint64FromPDUStrict(pdu gosnmp.SnmpPDU) (uint64, bool) {
+	if isAbsentPDUType(pdu.Type) {
+		return 0, false
+	}
+	switch v := pdu.Value.(type) {
+	case uint64:
+		return v, true
+	case uint:
+		return uint64(v), true
+	case uint32:
+		return uint64(v), true
+	case int:
+		if v >= 0 {
+			return uint64(v), true
+		}
+	case int32:
+		if v >= 0 {
+			return uint64(v), true
+		}
+	case int64:
+		if v >= 0 {
+			return uint64(v), true
+		}
+	}
+	return 0, false
+}
+
 func bulkWalkSafe(client ClientInterface, oid string) []gosnmp.SnmpPDU {
 	pdus, _ := client.BulkWalk(oid)
 	return pdus
 }
 
 func lastOIDIndex(oid, prefix string) int {
-	suffix := strings.TrimPrefix(oid, prefix+".")
-	if suffix == oid {
+	normOID := strings.TrimPrefix(oid, ".")
+	normPrefix := strings.TrimPrefix(prefix, ".")
+	suffix := strings.TrimPrefix(normOID, normPrefix+".")
+	if suffix == normOID {
 		return -1
 	}
 	// Only accept simple integer indices (no dots)

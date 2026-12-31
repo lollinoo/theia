@@ -505,3 +505,129 @@ func TestOperationalCollectorPoll_UsesCachedInterfaceNamesForStatuses(t *testing
 		t.Fatalf("InterfaceStatuses[ether9] = %q, want down", result.InterfaceStatuses["ether9"])
 	}
 }
+
+type batchRecordingOperationalClient struct {
+	*scriptedCollectorClient
+	getBatches [][]string
+}
+
+func (c *batchRecordingOperationalClient) Get(oids []string) ([]gosnmp.SnmpPDU, error) {
+	c.getBatches = append(c.getBatches, append([]string(nil), oids...))
+	return c.scriptedCollectorClient.Get(oids)
+}
+
+func TestOperationalCollectorPoll_PopulatesInterfaceStatusSnapshots(t *testing.T) {
+	t.Parallel()
+
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+
+	client := &scriptedCollectorClient{
+		getResponses: map[string][]gosnmp.SnmpPDU{
+			snmp.OidSysUpTime: {{Name: snmp.OidSysUpTime, Value: uint32(5000)}},
+		},
+		bulkWalkResponses: map[string][]gosnmp.SnmpPDU{
+			snmp.OidIfOperStatus: {
+				{Name: snmp.OidIfOperStatus + ".7", Value: int(1)},
+				{Name: snmp.OidIfOperStatus + ".9", Value: int(2)},
+				{Name: snmp.OidIfOperStatus + ".11", Value: int(3)},
+				{Name: snmp.OidIfOperStatus + ".12", Value: int(99)},
+				{Name: snmp.OidIfOperStatus + ".13", Value: int(5)},
+				{Name: snmp.OidIfOperStatus + ".14", Value: int(6)},
+				{Name: snmp.OidIfOperStatus + ".15", Value: int(7)},
+			},
+		},
+	}
+	collector := NewOperationalCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+		return client, nil
+	})
+
+	result := collector.Poll(context.Background(), domain.Device{
+		ID:     uuid.New(),
+		IP:     "192.0.2.45",
+		Vendor: "default",
+		SNMPCredentials: domain.SNMPCredentials{
+			Version: domain.SNMPVersionV2c,
+			V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+		},
+		Interfaces: []domain.Interface{
+			{IfIndex: 7, IfName: "sfp7", IfDescr: "SFP+ 7", IfType: 6, Speed: 10_000_000_000},
+			{IfIndex: 9, IfDescr: "ether9", IfType: 161, Speed: 1_000_000_000},
+			{IfIndex: 11, IfName: "diag1", IfDescr: "Diagnostic", IfType: 24, Speed: 0},
+			{IfIndex: 12, IfName: "aux1", IfDescr: "Aux", IfType: 6, Speed: 100_000_000},
+			{IfIndex: 13, IfName: "dormant1", IfDescr: "Dormant", IfType: 131, Speed: 0},
+			{IfIndex: 14, IfName: "absent1", IfDescr: "NotPresent", IfType: 6, Speed: 0},
+			{IfIndex: 15, IfName: "vlan10", IfDescr: "LowerLayerDown", IfType: 135, Speed: 1_000_000_000},
+		},
+	}, time.Second, 0)
+
+	if result.Err != nil {
+		t.Fatalf("Err = %v, want nil", result.Err)
+	}
+	want := []InterfaceStatusSnapshot{
+		{IfIndex: 7, IfName: "sfp7", IfDescr: "SFP+ 7", IfType: 6, OperStatus: "up", OperStatusCode: 1, SpeedBps: 10_000_000_000},
+		{IfIndex: 9, IfName: "ether9", IfDescr: "ether9", IfType: 161, OperStatus: "down", OperStatusCode: 2, SpeedBps: 1_000_000_000},
+		{IfIndex: 11, IfName: "diag1", IfDescr: "Diagnostic", IfType: 24, OperStatus: "testing", OperStatusCode: 3, SpeedBps: 0},
+		{IfIndex: 12, IfName: "aux1", IfDescr: "Aux", IfType: 6, OperStatus: "unknown", OperStatusCode: 0, SpeedBps: 100_000_000},
+		{IfIndex: 13, IfName: "dormant1", IfDescr: "Dormant", IfType: 131, OperStatus: "unknown", OperStatusCode: 5, SpeedBps: 0},
+		{IfIndex: 14, IfName: "absent1", IfDescr: "NotPresent", IfType: 6, OperStatus: "unknown", OperStatusCode: 6, SpeedBps: 0},
+		{IfIndex: 15, IfName: "vlan10", IfDescr: "LowerLayerDown", IfType: 135, OperStatus: "unknown", OperStatusCode: 7, SpeedBps: 1_000_000_000},
+	}
+	if !slices.Equal(result.InterfaceStatusSnapshots, want) {
+		t.Fatalf("InterfaceStatusSnapshots = %#v, want %#v", result.InterfaceStatusSnapshots, want)
+	}
+	if result.InterfaceStatuses["dormant1"] != "unknown" || result.InterfaceStatuses["absent1"] != "unknown" || result.InterfaceStatuses["vlan10"] != "unknown" {
+		t.Fatalf("InterfaceStatuses = %#v, want legacy string 'unknown' for codes 5..7", result.InterfaceStatuses)
+	}
+}
+
+func TestOperationalCollectorPoll_BatchesHrSystemUptimeAsSingleProbe(t *testing.T) {
+	registry, err := vendor.LoadRegistryFromEmbedded()
+	if err != nil {
+		t.Fatalf("LoadRegistryFromEmbedded() error = %v", err)
+	}
+	metrics := observability.ResetDefaultForTest()
+	t.Cleanup(func() {
+		observability.ResetDefaultForTest()
+	})
+
+	client := &batchRecordingOperationalClient{
+		scriptedCollectorClient: &scriptedCollectorClient{
+			getResponses: map[string][]gosnmp.SnmpPDU{
+				snmp.OidHrSystemUptime: {{Name: snmp.OidHrSystemUptime, Type: gosnmp.TimeTicks, Value: uint32(99000)}},
+				snmp.OidSysUpTime:      {{Name: snmp.OidSysUpTime, Type: gosnmp.TimeTicks, Value: uint32(12000)}},
+			},
+			bulkWalkResponses: map[string][]gosnmp.SnmpPDU{
+				snmp.OidIfName:       {{Name: snmp.OidIfName + ".1", Value: "ether1"}},
+				snmp.OidIfOperStatus: {{Name: snmp.OidIfOperStatus + ".1", Value: int(1)}},
+			},
+		},
+	}
+	collector := NewOperationalCollector(registry, func(string, domain.SNMPCredentials, time.Duration, int) (SNMPClient, error) {
+		return client, nil
+	})
+
+	result := collector.Poll(context.Background(), domain.Device{
+		ID:     uuid.New(),
+		IP:     "192.0.2.46",
+		Vendor: "default",
+		SNMPCredentials: domain.SNMPCredentials{
+			Version: domain.SNMPVersionV2c,
+			V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+		},
+	}, time.Second, 0)
+
+	if result.Err != nil {
+		t.Fatalf("Err = %v, want nil", result.Err)
+	}
+	if len(client.getBatches) != 1 || !slices.Equal(client.getBatches[0], []string{snmp.OidHrSystemUptime, snmp.OidSysUpTime}) {
+		t.Fatalf("Get batches = %v, want single [%s %s] batch", client.getBatches, snmp.OidHrSystemUptime, snmp.OidSysUpTime)
+	}
+	assertFloatPtrEqual(t, result.UptimeSecs, 990, "UptimeSecs")
+
+	body := string(metrics.MarshalPrometheus())
+	assertContainsCollectorMetric(t, body, `theia_snmp_collector_operations_total{collector="operational",operation="sysuptime_probe",result="success"} 1`)
+	assertContainsCollectorMetric(t, body, `theia_snmp_collector_operation_seconds_count{collector="operational",operation="sysuptime_probe",result="success"} 1`)
+}

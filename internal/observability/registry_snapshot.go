@@ -66,6 +66,23 @@ func (r *Registry) snapshotForScrape() *Registry {
 		wsRuntimeReplayVersions:           cloneHistogram(r.wsRuntimeReplayVersions),
 		unknownNeighborsTotal:             maps.Clone(r.unknownNeighborsTotal),
 		stateChangesDroppedTotal:          r.stateChangesDroppedTotal,
+		remoteWriteQueueDepth:             r.remoteWriteQueueDepth,
+		remoteWriteQueueCapacity:          r.remoteWriteQueueCapacity,
+		remoteWriteSamplesWritten:         r.remoteWriteSamplesWritten,
+		remoteWriteSamplesDropped:         maps.Clone(r.remoteWriteSamplesDropped),
+		remoteWriteRetries:                maps.Clone(r.remoteWriteRetries),
+		remoteWriteFlushTotal:             maps.Clone(r.remoteWriteFlushTotal),
+		remoteWriteFlushDuration:          cloneHistogramMap(r.remoteWriteFlushDuration),
+		remoteWriteBatchBytes:             cloneHistogram(r.remoteWriteBatchBytes),
+		syslogPacketsReceived:             maps.Clone(r.syslogPacketsReceived),
+		syslogMessagesParsed:              maps.Clone(r.syslogMessagesParsed),
+		syslogMessagesDropped:             maps.Clone(r.syslogMessagesDropped),
+		victoriaLogsEntriesWritten:        r.victoriaLogsEntriesWritten,
+		victoriaLogsEntriesDropped:        maps.Clone(r.victoriaLogsEntriesDropped),
+		victoriaLogsQueueDepth:            r.victoriaLogsQueueDepth,
+		victoriaLogsQueueCapacity:         r.victoriaLogsQueueCapacity,
+		victoriaLogsFlushTotal:            maps.Clone(r.victoriaLogsFlushTotal),
+		victoriaLogsFlushDuration:         cloneHistogramMap(r.victoriaLogsFlushDuration),
 	}
 }
 

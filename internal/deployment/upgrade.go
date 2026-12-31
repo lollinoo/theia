@@ -78,7 +78,11 @@ func (a *Admin) Upgrade(ctx context.Context, release, backendImage, frontendImag
 		return err
 	}
 	if !a.OfflineImages {
-		for _, image := range []string{target.BackendImage, target.FrontendImage} {
+		images := []string{target.BackendImage, target.FrontendImage}
+		if !target.MonitoringDisabled {
+			images = append(images, target.EffectiveVictoriaMetricsImage(), target.EffectiveVictoriaLogsImage())
+		}
+		for _, image := range images {
 			if err := a.run(ctx, "pull", image); err != nil {
 				return err
 			}

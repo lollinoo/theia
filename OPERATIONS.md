@@ -201,7 +201,7 @@ only that recipient in instance state. Move the private recovery file to
 independent storage outside the instance host. Protect it like a password.
 
 Managed backups created by the existing UI and scheduler use `.tar.gz.age` and
-contain protected instance secrets, the PostgreSQL dump, retained device backups,
+contain protected instance secrets, the PostgreSQL dump, retained Device Backups,
 SSH known hosts, and the persistent HTTPS certificate/CA files under
 `THEIA_DATA_DIR/certificates`. Stop the frontend during restore so its certificate
 cache cannot retain replaced state. Each archive is encrypted directly while writing. Before
@@ -211,6 +211,21 @@ runs migrations, and verifies every stored sensitive credential. The temporary
 identity is never written to disk. The production image includes the PostgreSQL
 server tools needed for this verification; no external database permissions or
 Docker socket are required. This verification runs on every managed backup.
+
+**Instance Backup / Instance Restore monitoring boundary:**
+- **Included:** The PostgreSQL dump covers all `monitoring_*` tables (saved log
+  queries, custom and system datasources, dashboards, alert rules, active alert
+  instances, silences, alert history, and notification channels). Both
+  `monitoring_datasources.encrypted_secret` and
+  `monitoring_notification_channels.encrypted_secret` are verified with the
+  `Credential Encryption Key` during backup verification, migration, and
+  `Instance Restore`.
+- **Excluded:** Raw VictoriaMetrics (`victoriametrics_data` /
+  `theia-prod-victoriametrics-data` / `*-victoriametrics` PVC) and VictoriaLogs
+  (`victorialogs_data` / `theia-prod-victorialogs-data` / `*-victorialogs` PVC)
+  volumes are intentionally excluded from `Instance Backup` archives and rejected
+  by the restore allowlist. Back up or snapshot those volumes separately if
+  long-term historical time-series or log data must survive host replacement.
 
 After interruption, the existence of an encrypted archive is insufficient to
 declare success. A complete durable verification receipt and matching archive
@@ -309,6 +324,37 @@ rotations, replacement restore, corrupt-archive rejection, writer exclusion and
 missing-state refusal. Cluster Ingress rendering is covered; live Ingress controller
 and external certificate issuance are infrastructure integration checks.
 
+## Native monitoring and Syslog
+
+Managed Docker and Kubernetes deployments provisioned by `theia-admin` enable
+bundled VictoriaMetrics (`v1.159.0`), VictoriaLogs (`v1.57.0`), and the native
+Syslog receiver (`5514/udp`, `5514/tcp`) by default. VictoriaMetrics and
+VictoriaLogs run on internal networks with dedicated persistent volumes/PVCs
+(`helm.sh/resource-policy: keep` in Kubernetes) and publish zero host ports.
+
+`theia-admin install`, `theia-admin restore`, and `theia-admin import` (Docker) accept:
+
+- `-metrics-retention` (default `90d`) and `-logs-retention` (default `90d`):
+  VictoriaMetrics and VictoriaLogs retention periods (`^[1-9][0-9]*[hdwy]$`, `>= 1d`,
+  e.g., `24h`, `30d`, `90d`, `12w`, `1y`; VictoriaMetrics and VictoriaLogs treat
+  lowercase `m` as minutes).
+- `-syslog-bind-address` (default `127.0.0.1`, Docker): host bind address for
+  published Syslog ports. Keep `127.0.0.1` for local-only testing; set to a
+  management interface IP or `0.0.0.0` (with firewall/ACL protection and
+  `monitoring_syslog_unknown_ip_policy=drop` or an explicit CIDR allowlist) so
+  LAN routers can send Syslog to port `5514`.
+- `-syslog-udp-port` (default `5514`) and `-syslog-tcp-port` (default `5514`):
+  host/Service Syslog ports; pass `0` to disable publishing either protocol.
+- `-syslog-service-type` (default `ClusterIP`, Kubernetes): Service type for
+  `<release>-syslog` (`ClusterIP`, `NodePort`, or `LoadBalancer`).
+- `-disable-monitoring` (default `false`): opt out of bundled VictoriaMetrics,
+  VictoriaLogs, and Syslog provisioning.
+
+Alert evaluation defaults to `THEIA_ALERT_EVAL_INTERVAL_SECONDS=15` (5–300s)
+with `THEIA_ALERT_HISTORY_RETENTION_DAYS=90` (1–3650 days). Plan disk capacity
+separately for PostgreSQL (`Instance Backup` scope) versus VictoriaMetrics and
+VictoriaLogs volumes (default `20Gi` PVCs in Kubernetes).
+
 ## Native offline maintenance
 
 Stop the application and execute a maintenance container/Job using the same
@@ -372,8 +418,11 @@ the application is allowed to serve writes again.
 Offline restore defaults allow an encrypted archive of up to 2 GiB and reject
 path traversal, duplicate entries, links, incomplete authentication, mismatched
 database hashes, and unsupported newer schemas. Original database connection
-credentials remain destination-specific; archived credential-encryption keys and
-users are restored. Restored login sessions are revoked.
+credentials remain destination-specific; archived credential-encryption keys,
+users, and PostgreSQL `monitoring_*` configuration/secrets are restored, while
+raw VictoriaMetrics and VictoriaLogs data volumes/PVCs remain outside the
+`Instance Backup` and `Safety Snapshot` archive boundary. Restored login
+sessions are revoked.
 
 Developer verification: `make maintenance-test` builds the runtime image and tests
 encrypted recovery across credential rotation, rollback after partial mutation,

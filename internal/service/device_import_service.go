@@ -171,8 +171,11 @@ func (s *DeviceImportService) SetTopologyBootstrapLauncher(launcher deviceImport
 }
 
 type validatedDeviceImport struct {
-	configuration DeviceImportConfiguration
-	credentials   domain.SNMPCredentials
+	configuration            DeviceImportConfiguration
+	credentials              domain.SNMPCredentials
+	dynamicInterfacesEnabled *bool
+	dynamicInterfaceRegex    string
+	maxInterfaceSeries       int
 }
 
 const (
@@ -503,6 +506,16 @@ func (s *DeviceImportService) validateRequest(
 			return validated, changedOrInvalidDeviceImportConfiguration(commit, "selected SNMP Profile is unavailable")
 		}
 		validated.credentials = cloneDeviceImportCredentials(profile.Credentials)
+		if profile.DynamicInterfacesEnabled {
+			enabled := true
+			validated.dynamicInterfacesEnabled = &enabled
+		}
+		if regex := strings.TrimSpace(profile.DynamicInterfaceRegex); regex != "" {
+			validated.dynamicInterfaceRegex = regex
+		}
+		if profile.MaxInterfaceSeries > 0 {
+			validated.maxInterfaceSeries = profile.MaxInterfaceSeries
+		}
 	}
 	return validated, nil
 }
@@ -542,17 +555,20 @@ func (s *DeviceImportService) buildDeviceDraft(
 	}
 
 	draft, err := s.devices.BuildDeviceDraft(DeviceDraftInput{
-		IP:                    target.CanonicalHost,
-		Hostname:              "",
-		DeviceType:            domain.DeviceTypeUnknown,
-		SNMPCredentials:       credentials,
-		Tags:                  map[string]string{},
-		Vendor:                "default",
-		MetricsSource:         metricsSource,
-		PrometheusLabelName:   labelName,
-		PrometheusLabelValue:  labelValue,
-		TopologyDiscoveryMode: topologyMode,
-		AreaIDs:               nil,
+		IP:                       target.CanonicalHost,
+		Hostname:                 "",
+		DeviceType:               domain.DeviceTypeUnknown,
+		SNMPCredentials:          credentials,
+		Tags:                     map[string]string{},
+		Vendor:                   "default",
+		MetricsSource:            metricsSource,
+		PrometheusLabelName:      labelName,
+		PrometheusLabelValue:     labelValue,
+		DynamicInterfacesEnabled: validated.dynamicInterfacesEnabled,
+		DynamicInterfaceRegex:    validated.dynamicInterfaceRegex,
+		MaxInterfaceSeries:       validated.maxInterfaceSeries,
+		TopologyDiscoveryMode:    topologyMode,
+		AreaIDs:                  nil,
 		Addresses: []domain.DeviceAddress{{
 			Address:   target.CanonicalHost,
 			Role:      domain.DeviceAddressRolePrimary,

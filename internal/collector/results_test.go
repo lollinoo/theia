@@ -233,3 +233,52 @@ func assertFloatPtrEqual(t *testing.T, got *float64, want float64, field string)
 		t.Fatalf("%s = %v, want %v", field, *got, want)
 	}
 }
+
+func TestPerformanceResultToStoreUpdate_DeepClonesVoltageAndSensors(t *testing.T) {
+	t.Parallel()
+
+	deviceID := uuid.New()
+	collectedAt := time.Date(2026, 4, 14, 10, 0, 0, 0, time.UTC)
+	voltage := 24.3
+	sensors := []domain.DeviceSensor{
+		{Name: "cpu-temperature", Unit: "celsius", Value: 48},
+		{Name: "fan1-speed", Unit: "rpm", Value: 3200},
+	}
+
+	result := PerformanceResult{
+		DeviceID: deviceID,
+		Metrics: domain.DeviceMetrics{
+			DeviceID:     deviceID,
+			VoltageVolts: &voltage,
+			Sensors:      sensors,
+			CollectedAt:  collectedAt,
+		},
+		CollectedAt: collectedAt,
+	}
+
+	update := result.ToStoreUpdate(30 * time.Second)
+	if update.Metrics == nil {
+		t.Fatal("expected metrics")
+	}
+
+	// Mutating source pointer and slice must not affect the store update.
+	voltage = 99.9
+	sensors[0].Value = 999
+	sensors[0].Name = "mutated"
+
+	assertFloatPtrEqual(t, update.Metrics.VoltageVolts, 24.3, "VoltageVolts")
+	if len(update.Metrics.Sensors) != 2 {
+		t.Fatalf("Sensors len = %d, want 2", len(update.Metrics.Sensors))
+	}
+	if update.Metrics.Sensors[0] != (domain.DeviceSensor{Name: "cpu-temperature", Unit: "celsius", Value: 48}) {
+		t.Fatalf("Sensors[0] = %#v, want unmodified cpu-temperature", update.Metrics.Sensors[0])
+	}
+	if update.Metrics.Sensors[1] != (domain.DeviceSensor{Name: "fan1-speed", Unit: "rpm", Value: 3200}) {
+		t.Fatalf("Sensors[1] = %#v, want fan1-speed", update.Metrics.Sensors[1])
+	}
+
+	// Empty slice normalizes to nil.
+	if got := cloneDeviceSensors([]domain.DeviceSensor{}); got != nil {
+		t.Fatalf("cloneDeviceSensors(empty) = %#v, want nil", got)
+	}
+}

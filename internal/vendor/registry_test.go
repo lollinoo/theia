@@ -323,6 +323,37 @@ func TestLoadRealVendors(t *testing.T) {
 	if v.Vendor.Name != "default" {
 		t.Errorf("expected default, got %q", v.Vendor.Name)
 	}
+
+	// Verify embedded default hrSystemUptime and MikroTik extended OIDs resolve cleanly.
+	opDefault := reg.ResolveOperationalOIDs("default")
+	if opDefault.HrSystemUptimeOID != ".1.3.6.1.2.1.25.1.1.0" {
+		t.Errorf("default HrSystemUptimeOID = %q, want .1.3.6.1.2.1.25.1.1.0", opDefault.HrSystemUptimeOID)
+	}
+	opMikroTik := reg.ResolveOperationalOIDs("mikrotik")
+	if opMikroTik.HrSystemUptimeOID != ".1.3.6.1.2.1.25.1.1.0" {
+		t.Errorf("mikrotik inherited HrSystemUptimeOID = %q, want .1.3.6.1.2.1.25.1.1.0", opMikroTik.HrSystemUptimeOID)
+	}
+
+	perfDefault := reg.ResolvePerformanceOIDs("default")
+	if perfDefault.VoltageOID != "" || perfDefault.GaugeTableNameOID != "" || perfDefault.InterfaceStatsNameOID != "" {
+		t.Errorf("default vendor should leave MikroTik-specific OIDs empty, got %+v", perfDefault)
+	}
+
+	perfMikroTik := reg.ResolvePerformanceOIDs("mikrotik")
+	if perfMikroTik.VoltageOID != ".1.3.6.1.4.1.14988.1.1.3.8.0" || perfMikroTik.VoltageScale != 0.1 {
+		t.Errorf("mikrotik voltage config = (%q, %v), want (.1.3.6.1.4.1.14988.1.1.3.8.0, 0.1)", perfMikroTik.VoltageOID, perfMikroTik.VoltageScale)
+	}
+	if perfMikroTik.GaugeTableNameOID != ".1.3.6.1.4.1.14988.1.1.3.100.1.2" ||
+		perfMikroTik.GaugeTableValueOID != ".1.3.6.1.4.1.14988.1.1.3.100.1.3" ||
+		perfMikroTik.GaugeTableUnitOID != ".1.3.6.1.4.1.14988.1.1.3.100.1.4" {
+		t.Errorf("unexpected mikrotik gauge table OIDs: %+v", perfMikroTik)
+	}
+	if perfMikroTik.InterfaceStatsNameOID != ".1.3.6.1.4.1.14988.1.1.14.1.1.2" ||
+		perfMikroTik.InterfaceStatsRxFCSErrorOID != ".1.3.6.1.4.1.14988.1.1.14.1.1.45" ||
+		perfMikroTik.InterfaceStatsTxFCSErrorOID != ".1.3.6.1.4.1.14988.1.1.14.1.1.87" ||
+		perfMikroTik.InterfaceStatsLinkDownsOID != ".1.3.6.1.4.1.14988.1.1.14.1.1.90" {
+		t.Errorf("unexpected mikrotik interface stats OIDs: %+v", perfMikroTik)
+	}
 }
 
 // ---------------------------------------------------------------------------

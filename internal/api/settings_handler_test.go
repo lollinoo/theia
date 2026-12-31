@@ -821,3 +821,72 @@ func TestSettingsHandler_BridgePort_Default_InDefaultSettings(t *testing.T) {
 		t.Fatalf("expected bridge_port default to be '1337', got %q", val)
 	}
 }
+
+func TestSettingsHandler_MonitoringDynamicInterfaceSettings(t *testing.T) {
+	tests := []struct {
+		name       string
+		key        string
+		value      string
+		wantStatus int
+		wantStored string
+		wantErr    string
+	}{
+		{name: "enabled true", key: domain.SettingMonitoringDynamicInterfacesEnabled, value: "true", wantStatus: http.StatusOK, wantStored: "true"},
+		{name: "enabled trimmed false", key: domain.SettingMonitoringDynamicInterfacesEnabled, value: " false ", wantStatus: http.StatusOK, wantStored: "false"},
+		{name: "enabled invalid", key: domain.SettingMonitoringDynamicInterfacesEnabled, value: "maybe", wantStatus: http.StatusBadRequest, wantErr: "must be a valid boolean"},
+		{name: "regex valid trimmed", key: domain.SettingMonitoringDynamicInterfaceRegex, value: " ^pppoe-.* ", wantStatus: http.StatusOK, wantStored: "^pppoe-.*"},
+		{name: "regex empty allowed", key: domain.SettingMonitoringDynamicInterfaceRegex, value: "", wantStatus: http.StatusOK, wantStored: ""},
+		{name: "regex exactly 256 chars", key: domain.SettingMonitoringDynamicInterfaceRegex, value: strings.Repeat("r", 256), wantStatus: http.StatusOK, wantStored: strings.Repeat("r", 256)},
+		{name: "regex over 256 chars", key: domain.SettingMonitoringDynamicInterfaceRegex, value: strings.Repeat("r", 257), wantStatus: http.StatusBadRequest, wantErr: "dynamic_interface_regex too long"},
+		{name: "regex invalid syntax", key: domain.SettingMonitoringDynamicInterfaceRegex, value: "[unclosed", wantStatus: http.StatusBadRequest, wantErr: "invalid dynamic_interface_regex"},
+		{name: "max series min", key: domain.SettingMonitoringMaxInterfaceSeries, value: "1", wantStatus: http.StatusOK, wantStored: "1"},
+		{name: "max series default", key: domain.SettingMonitoringMaxInterfaceSeries, value: " 256 ", wantStatus: http.StatusOK, wantStored: "256"},
+		{name: "max series max", key: domain.SettingMonitoringMaxInterfaceSeries, value: "4096", wantStatus: http.StatusOK, wantStored: "4096"},
+		{name: "max series zero rejected", key: domain.SettingMonitoringMaxInterfaceSeries, value: "0", wantStatus: http.StatusBadRequest, wantErr: "must be between 1 and 4096"},
+		{name: "max series negative rejected", key: domain.SettingMonitoringMaxInterfaceSeries, value: "-5", wantStatus: http.StatusBadRequest, wantErr: "must be between 1 and 4096"},
+		{name: "max series above hard max", key: domain.SettingMonitoringMaxInterfaceSeries, value: "4097", wantStatus: http.StatusBadRequest, wantErr: "must be between 1 and 4096"},
+		{name: "max series non integer", key: domain.SettingMonitoringMaxInterfaceSeries, value: "12.5", wantStatus: http.StatusBadRequest, wantErr: "must be a valid integer"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newMockSettingsRepo()
+			h := NewSettingsHandler(repo)
+			bodyBytes, err := json.Marshal(map[string]string{"value": tt.value})
+			if err != nil {
+				t.Fatalf("marshal request: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/"+tt.key, strings.NewReader(string(bodyBytes)))
+			rec := httptest.NewRecorder()
+			h.HandleUpdate(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if tt.wantErr != "" {
+				if !strings.Contains(rec.Body.String(), tt.wantErr) {
+					t.Fatalf("body = %s, want error containing %q", rec.Body.String(), tt.wantErr)
+				}
+				return
+			}
+			got, err := repo.Get(tt.key)
+			if err != nil {
+				t.Fatalf("repo.Get(%s): %v", tt.key, err)
+			}
+			if got != tt.wantStored {
+				t.Fatalf("stored %s = %q, want %q", tt.key, got, tt.wantStored)
+			}
+		})
+	}
+
+	defaults := domain.DefaultSettings()
+	if defaults[domain.SettingMonitoringDynamicInterfacesEnabled] != "false" {
+		t.Fatalf("default enabled = %q, want false", defaults[domain.SettingMonitoringDynamicInterfacesEnabled])
+	}
+	if defaults[domain.SettingMonitoringDynamicInterfaceRegex] != domain.DefaultDynamicInterfaceRegex {
+		t.Fatalf("default regex = %q, want %q", defaults[domain.SettingMonitoringDynamicInterfaceRegex], domain.DefaultDynamicInterfaceRegex)
+	}
+	if defaults[domain.SettingMonitoringMaxInterfaceSeries] != "256" {
+		t.Fatalf("default max series = %q, want 256", defaults[domain.SettingMonitoringMaxInterfaceSeries])
+	}
+}

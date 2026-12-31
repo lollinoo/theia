@@ -2,7 +2,8 @@
 # Theia - Docker Compose
 # =============================================================================
 # Profiles:
-#   dev      — Frontend + backend + PostgreSQL + Prometheus
+#   dev      — Frontend + backend + PostgreSQL + VictoriaMetrics + VictoriaLogs
+#   metrics  — Legacy Prometheus + SNMP exporter
 #   test     — Backend + PostgreSQL only (for automated testing)
 #   postgres — Local PostgreSQL only
 #
@@ -17,6 +18,10 @@ volumes:
     name: theia-data
   theia-postgres18-data:
     name: theia-postgres18-data
+  theia-victoriametrics-data:
+    name: theia-victoriametrics-data
+  theia-victorialogs-data:
+    name: theia-victorialogs-data
 
 services:
   # ---------------------------------------------------------------------------
@@ -31,6 +36,8 @@ services:
     container_name: theia-backend
     ports:
       - "${BACKEND_PORT:-8080}:8080"
+      - "${SYSLOG_UDP_PORT:-5514}:5514/udp"
+      - "${SYSLOG_TCP_PORT:-5514}:5514/tcp"
     volumes:
       - ".:/app"
       - "theia-data:/app/data"
@@ -39,6 +46,8 @@ services:
       - THEIA_SESSION_SECRET=${THEIA_SESSION_SECRET:-dev-session-secret-change-me-32bytes}
       - THEIA_ALLOWED_ORIGINS=${THEIA_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       - THEIA_LOG_LEVEL=${THEIA_LOG_LEVEL:-debug}
+      - THEIA_VICTORIAMETRICS_URL=${THEIA_VICTORIAMETRICS_URL-http://victoriametrics:8428}
+      - THEIA_VICTORIALOGS_URL=${THEIA_VICTORIALOGS_URL-http://victorialogs:9428}
     depends_on:
       postgres:
         condition: service_healthy
@@ -89,11 +98,50 @@ services:
       - backend
 
   # ---------------------------------------------------------------------------
-  # Metrics Stack — Prometheus scraping SNMP targets through snmp_exporter
+  # Native Monitoring Storage — VictoriaMetrics (TSDB) + VictoriaLogs
+  # ---------------------------------------------------------------------------
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.159.0
+    profiles: ["dev"]
+    container_name: theia-victoriametrics
+    ports:
+      - "${VICTORIAMETRICS_PORT:-8428}:8428"
+    volumes:
+      - "theia-victoriametrics-data:/victoria-metrics-data"
+    command:
+      - "-storageDataPath=/victoria-metrics-data"
+      - "-retentionPeriod=${VICTORIAMETRICS_RETENTION:-90d}"
+    healthcheck:
+      test: ["CMD", "/victoria-metrics-prod", "-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  victorialogs:
+    image: victoriametrics/victoria-logs:v1.57.0
+    profiles: ["dev"]
+    container_name: theia-victorialogs
+    ports:
+      - "${VICTORIALOGS_PORT:-9428}:9428"
+    volumes:
+      - "theia-victorialogs-data:/victoria-logs-data"
+    command:
+      - "-storageDataPath=/victoria-logs-data"
+      - "-retentionPeriod=${VICTORIALOGS_RETENTION:-90d}"
+    healthcheck:
+      test: ["CMD", "/victoria-logs-prod", "-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Legacy Metrics Stack — Prometheus scraping SNMP targets through snmp_exporter
   # ---------------------------------------------------------------------------
   snmp-exporter:
     image: prom/snmp-exporter:latest
-    profiles: ["dev"]
+    profiles: ["metrics"]
     container_name: theia-snmp-exporter
     ports:
       - "${SNMP_EXPORTER_PORT:-9116}:9116"
@@ -108,7 +156,7 @@ services:
 
   prometheus:
     image: prom/prometheus:latest
-    profiles: ["dev"]
+    profiles: ["metrics"]
     container_name: theia-prometheus
     ports:
       - "${PROMETHEUS_PORT:-9090}:9090"

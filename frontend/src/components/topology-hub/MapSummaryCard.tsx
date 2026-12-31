@@ -5,6 +5,11 @@
 import { type MouseEvent, memo } from 'react';
 import type { CanvasMap } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+} from '../monitoring/drilldown';
 import { Badge } from '../ui';
 
 /** Defines the props contract for MapSummaryCard within the topology hub. */
@@ -17,6 +22,8 @@ export interface MapSummaryCardProps {
   onDuplicate: (map: CanvasMap) => void;
   onDelete: (map: CanvasMap) => void;
   onSetPrimary?: (map: CanvasMap) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 /** Renders the MapSummaryCard component within the topology hub. */
@@ -29,6 +36,8 @@ export const MapSummaryCard = memo(function MapSummaryCard({
   onDuplicate,
   onDelete,
   onSetPrimary,
+  onOpenMonitoring,
+  monitoringAccess,
 }: MapSummaryCardProps) {
   const selectMap = () => onSelect(map);
   const handleActionClick = (
@@ -74,6 +83,52 @@ export const MapSummaryCard = memo(function MapSummaryCard({
           >
             <MaterialIcon name="open_in_full" size={16} />
           </button>
+          {onOpenMonitoring && (monitoringAccess?.metrics ?? true) && (
+            <button
+              type="button"
+              aria-label={`Open dashboard for map ${map.name}`}
+              title="Open Dashboard"
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenMonitoring({
+                  tab: 'dashboards',
+                  dashboardUid: BUILTIN_DASHBOARD_UIDS.FLEET_OVERVIEW,
+                  mapId: map.id,
+                });
+              }}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              <MaterialIcon name="grid_4x4" size={16} />
+            </button>
+          )}
+          {onOpenMonitoring && (monitoringAccess?.metrics ?? true) && (
+            <button
+              type="button"
+              aria-label={`View metrics for map ${map.name}`}
+              title="View metrics"
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenMonitoring({ tab: 'metrics', mapId: map.id });
+              }}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              <MaterialIcon name="speed" size={16} />
+            </button>
+          )}
+          {onOpenMonitoring && (monitoringAccess?.logs ?? true) && (
+            <button
+              type="button"
+              aria-label={`View logs for map ${map.name}`}
+              title="View logs"
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenMonitoring({ tab: 'logs', mapId: map.id });
+              }}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              <MaterialIcon name="description" size={16} />
+            </button>
+          )}
           {onRename && (
             <button
               type="button"

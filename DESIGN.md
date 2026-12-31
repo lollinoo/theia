@@ -83,6 +83,22 @@ colors:
   status-down-border-light: "#e199a1"
   status-unknown-dark: "#92a39d"
   status-unknown-light: "#51625c"
+  chart-1-dark: "#3cc496"
+  chart-2-dark: "#66aeff"
+  chart-3-dark: "#f2b729"
+  chart-4-dark: "#c49cf2"
+  chart-5-dark: "#ff7e8b"
+  chart-6-dark: "#49c6e5"
+  chart-7-dark: "#f59352"
+  chart-8-dark: "#a4c639"
+  chart-1-light: "#0c6e50"
+  chart-2-light: "#1858b8"
+  chart-3-light: "#8a5600"
+  chart-4-light: "#7334a0"
+  chart-5-light: "#ad2439"
+  chart-6-light: "#0b6e82"
+  chart-7-light: "#a84308"
+  chart-8-light: "#4d6b10"
 typography:
   page-title:
     fontFamily: "\"Inter Variable\", \"Inter\", system-ui, sans-serif"
@@ -302,6 +318,19 @@ Pine-tinted neutrals and verdigris accents anchor both Dark and Light sheets whi
 - **Operational Critical** (Dark `#ff7e8b`, bg `rgba(255, 126, 139, 0.14)`, border `rgba(255, 126, 139, 0.46)`; Light `#ad2439`, bg `#fae9ec`, border `#dfa0aa`): Severe runtime threshold alerts and non-hard-down reachability failures.
 - **Operational Down / Danger** (Dark `#f85b66`, bg `rgba(248, 91, 102, 0.16)`, border `rgba(248, 91, 102, 0.5)`, card ground `#321519`; Light `#b81d2b`, bg `#fbe8ea`, border `#e199a1`, card ground `#fcebec`): Hard-down devices, revoked Bridge secrets, destructive action buttons, and form validation errors.
 - **Operational Unknown / Unmonitored** (Dark `#92a39d`; Light `#51625c`): Unmonitored virtual nodes, disabled polling states, and pending telemetry.
+
+### Chart Series Palette
+
+Eight distinct 6-digit `#RRGGBB` series tokens (`--theia-chart-1` through `--theia-chart-8`, mapped to `--color-chart-1`..`--color-chart-8` in `@theme inline`) power multi-series telemetry plots, histograms, and dashboard visualizations while keeping categorical series encoding separate from operational status semantics (`--theia-status-*`). Every token achieves `>= 4.5:1` WCAG AA contrast against all four primary surfaces (`--theia-bg`, `--theia-surface`, `--theia-surface-container`, `--theia-surface-container-high`) in both themes:
+
+- **Chart 1 (Verdigris):** Dark `#3cc496` / Light `#0c6e50`
+- **Chart 2 (Cobalt):** Dark `#66aeff` / Light `#1858b8`
+- **Chart 3 (Amber):** Dark `#f2b729` / Light `#8a5600`
+- **Chart 4 (Plum):** Dark `#c49cf2` / Light `#7334a0`
+- **Chart 5 (Rose):** Dark `#ff7e8b` / Light `#ad2439`
+- **Chart 6 (Cyan):** Dark `#49c6e5` / Light `#0b6e82`
+- **Chart 7 (Ochre):** Dark `#f59352` / Light `#a84308`
+- **Chart 8 (Olive):** Dark `#a4c639` / Light `#4d6b10`
 
 ### Neutral
 

@@ -38,9 +38,18 @@ func RenderCompose(dir string, c Config) ([]byte, error) {
 	if c.PostgresVolume != "" {
 		volumes[c.PostgresVolume] = map[string]any{"external": true, "name": c.PostgresVolume}
 	}
+	backendEnv := map[string]string{
+		"THEIA_INSTANCE_STATE":      "/control/state.json",
+		"THEIA_DATA_DIR":            "/data",
+		"THEIA_INSTANCE_BACKUP_DIR": "/data/instance-backups",
+		"THEIA_DEPLOYMENT_ENV":      "production",
+		"THEIA_ALLOWED_ORIGINS":     c.Origin(),
+		"THEIA_LISTEN_ADDR":         ":8080",
+		"THEIA_RELEASE_TAG":         c.Release,
+	}
 	backend := map[string]any{
 		"image": c.BackendImage, "entrypoint": []string{"theia"}, "restart": "unless-stopped", "init": true,
-		"environment": map[string]string{"THEIA_INSTANCE_STATE": "/control/state.json", "THEIA_DATA_DIR": "/data", "THEIA_INSTANCE_BACKUP_DIR": "/data/instance-backups", "THEIA_DEPLOYMENT_ENV": "production", "THEIA_ALLOWED_ORIGINS": c.Origin(), "THEIA_LISTEN_ADDR": ":8080", "THEIA_RELEASE_TAG": c.Release},
+		"environment": backendEnv,
 		"volumes":     []string{control + ":/control", dataSource + ":/data"},
 		"healthcheck": map[string]any{"test": []string{"CMD", "curl", "-fsS", "http://localhost:8080/readyz"}, "interval": "5s", "timeout": "4s", "retries": 12, "start_period": "10s"},
 	}
@@ -74,6 +83,65 @@ func RenderCompose(dir string, c Config) ([]byte, error) {
 		frontend["environment"].(map[string]string)["THEIA_TRUSTED_PROXIES"] = strings.Join(c.TrustedProxies, " ")
 	}
 	services := map[string]any{"backend": backend, "frontend": frontend}
+	if !c.MonitoringDisabled {
+		vmVol := "victoriametrics_data"
+		if c.VictoriaMetricsVolume != "" {
+			vmVol = c.VictoriaMetricsVolume
+			volumes[vmVol] = map[string]any{"external": true, "name": vmVol}
+		} else {
+			volumes[vmVol] = map[string]any{}
+		}
+		vlVol := "victorialogs_data"
+		if c.VictoriaLogsVolume != "" {
+			vlVol = c.VictoriaLogsVolume
+			volumes[vlVol] = map[string]any{"external": true, "name": vlVol}
+		} else {
+			volumes[vlVol] = map[string]any{}
+		}
+		services["victoriametrics"] = map[string]any{
+			"image":   c.EffectiveVictoriaMetricsImage(),
+			"restart": "unless-stopped",
+			"command": []string{"-storageDataPath=/victoria-metrics-data", "-retentionPeriod=" + c.EffectiveMetricsRetention()},
+			"volumes": []string{vmVol + ":/victoria-metrics-data"},
+			"healthcheck": map[string]any{
+				"test":         []string{"CMD", "/victoria-metrics-prod", "-healthcheck"},
+				"interval":     "10s",
+				"timeout":      "5s",
+				"retries":      12,
+				"start_period": "5s",
+			},
+		}
+		services["victorialogs"] = map[string]any{
+			"image":   c.EffectiveVictoriaLogsImage(),
+			"restart": "unless-stopped",
+			"command": []string{"-storageDataPath=/victoria-logs-data", "-retentionPeriod=" + c.EffectiveLogsRetention()},
+			"volumes": []string{vlVol + ":/victoria-logs-data"},
+			"healthcheck": map[string]any{
+				"test":         []string{"CMD", "/victoria-logs-prod", "-healthcheck"},
+				"interval":     "10s",
+				"timeout":      "5s",
+				"retries":      12,
+				"start_period": "5s",
+			},
+		}
+		backendEnv["THEIA_VICTORIAMETRICS_URL"] = "http://victoriametrics:8428"
+		backendEnv["THEIA_VICTORIALOGS_URL"] = "http://victorialogs:9428"
+		backendEnv["THEIA_MONITORING_METRICS_RETENTION"] = c.EffectiveMetricsRetention()
+		backendEnv["THEIA_MONITORING_LOGS_RETENTION"] = c.EffectiveLogsRetention()
+		backendEnv["THEIA_SYSLOG_UDP_ADDR"] = ":5514"
+		backendEnv["THEIA_SYSLOG_TCP_ADDR"] = ":5514"
+
+		var backendPorts []string
+		if udp := c.EffectiveSyslogUDPPort(); udp > 0 {
+			backendPorts = append(backendPorts, net.JoinHostPort(c.EffectiveSyslogBindAddr(), fmt.Sprint(udp))+":5514/udp")
+		}
+		if tcp := c.EffectiveSyslogTCPPort(); tcp > 0 {
+			backendPorts = append(backendPorts, net.JoinHostPort(c.EffectiveSyslogBindAddr(), fmt.Sprint(tcp))+":5514/tcp")
+		}
+		if len(backendPorts) > 0 {
+			backend["ports"] = backendPorts
+		}
+	}
 	if c.BundledPostgres {
 		pgSource := filepath.Join(dir, fmt.Sprintf("postgres-%d", c.PostgresMajor))
 		if c.PostgresBind != "" {

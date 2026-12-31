@@ -51,6 +51,9 @@ var SettingConstraints = map[string]SettingConstraint{
 	SettingInstanceBackupRetentionCount:        intConstraint(1, 365),
 	SettingDeviceBackupRetentionCount:          intConstraint(1, 365),
 	SettingBridgePort:                          intConstraint(1, 65535),
+	SettingMonitoringMaxInterfaceSeries:        intConstraint(1, HardMaxInterfaceSeries),
+	SettingMonitoringSyslogRateLimitPerIP:      intConstraint(0, SyslogMaxRateLimitPerIP),
+	SettingMonitoringSyslogRateBurstPerIP:      intConstraint(0, SyslogMaxRateBurstPerIP),
 }
 
 func intConstraint(min, max int) SettingConstraint {

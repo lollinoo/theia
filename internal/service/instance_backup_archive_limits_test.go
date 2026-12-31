@@ -435,3 +435,107 @@ func TestCheckedArchiveByteTotalRejectsOverflowBeforeAdding(t *testing.T) {
 	_, err := checkedArchiveByteTotal(math.MaxInt64-1, 10, math.MaxInt64)
 	assertRestoreLimitError(t, err, "backup archive exceeds expanded backup limit")
 }
+
+func TestCollectArchiveSourceFilesExcludesMonitoringDataDirectories(t *testing.T) {
+	tmpDir := t.TempDir()
+	stateDir := filepath.Join(tmpDir, "state")
+	deviceBackupDir := filepath.Join(stateDir, "backups")
+	certsDir := filepath.Join(stateDir, "certificates")
+	knownHostsPath := filepath.Join(stateDir, "known_hosts")
+
+	for _, dir := range []string{
+		filepath.Join(deviceBackupDir, "router"),
+		certsDir,
+		filepath.Join(tmpDir, "victoriametrics"),
+		filepath.Join(tmpDir, "victorialogs"),
+		filepath.Join(stateDir, "victoriametrics"),
+		filepath.Join(stateDir, "victorialogs"),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", dir, err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(deviceBackupDir, "router", "config.rsc"), []byte("cfg"), 0o600); err != nil {
+		t.Fatalf("WriteFile device backup: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(certsDir, "ca.crt"), []byte("cert"), 0o600); err != nil {
+		t.Fatalf("WriteFile cert: %v", err)
+	}
+	if err := os.WriteFile(knownHostsPath, []byte("host"), 0o600); err != nil {
+		t.Fatalf("WriteFile known_hosts: %v", err)
+	}
+
+	// Place oversized synthetic monitoring storage files both beside stateDir and inside stateDir.
+	oversized := []byte(strings.Repeat("M", 2048))
+	for _, path := range []string{
+		filepath.Join(tmpDir, "victoriametrics", "part.bin"),
+		filepath.Join(tmpDir, "victorialogs", "part.bin"),
+		filepath.Join(stateDir, "victoriametrics", "tsdb.bin"),
+		filepath.Join(stateDir, "victorialogs", "logs.bin"),
+	} {
+		if err := os.WriteFile(path, oversized, 0o600); err != nil {
+			t.Fatalf("WriteFile(%s): %v", path, err)
+		}
+	}
+
+	limits := BackupArchiveLimits{
+		MaxTotalBytes:  512,
+		MaxEntryBytes:  256,
+		MaxFileEntries: 10,
+	}
+	svc := NewInstanceBackupService(nil, nil, nil, filepath.Join(stateDir, "instance-backups"), deviceBackupDir, knownHostsPath, stateDir, "", nil)
+	svc.SetManagedState(filepath.Join(tmpDir, "control", "state.json"))
+
+	files, backupCount, knownHosts, totalBytes, fileEntries, err := svc.collectArchiveSourceFiles(context.Background(), limits, 32)
+	if err != nil {
+		t.Fatalf("collectArchiveSourceFiles() unexpected error: %v", err)
+	}
+	if backupCount != 1 {
+		t.Fatalf("backupCount = %d, want 1", backupCount)
+	}
+	if knownHosts == nil || knownHosts.archiveName != "known_hosts" {
+		t.Fatalf("knownHosts = %#v, want known_hosts", knownHosts)
+	}
+	if fileEntries != 4 {
+		t.Fatalf("fileEntries = %d, want 4 (database dump, device backup, cert, known_hosts)", fileEntries)
+	}
+	if totalBytes >= limits.MaxTotalBytes {
+		t.Fatalf("totalBytes = %d, want < %d", totalBytes, limits.MaxTotalBytes)
+	}
+	if len(files) != 2 {
+		t.Fatalf("len(files) = %d, want 2 (backups/* and certificates/*)", len(files))
+	}
+	for _, f := range files {
+		if strings.Contains(f.archiveName, "victoriametrics") || strings.Contains(f.archiveName, "victorialogs") {
+			t.Fatalf("unexpected monitoring file collected: %s", f.archiveName)
+		}
+		if !strings.HasPrefix(f.archiveName, "backups/") && !strings.HasPrefix(f.archiveName, "certificates/") {
+			t.Fatalf("unexpected archive entry collected: %s", f.archiveName)
+		}
+	}
+}
+
+func TestExtractArchiveContextRejectsUnexpectedMonitoringEntries(t *testing.T) {
+	limits := RestoreArchiveLimits{
+		MaxCompressedBytes: 1 << 20,
+		MaxTotalBytes:      1 << 20,
+		MaxEntryBytes:      1 << 20,
+		MaxFileEntries:     10,
+	}
+	for _, name := range []string{"victoriametrics/part.bin", "victorialogs/part.bin"} {
+		t.Run(name, func(t *testing.T) {
+			archivePath := writeArchiveLimitTestTarGz(t, archiveLimitTestEntry{
+				name: name,
+				body: []byte("monitoring-data"),
+			})
+			err := extractArchiveContext(context.Background(), archivePath, t.TempDir(), limits)
+			if err == nil {
+				t.Fatalf("extractArchiveContext(%s) = nil, want allowlist rejection error", name)
+			}
+			if !strings.Contains(err.Error(), "disallowed restore archive entry") {
+				t.Fatalf("extractArchiveContext(%s) error = %q, want substring %q", name, err.Error(), "disallowed restore archive entry")
+			}
+		})
+	}
+}

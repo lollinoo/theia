@@ -54,6 +54,39 @@ func BuiltinProfile(name string) (Profile, error) {
 			DefaultBurstAdds:     50,
 			DefaultUnresolvedAdd: 200,
 		}, nil
+	case "1500":
+		return Profile{
+			Name:                 "1500",
+			DeviceCount:          1500,
+			PerformanceInterval:  30 * time.Second,
+			OperationalInterval:  60 * time.Second,
+			StaticInterval:       5 * time.Minute,
+			DefaultReplayPasses:  2,
+			DefaultBurstAdds:     75,
+			DefaultUnresolvedAdd: 300,
+		}, nil
+	case "3000":
+		return Profile{
+			Name:                 "3000",
+			DeviceCount:          3000,
+			PerformanceInterval:  30 * time.Second,
+			OperationalInterval:  60 * time.Second,
+			StaticInterval:       5 * time.Minute,
+			DefaultReplayPasses:  2,
+			DefaultBurstAdds:     150,
+			DefaultUnresolvedAdd: 600,
+		}, nil
+	case "5000":
+		return Profile{
+			Name:                 "5000",
+			DeviceCount:          5000,
+			PerformanceInterval:  30 * time.Second,
+			OperationalInterval:  60 * time.Second,
+			StaticInterval:       5 * time.Minute,
+			DefaultReplayPasses:  2,
+			DefaultBurstAdds:     250,
+			DefaultUnresolvedAdd: 1000,
+		}, nil
 	default:
 		return Profile{}, fmt.Errorf("unknown profile %q", name)
 	}

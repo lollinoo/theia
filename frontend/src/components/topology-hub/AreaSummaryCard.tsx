@@ -7,26 +7,39 @@ import { memo } from 'react';
 import { adaptAreaColor, useTheme } from '../../contexts/ThemeContext';
 import type { Area } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+} from '../monitoring/drilldown';
 import { Button, StatusBadge } from '../ui';
 import type { TopologyHubAreaModel } from './topologyHubModel';
 
 /** Defines the props contract for AreaSummaryCard within the topology hub. */
 export interface AreaSummaryCardProps {
   areaModel: TopologyHubAreaModel;
+  deviceIds?: string[];
   onOpenArea: (areaId: string) => void;
   onCreateMapFromArea: (area: Area) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 /** Renders the AreaSummaryCard component within the topology hub. */
 export const AreaSummaryCard = memo(function AreaSummaryCard({
   areaModel,
+  deviceIds,
   onOpenArea,
   onCreateMapFromArea,
+  onOpenMonitoring,
+  monitoringAccess,
 }: AreaSummaryCardProps) {
   const { resolvedTheme } = useTheme();
   const { area } = areaModel;
   const needsAttention = areaModel.degradedDeviceCount > 0 || areaModel.degradedLinkCount > 0;
   const areaDotColor = adaptAreaColor(area.color, resolvedTheme);
+  const canOpenMetrics = Boolean(onOpenMonitoring && (monitoringAccess?.metrics ?? true));
+  const canOpenLogs = Boolean(onOpenMonitoring && (monitoringAccess?.logs ?? true));
 
   return (
     <article className="flex flex-col justify-between rounded-xl border border-outline bg-surface p-4 transition-colors hover:border-outline-strong">
@@ -78,7 +91,7 @@ export const AreaSummaryCard = memo(function AreaSummaryCard({
         </dl>
       </div>
 
-      <div className="mt-4 border-t border-outline/70 pt-3">
+      <div className="mt-4 flex items-center justify-between gap-2 border-t border-outline/70 pt-3">
         <Button
           variant="secondary"
           size="xs"
@@ -88,6 +101,60 @@ export const AreaSummaryCard = memo(function AreaSummaryCard({
         >
           Open
         </Button>
+        {(canOpenMetrics || canOpenLogs) && onOpenMonitoring && (
+          <div className="flex items-center gap-0.5">
+            {canOpenMetrics && (
+              <button
+                type="button"
+                aria-label={`Open dashboard for area ${area.name}`}
+                title="Open Dashboard"
+                onClick={() =>
+                  onOpenMonitoring({
+                    tab: 'dashboards',
+                    dashboardUid: BUILTIN_DASHBOARD_UIDS.FLEET_OVERVIEW,
+                    areaId: area.id,
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              >
+                <MaterialIcon name="grid_4x4" size={16} />
+              </button>
+            )}
+            {canOpenMetrics && (
+              <button
+                type="button"
+                aria-label={`View metrics for area ${area.name}`}
+                title="View metrics"
+                onClick={() =>
+                  onOpenMonitoring({
+                    tab: 'metrics',
+                    areaId: area.id,
+                    deviceIds: deviceIds && deviceIds.length > 0 ? deviceIds : undefined,
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              >
+                <MaterialIcon name="speed" size={16} />
+              </button>
+            )}
+            {canOpenLogs && (
+              <button
+                type="button"
+                aria-label={`View logs for area ${area.name}`}
+                title="View logs"
+                onClick={() =>
+                  onOpenMonitoring({
+                    tab: 'logs',
+                    areaId: area.id,
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-on-bg-secondary transition-colors hover:bg-surface-container-high hover:text-on-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              >
+                <MaterialIcon name="description" size={16} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </article>
   );

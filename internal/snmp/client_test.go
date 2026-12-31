@@ -5,6 +5,7 @@ package snmp
 import (
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -233,6 +234,132 @@ func TestClientBulkWalkEachCallbackErrorStopsWithoutFallback(t *testing.T) {
 	if got := 1 + drainUDPPackets(t, listener); got != 1 {
 		t.Fatalf("SNMP request packets = %d, want 1 without Walk fallback after callback error", got)
 	}
+}
+
+func TestClientGetPropagatesNoSuchNameErrorAndAllowsUptimeFallback(t *testing.T) {
+	t.Parallel()
+
+	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	defer listener.Close()
+
+	creds := domain.SNMPCredentials{
+		Version: domain.SNMPVersionV2c,
+		V2c:     &domain.SNMPv2cCredentials{Community: "public"},
+	}
+	client, err := NewClient("127.0.0.1", creds, 200*time.Millisecond, 0)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	client.snmp.Port = uint16(listener.LocalAddr().(*net.UDPAddr).Port)
+	if err := client.Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer client.Close()
+
+	// 1. Direct Client.Get must surface gosnmp.NoSuchName instead of returning nil error.
+	responded := respondToSNMPRequests(t, listener, []snmpScriptedResponse{
+		{
+			errStatus: gosnmp.NoSuchName,
+			errIndex:  1,
+			pdus: []gosnmp.SnmpPDU{
+				{Name: OidHrSystemUptime, Type: gosnmp.Null},
+				{Name: OidSysUpTime, Type: gosnmp.Null},
+			},
+		},
+	})
+	_, err = client.Get([]string{OidHrSystemUptime, OidSysUpTime})
+	if err == nil {
+		t.Fatal("Client.Get error = nil, want NoSuchName error")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "nosuchname") || !strings.Contains(err.Error(), "index 1") {
+		t.Fatalf("Client.Get error = %q, want NoSuchName with index 1", err.Error())
+	}
+	if helperErr := <-responded; helperErr != nil {
+		t.Fatalf("SNMP response helper: %v", helperErr)
+	}
+
+	// 2. End-to-end pollUptimeSecs with real *Client retries [sysUpTime] after NoSuchName.
+	responded = respondToSNMPRequests(t, listener, []snmpScriptedResponse{
+		{
+			errStatus: gosnmp.NoSuchName,
+			errIndex:  1,
+			pdus: []gosnmp.SnmpPDU{
+				{Name: OidHrSystemUptime, Type: gosnmp.Null},
+				{Name: OidSysUpTime, Type: gosnmp.Null},
+			},
+		},
+		{
+			errStatus: gosnmp.NoError,
+			pdus: []gosnmp.SnmpPDU{
+				{Name: OidSysUpTime, Type: gosnmp.TimeTicks, Value: uint32(4500)},
+			},
+		},
+	})
+	got, err := pollUptimeSecs(client, OidHrSystemUptime, OidSysUpTime)
+	if err != nil {
+		t.Fatalf("pollUptimeSecs() error = %v", err)
+	}
+	if got == nil || *got != 45 {
+		t.Fatalf("pollUptimeSecs() = %v, want 45", got)
+	}
+	if helperErr := <-responded; helperErr != nil {
+		t.Fatalf("SNMP response helper: %v", helperErr)
+	}
+}
+
+type snmpScriptedResponse struct {
+	errStatus gosnmp.SNMPError
+	errIndex  uint8
+	pdus      []gosnmp.SnmpPDU
+}
+
+func respondToSNMPRequests(t *testing.T, listener *net.UDPConn, responses []snmpScriptedResponse) <-chan error {
+	t.Helper()
+
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 2048)
+		for _, resp := range responses {
+			if err := listener.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+				done <- err
+				return
+			}
+			n, addr, err := listener.ReadFromUDP(buf)
+			if err != nil {
+				done <- err
+				return
+			}
+			request, err := gosnmp.Default.UnmarshalTrap(buf[:n], false)
+			if err != nil {
+				done <- err
+				return
+			}
+
+			packet := &gosnmp.SnmpPacket{
+				Version:    gosnmp.Version2c,
+				Community:  "public",
+				PDUType:    gosnmp.GetResponse,
+				RequestID:  request.RequestID,
+				Error:      resp.errStatus,
+				ErrorIndex: resp.errIndex,
+				Variables:  resp.pdus,
+			}
+			encoded, err := packet.MarshalMsg()
+			if err != nil {
+				done <- err
+				return
+			}
+			if _, err := listener.WriteToUDP(encoded, addr); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	return done
 }
 
 func respondToFirstSNMPRequest(t *testing.T, listener *net.UDPConn, pdus []gosnmp.SnmpPDU) <-chan error {

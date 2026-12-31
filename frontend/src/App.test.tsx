@@ -6,6 +6,10 @@ import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import type { ImportedNodePlacementRequest } from './components/canvas/importedNodePlacementRequest';
+import type {
+  MonitoringDrilldownInput,
+  MonitoringDrilldownTarget,
+} from './components/monitoring/drilldown';
 import type { Area, CanvasMap, Device, Link } from './types/api';
 import type { DeviceRuntimeDTO, SnapshotPayload } from './types/metrics';
 
@@ -29,6 +33,7 @@ const setCanvasMapPrimaryMock = vi.fn<(id: string) => Promise<CanvasMap>>();
 const useWebSocketMock = vi.fn();
 const watermarkPropsMock = vi.hoisted(() => vi.fn());
 const adminDashboardPropsMock = vi.hoisted(() => vi.fn());
+const monitoringWorkspacePropsMock = vi.hoisted(() => vi.fn());
 const hasPermissionMock = vi.hoisted(() => vi.fn());
 const logoutMock = vi.hoisted(() => vi.fn<() => Promise<void>>());
 const dashboardShouldThrowRef = vi.hoisted(() => ({ current: false }));
@@ -98,6 +103,7 @@ vi.mock('./components/NavigationPill', () => ({
     onMapSelect,
     onManageMaps,
     onLogout,
+    canViewMonitoring,
     canViewAdmin,
     userLabel,
   }: {
@@ -105,9 +111,12 @@ vi.mock('./components/NavigationPill', () => ({
     maps: CanvasMap[];
     selectedMapId: string | null;
     selectedMapName: string;
+    canViewMonitoring?: boolean;
     canViewAdmin: boolean;
     userLabel: string;
-    onViewChange: (view: 'hub' | 'canvas' | 'dashboard' | 'admin' | 'settings') => void;
+    onViewChange: (
+      view: 'hub' | 'canvas' | 'dashboard' | 'monitoring' | 'admin' | 'settings',
+    ) => void;
     onAreaSelect: (areaId: string | null) => void;
     onMapSelect: (map: CanvasMap) => void;
     onManageMaps: () => void;
@@ -126,6 +135,11 @@ vi.mock('./components/NavigationPill', () => ({
       <button type="button" onClick={() => onViewChange('dashboard')}>
         Dashboard
       </button>
+      {canViewMonitoring && (
+        <button type="button" onClick={() => onViewChange('monitoring')}>
+          Monitoring
+        </button>
+      )}
       {canViewAdmin && (
         <button type="button" onClick={() => onViewChange('admin')}>
           Admin
@@ -433,6 +447,7 @@ vi.mock('./components/AdminDashboard', () => {
   const MockAdminDashboard = (props: {
     visible?: boolean;
     onOpenMap?: (map: CanvasMap, placementRequest?: ImportedNodePlacementRequest) => void;
+    onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
   }) => {
     adminDashboardPropsMock(props);
     return (
@@ -464,6 +479,17 @@ vi.mock('./components/AdminDashboard', () => {
           }
         >
           Open imported destination map
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            props.onOpenMonitoring?.({
+              tab: 'dashboards',
+              dashboardUid: 'builtin-theia-metrics',
+            })
+          }
+        >
+          Open Theia Metrics
         </button>
       </div>
     );
@@ -514,6 +540,30 @@ vi.mock('./components/settings/UserSettingsPage', () => {
   return {
     default: MockUserSettingsPage,
     UserSettingsPage: MockUserSettingsPage,
+  };
+});
+
+vi.mock('./components/monitoring/MonitoringWorkspace', () => {
+  const MockMonitoringWorkspace = (props: {
+    devices: Device[];
+    areas: Area[];
+    savedMaps: CanvasMap[];
+    initialTarget?: MonitoringDrilldownTarget | null;
+  }) => {
+    monitoringWorkspacePropsMock(props);
+    const { devices, areas, savedMaps, initialTarget } = props;
+    return (
+      <div data-testid="monitoring-workspace">
+        <span>{`monitoring-devices:${devices.length}`}</span>
+        <span>{`monitoring-areas:${areas.length}`}</span>
+        <span>{`monitoring-maps:${savedMaps.length}`}</span>
+        <span>{`monitoring-target:${initialTarget ? `${initialTarget.tab}:${initialTarget.dashboardUid ?? ''}` : 'none'}`}</span>
+      </div>
+    );
+  };
+  return {
+    default: MockMonitoringWorkspace,
+    MonitoringWorkspace: MockMonitoringWorkspace,
   };
 });
 
@@ -621,6 +671,7 @@ describe('App', () => {
     useWebSocketMock.mockReset();
     watermarkPropsMock.mockClear();
     adminDashboardPropsMock.mockClear();
+    monitoringWorkspacePropsMock.mockClear();
     hasPermissionMock.mockReset();
     hasPermissionMock.mockReturnValue(false);
     logoutMock.mockReset();
@@ -1648,5 +1699,105 @@ describe('App', () => {
     await clickButton('Create empty map');
     const reopenedDialog = await screen.findByRole('dialog', { name: 'Create map' });
     expect(within(reopenedDialog).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps Canvas mounted with inert/opacity-zero and WebSocket unpaused on Monitoring, and hides Monitoring without permission', async () => {
+    // Without monitoring:read or logs:read, Monitoring nav button is hidden.
+    hasPermissionMock.mockReturnValue(false);
+    const { unmount } = await renderApp();
+    expect(screen.queryByRole('button', { name: 'Monitoring' })).not.toBeInTheDocument();
+    unmount();
+
+    // With monitoring:read, switching to Monitoring keeps Canvas mounted and WS unpaused.
+    hasPermissionMock.mockImplementation((permission: string) => permission === 'monitoring:read');
+    await renderApp();
+    expect(screen.getByRole('button', { name: 'Monitoring' })).toBeInTheDocument();
+
+    await clickButton('Monitoring');
+    expect(await screen.findByTestId('monitoring-workspace')).toBeInTheDocument();
+
+    const canvasViewport = screen.getByTestId('canvas').parentElement;
+    expect(canvasViewport).not.toHaveClass('hidden');
+    expect(canvasViewport).toHaveClass('opacity-0');
+    expect(canvasViewport).toHaveClass('theia-opacity-zero');
+    expect(canvasViewport).toHaveAttribute('inert');
+
+    expect(useWebSocketMock).toHaveBeenLastCalledWith('/api/v1/ws', null, {
+      requireRuntimeBootstrap: true,
+      runtimeUpdatesPaused: false,
+      trackConnected: false,
+      trackPollingHealth: false,
+    });
+  });
+
+  it('routes Open Theia Metrics from AdminDashboard to MonitoringWorkspace only with monitoring:system:read', async () => {
+    // Missing monitoring:system:read blocks the dashboard jump inside App.tsx.
+    hasPermissionMock.mockImplementation(
+      (permission: string) =>
+        permission === 'admin:dashboard:read' || permission === 'monitoring:read',
+    );
+    const { unmount } = await renderApp();
+    await clickButton('Admin');
+    await clickButton('Open Theia Metrics');
+
+    expect(screen.queryByTestId('monitoring-workspace')).not.toBeInTheDocument();
+    expect(screen.getByTestId('admin-dashboard')).toBeInTheDocument();
+    expect(monitoringWorkspacePropsMock).not.toHaveBeenCalled();
+    unmount();
+
+    // Granting monitoring:system:read switches to monitoring with initialTarget set.
+    hasPermissionMock.mockImplementation(
+      (permission: string) =>
+        permission === 'admin:dashboard:read' ||
+        permission === 'monitoring:read' ||
+        permission === 'monitoring:system:read',
+    );
+    await renderApp();
+    await clickButton('Admin');
+    await clickButton('Open Theia Metrics');
+
+    const workspace = await screen.findByTestId('monitoring-workspace');
+    expect(workspace).toHaveTextContent('monitoring-target:dashboards:builtin-theia-metrics');
+    expect(monitoringWorkspacePropsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        initialTarget: expect.objectContaining({
+          tab: 'dashboards',
+          dashboardUid: 'builtin-theia-metrics',
+          requestId: expect.any(Number),
+        }),
+      }),
+    );
+  });
+
+  it('shows Monitoring rail entry and opens MonitoringWorkspace cleanly for alerts:manage-only users', async () => {
+    hasPermissionMock.mockImplementation((permission: string) => permission === 'alerts:manage');
+
+    await renderApp();
+
+    expect(screen.getByRole('button', { name: 'Monitoring' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Admin' })).not.toBeInTheDocument();
+
+    await clickButton('Monitoring');
+
+    const workspace = await screen.findByTestId('monitoring-workspace');
+    expect(workspace).toHaveTextContent('monitoring-target:none');
+    expect(monitoringWorkspacePropsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        initialTarget: null,
+      }),
+    );
+
+    const canvasViewport = screen.getByTestId('canvas').parentElement;
+    expect(canvasViewport).not.toHaveClass('hidden');
+    expect(canvasViewport).toHaveClass('opacity-0');
+    expect(canvasViewport).toHaveClass('theia-opacity-zero');
+    expect(canvasViewport).toHaveAttribute('inert');
+
+    expect(useWebSocketMock).toHaveBeenLastCalledWith('/api/v1/ws', null, {
+      requireRuntimeBootstrap: true,
+      runtimeUpdatesPaused: false,
+      trackConnected: false,
+      trackPollingHealth: false,
+    });
   });
 });

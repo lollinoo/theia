@@ -23,11 +23,12 @@ Topology-first network operations for MikroTik and ISP/WISP environments: an int
 
 ## Operating Context
 
-- **Daily workflows:** Continuous NOC topology observation, incident and link-fault triage, SNMP/LLDP discovery and node import, saved-map and operational-area curation, manual and bulk SSH/SFTP Device Backups, audited WinBox launches via local Bridge Connector, and optional side-by-side deep RouterOS telemetry in external Grafana/Loki dashboards.
+- **Daily workflows:** Continuous NOC topology observation, incident and link-fault triage, native Monitoring workflows (dashboards, Metrics Explorer, Log Explorer with Live Tail, and alerting), SNMP/LLDP discovery and node import, saved-map and operational-area curation, manual and bulk SSH/SFTP Device Backups, audited WinBox launches via local Bridge Connector, and optional external Grafana/Loki dashboards.
 - **Application surfaces:**
   - Authentication flow (login, forced first-login password change, token password reset)
   - Topology Canvas (primary live map, stays mounted across view switches; semantic zoom, overlays, toolbar, search, alerts, device/link inspection and edit side panels, context menus, zoom controls)
   - Topology Hub (saved maps management, map-local area summaries and management)
+  - Monitoring (native Dashboards with built-in presets, builder, and Grafana JSON import/export; Metrics Explorer; Log Explorer with Live Tail SSE and saved queries; Alerts with rules, silences, history, and notification channels; Datasources)
   - Devices Dashboard (searchable/filterable device inventory, unassigned devices, SSH credentials, Device Backups, config viewer, bulk backups, vendor settings)
   - Admin Dashboard (overview metrics, users, RBAC roles and permissions, audit logs, system settings, node import, Instance Backups)
   - User Settings (account profile, password, timezone/locale, Bridge Connector setup and secret lifecycle)

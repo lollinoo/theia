@@ -103,16 +103,37 @@ func mergeMissingVendorConfigFields(dst *vendor.VendorConfig, defaults vendor.Ve
 	}
 
 	changed := false
-	if dst.SNMP.Static.SoftwareVersionOID == "" && defaults.SNMP.Static.SoftwareVersionOID != "" {
-		dst.SNMP.Static.SoftwareVersionOID = defaults.SNMP.Static.SoftwareVersionOID
-		changed = true
-	}
+	backfillString(&dst.SNMP.Static.SoftwareVersionOID, defaults.SNMP.Static.SoftwareVersionOID, &changed)
+	backfillString(&dst.SNMP.Operational.HrSystemUptimeOID, defaults.SNMP.Operational.HrSystemUptimeOID, &changed)
 	if shouldSyncCPUOID(dst.SNMP.Performance.CPUOID, defaults.SNMP.Performance.CPUOID) {
 		dst.SNMP.Performance.CPUOID = defaults.SNMP.Performance.CPUOID
 		changed = true
 	}
+	backfillString(&dst.SNMP.Performance.VoltageOID, defaults.SNMP.Performance.VoltageOID, &changed)
+	backfillFloat(&dst.SNMP.Performance.VoltageScale, defaults.SNMP.Performance.VoltageScale, &changed)
+	backfillString(&dst.SNMP.Performance.GaugeTableNameOID, defaults.SNMP.Performance.GaugeTableNameOID, &changed)
+	backfillString(&dst.SNMP.Performance.GaugeTableValueOID, defaults.SNMP.Performance.GaugeTableValueOID, &changed)
+	backfillString(&dst.SNMP.Performance.GaugeTableUnitOID, defaults.SNMP.Performance.GaugeTableUnitOID, &changed)
+	backfillString(&dst.SNMP.Performance.InterfaceStatsNameOID, defaults.SNMP.Performance.InterfaceStatsNameOID, &changed)
+	backfillString(&dst.SNMP.Performance.InterfaceStatsLinkDownsOID, defaults.SNMP.Performance.InterfaceStatsLinkDownsOID, &changed)
+	backfillString(&dst.SNMP.Performance.InterfaceStatsRxFCSErrorOID, defaults.SNMP.Performance.InterfaceStatsRxFCSErrorOID, &changed)
+	backfillString(&dst.SNMP.Performance.InterfaceStatsTxFCSErrorOID, defaults.SNMP.Performance.InterfaceStatsTxFCSErrorOID, &changed)
 
 	return changed
+}
+
+func backfillString(dst *string, def string, changed *bool) {
+	if *dst == "" && def != "" {
+		*dst = def
+		*changed = true
+	}
+}
+
+func backfillFloat(dst *float64, def float64, changed *bool) {
+	if *dst == 0 && def != 0 {
+		*dst = def
+		*changed = true
+	}
 }
 
 func shouldSyncCPUOID(existing string, defaultOID string) bool {

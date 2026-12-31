@@ -22,6 +22,7 @@ import { SSHCredentialForm } from './dashboard/SSHCredentialForm';
 import { VendorSettingsPanel } from './dashboard/VendorSettingsPanel';
 import { MaterialIcon } from './MaterialIcon';
 import { ModalDialog } from './ModalDialog';
+import type { MonitoringAccess, MonitoringDrilldownInput } from './monitoring/drilldown';
 import { SidePanel } from './SidePanel';
 import { Badge, Button, EmptyState, InlineNotice } from './ui';
 
@@ -43,6 +44,8 @@ interface DashboardProps {
   onAreaSelect?: (areaId: string | null) => void;
   onOpenMap?: () => void;
   loading?: boolean;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 /** Renders the Dashboard component within the UI component boundary. */
@@ -54,6 +57,8 @@ export function Dashboard({
   onAreaSelect,
   onOpenMap,
   loading = false,
+  onOpenMonitoring,
+  monitoringAccess,
 }: DashboardProps) {
   const { resolvedTheme } = useTheme();
   const [panel, setPanel] = useState<PanelType | null>(null);
@@ -453,6 +458,8 @@ export function Dashboard({
               onDeletePermanently={
                 inventoryScope === 'unassigned' ? handleDeletePermanently : undefined
               }
+              onOpenMonitoring={onOpenMonitoring}
+              monitoringAccess={monitoringAccess}
             />
           </div>
         )}

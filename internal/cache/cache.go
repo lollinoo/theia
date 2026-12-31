@@ -4,15 +4,26 @@ package cache
 
 import (
 	"fmt"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/lollinoo/theia/internal/domain"
 	"github.com/lollinoo/theia/internal/observability"
 )
+
+// DeviceIPMatch holds denormalized device metadata returned by a lock-free IP lookup.
+type DeviceIPMatch struct {
+	DeviceID uuid.UUID
+	Hostname string
+	Vendor   string
+	IP       string
+}
 
 type deviceChangeSource interface {
 	DeviceChanges() <-chan domain.DeviceChangeEvent
@@ -54,6 +65,7 @@ type DeviceLinkCache struct {
 
 	devicesByID      map[uuid.UUID]domain.Device
 	devicesBySysName map[string]uuid.UUID
+	ipIndex          atomic.Pointer[map[string]DeviceIPMatch]
 	linksByID        map[uuid.UUID]domain.Link
 	linksByEndpoint  map[linkEndpointKey]uuid.UUID
 	linksByDevice    map[uuid.UUID]map[uuid.UUID]struct{}
@@ -90,6 +102,8 @@ func NewDeviceLinkCache(deviceRepo domain.DeviceRepository, linkRepo domain.Link
 		linksDirty:       true,
 		needsFullReload:  true,
 	}
+	emptyIPIndex := make(map[string]DeviceIPMatch)
+	cache.ipIndex.Store(&emptyIPIndex)
 
 	if source, ok := deviceRepo.(deviceChangeSubscriber); ok {
 		cache.deviceChanges = source.SubscribeDeviceChanges(256)
@@ -145,6 +159,21 @@ func (c *DeviceLinkCache) GetLinks() ([]domain.Link, error) {
 	}
 
 	return c.links, nil
+}
+
+// LookupDeviceByIP resolves a canonical IP address against the latest
+// published device snapshot without acquiring locks or querying the database.
+func (c *DeviceLinkCache) LookupDeviceByIP(ip string) (DeviceIPMatch, bool) {
+	key := normalizeCanonicalIP(ip)
+	if key == "" {
+		return DeviceIPMatch{}, false
+	}
+	snap := c.ipIndex.Load()
+	if snap == nil {
+		return DeviceIPMatch{}, false
+	}
+	match, ok := (*snap)[key]
+	return match, ok
 }
 
 // GetDeviceByID retrieves device by id data from the package.
@@ -343,6 +372,9 @@ func (c *DeviceLinkCache) applyPendingIncrementalChangesLocked() error {
 			c.upsertDeviceLocked(device)
 		}
 	}
+	if len(devices) > 0 {
+		c.rebuildIPIndexLocked()
+	}
 	for id, event := range links {
 		if event.Kind == domain.ChangeKindDeleted {
 			c.deleteLinkLocked(id)
@@ -465,6 +497,7 @@ func (c *DeviceLinkCache) reloadLocked() error {
 	c.linksDirty = false
 	c.loaded = true
 	c.needsFullReload = false
+	c.rebuildIPIndexLocked()
 	observability.Default().IncCacheReload()
 
 	return nil
@@ -608,6 +641,90 @@ func makeLinkEndpointKey(link domain.Link) linkEndpointKey {
 		targetDeviceID: link.TargetDeviceID,
 		targetIfName:   normalizeInterfaceName(link.TargetIfName),
 	}
+}
+
+type ipIndexCandidate struct {
+	match      DeviceIPMatch
+	nonVirtual bool
+	isPrimary  bool
+	priority   int
+	updatedAt  time.Time
+	createdAt  time.Time
+}
+
+func (c *DeviceLinkCache) rebuildIPIndexLocked() {
+	candidates := make(map[string]ipIndexCandidate, len(c.devicesByID))
+
+	consider := func(rawIP string, device domain.Device, isPrimary bool, priority int) {
+		key := normalizeCanonicalIP(rawIP)
+		if key == "" {
+			return
+		}
+		cand := ipIndexCandidate{
+			match: DeviceIPMatch{
+				DeviceID: device.ID,
+				Hostname: device.Hostname,
+				Vendor:   device.Vendor,
+				IP:       key,
+			},
+			nonVirtual: device.DeviceType != domain.DeviceTypeVirtual,
+			isPrimary:  isPrimary,
+			priority:   priority,
+			updatedAt:  device.UpdatedAt,
+			createdAt:  device.CreatedAt,
+		}
+		if existing, ok := candidates[key]; !ok || ipIndexCandidatePreferred(cand, existing) {
+			candidates[key] = cand
+		}
+	}
+
+	for _, device := range c.devicesByID {
+		for _, addr := range device.Addresses {
+			consider(addr.Address, device, addr.IsPrimary, addr.Priority)
+		}
+		if strings.TrimSpace(device.IP) != "" {
+			consider(device.IP, device, true, 0)
+		}
+	}
+
+	next := make(map[string]DeviceIPMatch, len(candidates))
+	for key, cand := range candidates {
+		next[key] = cand.match
+	}
+	c.ipIndex.Store(&next)
+}
+
+// ipIndexCandidatePreferred enforces deterministic tie-breaking when multiple
+// devices claim the same IP: non-virtual > primary > lower priority > newer
+// UpdatedAt > newer CreatedAt > smaller DeviceID.
+func ipIndexCandidatePreferred(a, b ipIndexCandidate) bool {
+	if a.nonVirtual != b.nonVirtual {
+		return a.nonVirtual
+	}
+	if a.isPrimary != b.isPrimary {
+		return a.isPrimary
+	}
+	if a.priority != b.priority {
+		return a.priority < b.priority
+	}
+	if !a.updatedAt.Equal(b.updatedAt) {
+		return a.updatedAt.After(b.updatedAt)
+	}
+	if !a.createdAt.Equal(b.createdAt) {
+		return a.createdAt.After(b.createdAt)
+	}
+	return a.match.DeviceID.String() < b.match.DeviceID.String()
+}
+
+func normalizeCanonicalIP(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		return addr.Unmap().String()
+	}
+	return domain.NormalizeDeviceAddressValue(trimmed)
 }
 
 func normalizeSysNameLookup(sysName string) string {

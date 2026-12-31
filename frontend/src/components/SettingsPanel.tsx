@@ -772,7 +772,7 @@ export function SettingsPanel({ onSettingsChange }: SettingsPanelProps) {
         <SettingsSection
           id="settings-profiles-heading"
           title="Profiles"
-          description="Credential, SNMP, and Grafana profiles available to managed devices."
+          description="Credential, SNMP, and optional legacy Grafana profiles available to managed devices."
           icon="badge"
           accent="primary"
         >

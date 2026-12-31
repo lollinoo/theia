@@ -7,6 +7,11 @@ import type { ResolvedTheme } from '../../contexts/ThemeContext';
 import { adaptAreaColor } from '../../contexts/ThemeContext';
 import type { Area, Device } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
+import {
+  BUILTIN_DASHBOARD_UIDS,
+  type MonitoringAccess,
+  type MonitoringDrilldownInput,
+} from '../monitoring/drilldown';
 import { AreaTag, StatusBadge } from '../ui';
 import type { RuntimeDeviceRow } from './runtimeDeviceRows';
 
@@ -19,6 +24,8 @@ export interface DeviceRowProps {
   onBackupHistory: (device: Device) => void;
   onViewConfig: (device: Device) => void;
   onDeletePermanently?: (device: Device) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 function areDeviceRowPropsEqual(prev: DeviceRowProps, next: DeviceRowProps): boolean {
@@ -49,7 +56,10 @@ function areDeviceRowPropsEqual(prev: DeviceRowProps, next: DeviceRowProps): boo
     prev.onBackup === next.onBackup &&
     prev.onBackupHistory === next.onBackupHistory &&
     prev.onViewConfig === next.onViewConfig &&
-    prev.onDeletePermanently === next.onDeletePermanently
+    prev.onDeletePermanently === next.onDeletePermanently &&
+    prev.onOpenMonitoring === next.onOpenMonitoring &&
+    prev.monitoringAccess?.metrics === next.monitoringAccess?.metrics &&
+    prev.monitoringAccess?.logs === next.monitoringAccess?.logs
   );
 }
 
@@ -63,6 +73,8 @@ export const DeviceRow = memo(function DeviceRow({
   onBackupHistory,
   onViewConfig,
   onDeletePermanently,
+  onOpenMonitoring,
+  monitoringAccess,
 }: DeviceRowProps) {
   const deviceAreas = row.areaIds.map((id) => areaMap.get(id)).filter((a): a is Area => !!a);
 
@@ -85,6 +97,37 @@ export const DeviceRow = memo(function DeviceRow({
   const handleDeletePermanently = useCallback(() => {
     onDeletePermanently?.(row.device);
   }, [onDeletePermanently, row.device]);
+
+  const handleOpenDashboard = useCallback(() => {
+    onOpenMonitoring?.({
+      tab: 'dashboards',
+      dashboardUid: BUILTIN_DASHBOARD_UIDS.DEVICE_OPERATIONS,
+      deviceId: row.device.id,
+      hostname: row.device.hostname,
+      ip: row.device.ip,
+      vendor: row.device.vendor,
+    });
+  }, [onOpenMonitoring, row.device]);
+
+  const handleViewMetrics = useCallback(() => {
+    onOpenMonitoring?.({
+      tab: 'metrics',
+      deviceId: row.device.id,
+      hostname: row.device.hostname,
+      ip: row.device.ip,
+      vendor: row.device.vendor,
+    });
+  }, [onOpenMonitoring, row.device]);
+
+  const handleViewLogs = useCallback(() => {
+    onOpenMonitoring?.({
+      tab: 'logs',
+      deviceId: row.device.id,
+      hostname: row.device.hostname,
+      ip: row.device.ip,
+      vendor: row.device.vendor,
+    });
+  }, [onOpenMonitoring, row.device]);
 
   return (
     <tr className="border-b border-outline/70 last:border-b-0 [&:nth-child(even)]:bg-surface-container/45 hover:bg-surface-container-high/65 transition-colors duration-150">
@@ -148,6 +191,19 @@ export const DeviceRow = memo(function DeviceRow({
               <IconAction icon="backup" title="Backup Now" onClick={handleBackup} />
               <IconAction icon="history" title="Backup History" onClick={handleBackupHistory} />
               <IconAction icon="description" title="View Config" onClick={handleViewConfig} />
+              {onOpenMonitoring && (monitoringAccess?.metrics ?? true) && (
+                <>
+                  <IconAction
+                    icon="grid_4x4"
+                    title="Open Dashboard"
+                    onClick={handleOpenDashboard}
+                  />
+                  <IconAction icon="speed" title="View Metrics" onClick={handleViewMetrics} />
+                </>
+              )}
+              {onOpenMonitoring && (monitoringAccess?.logs ?? true) && (
+                <IconAction icon="description" title="View Logs" onClick={handleViewLogs} />
+              )}
             </>
           )}
           {onDeletePermanently && (
