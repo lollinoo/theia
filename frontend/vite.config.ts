@@ -43,6 +43,11 @@ export default defineConfig(({ mode }) => {
                 test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
               },
               {
+                name: 'echarts-vendor',
+                priority: 25,
+                test: /node_modules[\\/](echarts|zrender)[\\/]/,
+              },
+              {
                 name: 'reactflow-vendor',
                 priority: 20,
                 test: /node_modules[\\/]@xyflow[\\/]/,

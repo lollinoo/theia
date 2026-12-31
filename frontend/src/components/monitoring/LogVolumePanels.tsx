@@ -60,14 +60,14 @@ function isFilterableDeviceId(key: string): boolean {
 }
 
 const SERIES_PALETTE = [
-  'var(--theia-primary)',
-  'var(--theia-info)',
-  'var(--theia-area-secondary)',
-  'var(--theia-area-tertiary)',
-  'var(--theia-status-warning)',
-  'var(--theia-status-critical)',
-  'var(--theia-status-probing)',
-  'var(--theia-status-unknown)',
+  'var(--theia-chart-1)',
+  'var(--theia-chart-2)',
+  'var(--theia-chart-3)',
+  'var(--theia-chart-4)',
+  'var(--theia-chart-5)',
+  'var(--theia-chart-6)',
+  'var(--theia-chart-7)',
+  'var(--theia-chart-8)',
 ];
 
 function colorForSeries(key: string, index: number, isSeverity: boolean): string {

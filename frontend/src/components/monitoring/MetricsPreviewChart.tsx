@@ -11,14 +11,14 @@ import { EmptyState, InlineNotice, Sheet } from '../ui';
 export const MAX_CHART_SERIES = 20;
 
 const SERIES_STROKE_VARS = [
-  'var(--theia-primary)',
-  'var(--theia-info)',
-  'var(--theia-area-secondary)',
-  'var(--theia-area-tertiary)',
-  'var(--theia-status-warning)',
-  'var(--theia-status-critical)',
-  'var(--theia-status-probing)',
-  'var(--theia-status-unknown)',
+  'var(--theia-chart-1)',
+  'var(--theia-chart-2)',
+  'var(--theia-chart-3)',
+  'var(--theia-chart-4)',
+  'var(--theia-chart-5)',
+  'var(--theia-chart-6)',
+  'var(--theia-chart-7)',
+  'var(--theia-chart-8)',
 ] as const;
 
 export type MetricUnitHint = 'percent' | 'bps' | 'celsius' | 'volts' | 'number';
