@@ -1,5 +1,7 @@
 # Theia Grafana Dashboard Guide
 
+> **Note:** Standard Theia deployments include a built-in native **Theia Metrics** dashboard preset in the Monitoring workspace (backed by bundled VictoriaMetrics), which supersedes manual external Grafana setup. This guide applies only when using an optional external Grafana + Prometheus stack.
+
 This guide explains how to configure and operate the Theia Grafana dashboard in
 [`dashboard.json`](dashboard.json). The goal is not only to import a working
 dashboard, but to use the existing Prometheus metrics to understand how the
@@ -12,7 +14,7 @@ runtime and process metrics exported by the backend process.
 
 ## Source Files
 
-- Dashboard JSON: [`docs/grafana/dashboard.json`](dashboard.json)
+- Dashboard JSON: [`dashboard.json`](dashboard.json)
 - Metric registry and help text: [`internal/observability/registry.go`](../../internal/observability/registry.go)
 - Development Prometheus config: [`docker/prometheus/prometheus.yml`](../../docker/prometheus/prometheus.yml)
 - Production Prometheus config: [`docker/prometheus/prometheus.prod.yml`](../../docker/prometheus/prometheus.prod.yml)
@@ -135,7 +137,7 @@ data source controls dashboard queries.
 2. Go to **Dashboards**.
 3. Select **New**.
 4. Select **Import**.
-5. Upload [`docs/grafana/dashboard.json`](dashboard.json).
+5. Upload [`dashboard.json`](dashboard.json).
 6. When Grafana asks for `DS_PROMETHEUS`, select the Prometheus data source that
    can query `theia-backend`.
 7. Import the dashboard.

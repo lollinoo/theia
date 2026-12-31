@@ -37,17 +37,19 @@ Docker Desktop networking differs from native Linux networking. The standard dev
 
 ## Development Environment
 
-The dev stack runs the application locally with hot-reload for both backend and frontend, plus PostgreSQL and the optional Prometheus/SNMP exporter metrics path.
+The dev stack runs the application locally with hot-reload for both backend and frontend, plus bundled PostgreSQL, VictoriaMetrics, VictoriaLogs, and the native Syslog receiver. Optional legacy Prometheus and SNMP exporter remain available under `--profile metrics`.
 
 ### Stack
 
 | Service | URL | Description |
 |---------|-----|-------------|
-| Backend | http://localhost:8080 | Go API with Air hot-reload |
+| Backend | http://localhost:8080 | Go API with Air hot-reload (also listens on `5514/udp` and `5514/tcp` for Syslog) |
 | Frontend | http://localhost:3000 | React + Vite dev server |
 | PostgreSQL | `127.0.0.1:5432` | Bundled development database |
-| Prometheus | http://localhost:9090 | Metrics and alerting |
-| SNMP exporter | http://localhost:9116 | Prometheus SNMP scrape adapter |
+| VictoriaMetrics | http://localhost:8428 | Native time-series metrics store (`remote_write` target) |
+| VictoriaLogs | http://localhost:9428 | Native log store (Syslog & optional app logs) |
+| Prometheus | http://localhost:9090 | Legacy metrics and alerting (optional, `--profile metrics`) |
+| SNMP exporter | http://localhost:9116 | Legacy Prometheus SNMP scrape adapter (optional, `--profile metrics`) |
 
 ### 1. Clone and start
 
@@ -112,7 +114,7 @@ make test-integration  # Run integration-tagged tests
 
 PostgreSQL is the standard database backend for Theia in development, staging, and production. The normal `make dev` flow starts the backend against the bundled PostgreSQL service and publishes PostgreSQL on `127.0.0.1:5432` for host tools.
 
-Instance backup / restore is supported on PostgreSQL deployments when compatible PostgreSQL client tools are available on `PATH`. PostgreSQL backup jobs require `pg_dump` 18.x; restore validation, staging, and apply require `pg_restore` 18.x; non-dry-run restore apply also requires `pg_dump` 18.x so Theia can take a pre-restore live database backup before changing the database, and `psql` 18.x so Theia can reset the target schema before loading the staged dump.
+Instance Backup / Instance Restore is supported on PostgreSQL deployments when compatible PostgreSQL client tools are available on `PATH`. PostgreSQL backup jobs require `pg_dump` 18.x; restore validation, staging, and apply require `pg_restore` 18.x; non-dry-run restore apply also requires `pg_dump` 18.x so Theia can take a pre-restore live database backup before changing the database, and `psql` 18.x so Theia can reset the target schema before loading the staged dump. `Instance Backup` archives include all PostgreSQL `monitoring_*` tables (dashboards, alert rules, silences, history, saved log queries, and encrypted datasource/notification channel secrets) and intentionally exclude raw VictoriaMetrics and VictoriaLogs data volumes.
 
 ### 4.2 PostgreSQL client tools
 
@@ -406,10 +408,12 @@ The production stack uses compiled images — no hot-reload, no source mounts, n
 | Service | URL | Description |
 |---------|-----|-------------|
 | Frontend | http://localhost:80 | Caddy serving React SPA + API proxy |
-| Backend | internal-only | Compiled Go binary behind the frontend proxy |
+| Backend | internal-only (`127.0.0.1:5514/udp+tcp` for Syslog) | Compiled Go binary behind the frontend proxy; set `SYSLOG_BIND_ADDR=0.0.0.0` (or a management IP) to accept Syslog from LAN devices |
 | PostgreSQL | `127.0.0.1:5432` | Standard bundled production database |
-| Prometheus | http://localhost:9090 | Metrics (optional, `--profile metrics`) |
-| SNMP exporter | http://localhost:9116 | Scrape adapter (optional, `--profile metrics`) |
+| VictoriaMetrics | `http://127.0.0.1:8428` | Bundled time-series metrics store (loopback-bound by default) |
+| VictoriaLogs | `http://127.0.0.1:9428` | Bundled log store (loopback-bound by default) |
+| Prometheus | http://localhost:9090 | Legacy metrics (optional, `--profile metrics`) |
+| SNMP exporter | http://localhost:9116 | Legacy scrape adapter (optional, `--profile metrics`) |
 
 ### 1. Configure environment
 
@@ -480,7 +484,7 @@ make prod-build
 
 This uses `docker-compose.prod-build.yml` as an override and preserves the same production runtime shape.
 
-Or with the metrics stack (Prometheus + SNMP exporter):
+Or with the optional legacy external metrics stack (Prometheus + SNMP exporter):
 
 ```bash
 make prod-metrics
@@ -505,7 +509,7 @@ curl -X POST http://localhost/api/v1/devices \
   }'
 ```
 
-### 4. Configure SNMP scrape targets (metrics profile only)
+### 4. Configure SNMP scrape targets (optional legacy `--profile metrics` only)
 
 Edit `docker/prometheus/prometheus.prod.yml` and add your device IPs:
 
@@ -527,12 +531,12 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod --profile metrics
 ### 5. Production commands
 
 ```bash
-make prod           # Start backend + frontend
+make prod           # Start backend, frontend, PostgreSQL, VictoriaMetrics, and VictoriaLogs
 make prod-build     # Build backend + frontend locally, then start production
-make prod-metrics   # Start with Prometheus + SNMP exporter
+make prod-metrics   # Start with optional legacy Prometheus + SNMP exporter
 make prod-down      # Stop all production containers
 make prod-logs      # Follow backend logs
-make prod-clean     # Stop + delete volumes (resets database)
+make prod-clean     # Stop + delete volumes (resets DB and deletes theia-prod-victoriametrics-data / theia-prod-victorialogs-data)
 ```
 
 ---
@@ -773,7 +777,87 @@ Configuration is loaded from local `config.yaml` when present. The tracked `conf
 | `allowed_origins` | `THEIA_ALLOWED_ORIGINS` | none | Optional comma-separated exact browser origins for direct backend REST/WebSocket access; same-host proxy requests are allowed |
 | `log_level` | `THEIA_LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, `error` |
 
-Runtime settings (poll interval, Prometheus URL, Grafana URL) are stored in the database and configurable via the Settings panel in the UI — no restart needed.
+Runtime settings (poll interval, Prometheus URL, Grafana URL, and `monitoring_*` guardrails/syslog settings) are stored in the database and configurable via the UI or API — no restart needed.
+
+#### Native monitoring, Syslog, and alerting (31 Go environment variables)
+
+| config.yaml key (`monitoring.*`) | Environment variable | Default | Description |
+|----------------------------------|----------------------|---------|-------------|
+| `victoria_metrics_url` | `THEIA_VICTORIAMETRICS_URL` | `""` | VictoriaMetrics base URL (HTTP/HTTPS, no query/fragment); Compose sets `http://victoriametrics:8428` |
+| `victoria_logs_url` | `THEIA_VICTORIALOGS_URL` | `""` | VictoriaLogs base URL (HTTP/HTTPS, no query/fragment); Compose sets `http://victorialogs:9428` |
+| `metrics_retention` | `THEIA_MONITORING_METRICS_RETENTION` | `90d` | Metrics retention hint (duration string such as `24h`, `30d`, `90d`, `12w`, `1y`; VictoriaMetrics/VictoriaLogs require `>= 1d` and treat lowercase `m` as minutes) |
+| `logs_retention` | `THEIA_MONITORING_LOGS_RETENTION` | `90d` | Logs retention hint (duration string such as `24h`, `30d`, `90d`, `12w`, `1y`; VictoriaMetrics/VictoriaLogs require `>= 1d` and treat lowercase `m` as minutes) |
+| `remote_write_enabled` | `THEIA_MONITORING_REMOTE_WRITE_ENABLED` | `true` | Enable asynchronous `remote_write` pushes when `THEIA_VICTORIAMETRICS_URL` is set |
+| `remote_write_batch_size` | `THEIA_MONITORING_REMOTE_WRITE_BATCH_SIZE` | `2000` | Max samples per `remote_write` batch |
+| `remote_write_flush_interval_ms` | `THEIA_MONITORING_REMOTE_WRITE_FLUSH_INTERVAL_MS` | `2000` | Max interval (ms) between `remote_write` flushes |
+| `remote_write_queue_capacity` | `THEIA_MONITORING_REMOTE_WRITE_QUEUE_CAPACITY` | `100000` | Bounded in-memory sample queue capacity |
+| `remote_write_timeout_seconds` | `THEIA_MONITORING_REMOTE_WRITE_TIMEOUT_SECONDS` | `5` | Per-request HTTP timeout (seconds) for `remote_write` |
+| `remote_write_retries` | `THEIA_MONITORING_REMOTE_WRITE_RETRIES` | `3` | Retry count for transient `remote_write` failures |
+| `self_metrics_interval_seconds` | `THEIA_MONITORING_SELF_METRICS_INTERVAL_SECONDS` | `15` | Interval (seconds) for pushing Theia backend self-metrics to VictoriaMetrics |
+| `dynamic_interface_default_regex` | `THEIA_MONITORING_DYNAMIC_INTERFACE_DEFAULT_REGEX` | `(?is)^(<.*>\|pppoe-.*\|l2tp-.*\|pptp-.*\|sstp-.*\|ovpn-.*)$` | Default dynamic-interface regex (max 256 chars) |
+| `dynamic_interface_max_series` | `THEIA_MONITORING_DYNAMIC_INTERFACE_MAX_SERIES` | `256` | Max per-device interface series cap (`1..4096`); physical interfaces are prioritized over dynamic ones |
+| `syslog_enabled` | `THEIA_SYSLOG_ENABLED` | `true` | Enable built-in UDP/TCP Syslog receiver when VictoriaLogs is configured |
+| `syslog_udp_addr` | `THEIA_SYSLOG_UDP_ADDR` | `:5514` | UDP Syslog bind address (empty disables UDP) |
+| `syslog_tcp_addr` | `THEIA_SYSLOG_TCP_ADDR` | `:5514` | TCP Syslog bind address (empty disables TCP) |
+| `syslog_recv_buffer_bytes` | `THEIA_SYSLOG_RECV_BUFFER_BYTES` | `4194304` | UDP socket receive buffer size in bytes |
+| `syslog_workers` | `THEIA_SYSLOG_WORKERS` | `4` | Syslog parser worker count (`1..64`) |
+| `syslog_queue_capacity` | `THEIA_SYSLOG_QUEUE_CAPACITY` | `16384` | Bounded Syslog ingest queue capacity |
+| `syslog_rate_limit_per_ip` | `THEIA_SYSLOG_RATE_LIMIT_PER_IP` | `200` | Sustained Syslog messages/sec per source IP |
+| `syslog_rate_burst_per_ip` | `THEIA_SYSLOG_RATE_BURST_PER_IP` | `500` | Burst Syslog messages per source IP |
+| `syslog_unknown_ip_policy` | `THEIA_SYSLOG_UNKNOWN_IP_POLICY` | `drop` | Policy for Syslog packets from unknown IPs: `drop` or `allowlist` |
+| `syslog_allowed_cidrs` | `THEIA_SYSLOG_ALLOWED_CIDRS` | `""` | Comma-separated CIDRs permitted when `unknown_ip_policy=allowlist` |
+| `app_logs_to_victorialogs` | `THEIA_MONITORING_APP_LOGS_ENABLED` | `false` | Forward Theia backend application logs to VictoriaLogs (`source_type=theia_backend`) |
+| `logs_batch_size` | `THEIA_MONITORING_LOGS_BATCH_SIZE` | `1000` | Max log entries per VictoriaLogs JSONLine batch |
+| `logs_flush_interval_ms` | `THEIA_MONITORING_LOGS_FLUSH_INTERVAL_MS` | `1000` | Max interval (ms) between VictoriaLogs flushes |
+| `logs_queue_capacity` | `THEIA_MONITORING_LOGS_QUEUE_CAPACITY` | `50000` | Bounded in-memory log queue capacity |
+| `logs_timeout_seconds` | `THEIA_MONITORING_LOGS_TIMEOUT_SECONDS` | `5` | Per-request HTTP timeout (seconds) for VictoriaLogs writes |
+| `logs_retries` | `THEIA_MONITORING_LOGS_RETRIES` | `3` | Retry count for transient VictoriaLogs write failures |
+| `alert_history_retention_days` | `THEIA_ALERT_HISTORY_RETENTION_DAYS` | `90` | Native alert history retention in PostgreSQL (`1..3650` days) |
+| `alert_eval_interval_seconds` | `THEIA_ALERT_EVAL_INTERVAL_SECONDS` | `15` | Native alert rule evaluation interval (`5..300` seconds) |
+
+#### Compose host variables (9 variables)
+
+| Environment variable | Default | Description |
+|----------------------|---------|-------------|
+| `VICTORIAMETRICS_RETENTION` | `90d` | VictoriaMetrics `-retentionPeriod` flag (`>= 1d`, e.g., `24h`, `30d`, `90d`, `12w`, `1y`; lowercase `m` means minutes) |
+| `VICTORIALOGS_RETENTION` | `90d` | VictoriaLogs `-retentionPeriod` flag (`>= 1d`, e.g., `24h`, `30d`, `90d`, `12w`, `1y`; lowercase `m` means minutes) |
+| `VICTORIAMETRICS_BIND_ADDR` | `127.0.0.1` | Production host bind address for VictoriaMetrics |
+| `VICTORIAMETRICS_PORT` | `8428` | Host port for VictoriaMetrics |
+| `VICTORIALOGS_BIND_ADDR` | `127.0.0.1` | Production host bind address for VictoriaLogs |
+| `VICTORIALOGS_PORT` | `9428` | Host port for VictoriaLogs |
+| `SYSLOG_BIND_ADDR` | `127.0.0.1` | Production host bind address for Syslog (`0.0.0.0` or management IP for LAN devices) |
+| `SYSLOG_UDP_PORT` | `5514` | Host UDP port for Syslog |
+| `SYSLOG_TCP_PORT` | `5514` | Host TCP port for Syslog |
+
+#### Runtime monitoring database settings (8 keys)
+
+Editable at runtime via `PUT /api/v1/settings/{key}` without restarting (3 dynamic-interface keys):
+
+- `monitoring_dynamic_interfaces_enabled` (`false`): include matching dynamic interfaces globally (overridable per SNMP profile or device).
+- `monitoring_dynamic_interface_regex`: override dynamic-interface regex (max 256 chars).
+- `monitoring_max_interface_series` (`256`): override per-device interface series cap (`1..4096`).
+
+Managed exclusively via `PUT /api/v1/monitoring/syslog/settings` (`datasources:manage` permission; rejected by `/api/v1/settings/{key}` with `400`, updated via JSON fields `unknown_ip_policy`, `allowed_cidrs`, `rate_limit_per_ip`, `rate_burst_per_ip`, and `app_logs_enabled`):
+
+- `monitoring_syslog_unknown_ip_policy` (`drop` | `allowlist`): live Syslog unknown-IP policy.
+- `monitoring_syslog_allowed_cidrs`: live comma-separated CIDR allowlist.
+- `monitoring_syslog_rate_limit_per_ip` (`200`): live per-IP messages/sec limit.
+- `monitoring_syslog_rate_burst_per_ip` (`500`): live per-IP burst capacity.
+- `monitoring_app_logs_enabled` (`false`): live toggle for forwarding backend application logs to VictoriaLogs.
+
+#### Managed `theia-admin` Docker & Kubernetes monitoring defaults and flags
+
+`theia-admin install`, `theia-admin restore`, and `theia-admin import` (Docker) provision VictoriaMetrics (`v1.159.0`), VictoriaLogs (`v1.57.0`), dedicated persistent volumes/PVCs (`20Gi` default in Kubernetes), and Syslog (`5514/udp+tcp`) by default, with zero host ports published for VictoriaMetrics or VictoriaLogs:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-metrics-retention` | `90d` | VictoriaMetrics retention period (`^[1-9][0-9]*[hdwy]$`, `>= 1d`, e.g., `24h`, `30d`, `90d`, `12w`, `1y`; VictoriaMetrics treats lowercase `m` as minutes) |
+| `-logs-retention` | `90d` | VictoriaLogs retention period (`^[1-9][0-9]*[hdwy]$`, `>= 1d`, e.g., `24h`, `30d`, `90d`, `12w`, `1y`; VictoriaLogs treats lowercase `m` as minutes) |
+| `-syslog-bind-address` | `127.0.0.1` | Docker host bind address for Syslog ports |
+| `-syslog-udp-port` | `5514` | Syslog UDP port (`0` disables UDP exposure) |
+| `-syslog-tcp-port` | `5514` | Syslog TCP port (`0` disables TCP exposure) |
+| `-syslog-service-type` | `ClusterIP` | Kubernetes `<release>-syslog` Service type (`ClusterIP`, `NodePort`, `LoadBalancer`) |
+| `-disable-monitoring` | `false` | Disable bundled VictoriaMetrics, VictoriaLogs, and Syslog provisioning |
 
 All protected `/api/v1` routes use the first-party password session cookie `theia_session`. Mutating requests must also send the `X-CSRF-Token` header with the value from the readable `theia_csrf` cookie. `/metrics` uses `THEIA_METRICS_TOKEN`.
 
@@ -1069,7 +1153,7 @@ histogram_quantile(
 )
 ```
 
-The related rules in `docker/prometheus/alert_rules.yml` mean:
+The related rules in `docker/prometheus/alert_rules.yml` (18 rules total) are also seeded as built-in native alert presets in Theia's **Monitoring -> Alerts -> Rules** view, where they are evaluated directly against bundled VictoriaMetrics without requiring an external Prometheus server. Specifically:
 
 - `RuntimeRecoveryFailures`: at least one failed recovery occurred in the rolling five-minute window, grouped by target, mode, and reason, and that condition persisted for ten minutes. Inspect the failure reason before increasing capacity; snapshot, replay, and HTTP failures have different causes.
 - `RuntimeAckLagHigh`: the target's five-minute ACK lag p95 stayed above 32 versions for ten minutes. This usually indicates a slow client, event-loop stalls, network delay, or sustained producer/backpressure pressure.
@@ -1156,9 +1240,18 @@ curl -s http://localhost:8080/api/v1/links | python3 -m json.tool
 curl -X DELETE http://localhost:8080/api/v1/links/<uuid>
 ```
 
-### Prometheus / metrics not showing
+### Native VictoriaMetrics, VictoriaLogs, or Syslog not showing data
 
-1. Check Prometheus is running: http://localhost:9090/targets — all targets should be `UP`
+1. Check service health:
+   - VictoriaMetrics: `curl -sf http://127.0.0.1:8428/health`
+   - VictoriaLogs: `curl -sf http://127.0.0.1:9428/health`
+2. Verify `THEIA_VICTORIAMETRICS_URL` and `THEIA_VICTORIALOGS_URL` are set on the backend container (and that **Monitoring -> Datasources** shows system datasources as configured). If VictoriaLogs is unconfigured, Log Explorer returns HTTP `503` (`victorialogs_not_configured`).
+3. For Syslog from LAN routers in production Compose or managed Docker deployments, ensure `SYSLOG_BIND_ADDR` (or `-syslog-bind-address`) is set to a LAN-reachable IP or `0.0.0.0` instead of `127.0.0.1`, firewall port `5514/udp` or `5514/tcp` is open, and the sender's IP matches a known device in Theia (or is permitted via `monitoring_syslog_unknown_ip_policy=allowlist` + `monitoring_syslog_allowed_cidrs`).
+4. Inspect backend `/metrics` counters (`theia_remote_write_*`, `theia_syslog_*`, `theia_victorialogs_*`) for queue drops, rate-limited IPs, or unknown-IP drops.
+
+### Optional external Prometheus / metrics not showing
+
+1. Start the optional `--profile metrics` stack (`make prod-metrics`) and check http://localhost:9090/targets — all targets should be `UP`
 2. In the Theia UI, open Settings and confirm the Prometheus URL is set to a host-reachable Prometheus address for the Docker host/network, for example `http://<docker-host-address>:9090`
 3. Metrics appear only after the first successful scrape cycle (~15–30 seconds after startup)
 

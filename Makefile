@@ -54,6 +54,7 @@ dev: ## Start full dev stack (backend + frontend + PostgreSQL + VictoriaMetrics 
 	@Write-Output "  PostgreSQL:      postgres://theia:theia@127.0.0.1:5432/theia?sslmode=disable"
 	@Write-Output "  VictoriaMetrics: http://localhost:8428"
 	@Write-Output "  VictoriaLogs:    http://localhost:9428"
+	@Write-Output "  Syslog:          5514/udp, 5514/tcp"
 	@Write-Output ""
 	@Write-Output "Login with administrator / theia, then change the password when prompted."
 	@Write-Output "Run 'make wisp-lab' and 'make wisp-seed-all' to add lab devices"
@@ -69,6 +70,7 @@ dev: ## Start full dev stack (backend + frontend + PostgreSQL + VictoriaMetrics 
 	@echo "  PostgreSQL:      postgres://theia:theia@127.0.0.1:5432/theia?sslmode=disable"
 	@echo "  VictoriaMetrics: http://localhost:8428"
 	@echo "  VictoriaLogs:    http://localhost:9428"
+	@echo "  Syslog:          5514/udp, 5514/tcp"
 	@echo ""
 	@echo "Login with administrator / theia, then change the password when prompted."
 	@echo "Run 'make wisp-lab' and 'make wisp-seed-all' to add lab devices"
@@ -205,6 +207,7 @@ prod: ## Start production stack (pulls from GHCR)
 	@$$frontendPort = '80'; if (Test-Path '.env.prod') { $$line = Get-Content '.env.prod' | Where-Object { $$_ -match '^FRONTEND_PORT=' } | Select-Object -First 1; if ($$line) { $$frontendPort = ($$line -split '=', 2)[1] } }; Write-Output "  Frontend:        http://localhost:$$frontendPort"; Write-Output "  API proxy:       http://localhost:$$frontendPort/api/v1"
 	@Write-Output "  VictoriaMetrics: http://127.0.0.1:8428 (loopback-bound)"
 	@Write-Output "  VictoriaLogs:    http://127.0.0.1:9428 (loopback-bound)"
+	@Write-Output "  Syslog:          127.0.0.1:5514/udp, 127.0.0.1:5514/tcp (loopback-bound)"
 	@Write-Output ""
 	@Write-Output "Run 'make prod-logs' to follow backend logs."
 else
@@ -216,6 +219,7 @@ prod: ## Start production stack (pulls from GHCR)
 	@echo "  API proxy:       http://localhost:$$(grep FRONTEND_PORT .env.prod 2>/dev/null | cut -d= -f2 || echo 80)/api/v1"
 	@echo "  VictoriaMetrics: http://127.0.0.1:8428 (loopback-bound)"
 	@echo "  VictoriaLogs:    http://127.0.0.1:9428 (loopback-bound)"
+	@echo "  Syslog:          127.0.0.1:5514/udp, 127.0.0.1:5514/tcp (loopback-bound)"
 	@echo ""
 	@echo "Run 'make prod-logs' to follow backend logs."
 endif
@@ -241,7 +245,7 @@ prod-postgres: ## Start production stack on PostgreSQL
 	@Write-Output ""
 	@Write-Output "MikroTik Theia production stack is running on PostgreSQL."
 
-prod-postgres-metrics: ## Start production stack on PostgreSQL with metrics
+prod-postgres-metrics: ## Start production stack on PostgreSQL with legacy Prometheus + SNMP exporter
 	docker compose -f docker-compose.prod.yml --env-file .env.prod --profile postgres up -d postgres
 	@docker compose -f docker-compose.prod.yml --env-file .env.prod --profile postgres --profile metrics up -d; if ($$LASTEXITCODE -ne 0) { exit $$LASTEXITCODE }
 	@Write-Output ""
@@ -253,7 +257,7 @@ prod-postgres: ## Start production stack on PostgreSQL
 	@echo ""
 	@echo "MikroTik Theia production stack is running on PostgreSQL."
 
-prod-postgres-metrics: ## Start production stack on PostgreSQL with metrics
+prod-postgres-metrics: ## Start production stack on PostgreSQL with legacy Prometheus + SNMP exporter
 	@$(PROD_COMPOSE_ENV); docker compose -f docker-compose.prod.yml --env-file .env.prod --profile postgres up -d postgres
 	@$(PROD_COMPOSE_ENV); docker compose -f docker-compose.prod.yml --env-file .env.prod --profile postgres --profile metrics up -d
 	@echo ""

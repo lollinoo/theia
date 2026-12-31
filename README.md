@@ -24,7 +24,7 @@ The long-term direction is an operations surface that can:
 Theia currently includes:
 
 - **Topology canvas**: interactive React Flow canvas with devices, links, saved maps, areas, ghost devices, visual colors, zoom controls, and runtime overlays.
-- **Discovery and monitoring**: SNMP device polling, LLDP/CDP topology discovery, Prometheus integration, interface counters, health normalization, and realtime WebSocket updates.
+- **Discovery and monitoring**: SNMP device polling, LLDP/CDP topology discovery, native VictoriaMetrics (`remote_write`) and VictoriaLogs storage, built-in UDP/TCP Syslog receiver (`5514/udp+tcp`), native ECharts dashboards with built-in presets and best-effort Grafana JSON import, Log Explorer with Live Tail SSE, native alerting engine (18 built-in presets), and realtime WebSocket updates. Optional external Prometheus/SNMP exporter/Grafana remain supported.
 - **Device operations**: device CRUD, SNMP profiles, credential profiles, WinBox credential assignment, probe ports, notes, tags, and vendor-aware behavior.
 - **Backups**: SSH/SFTP device backups, bulk backup runs with pause/resume/cancel support, backup file downloads, PostgreSQL instance backup and restore flows, and backup retention settings.
 - **Administration**: first-party password auth, session and CSRF protection, RBAC permissions, admin users, roles, role permissions, password reset, and audit logs.
@@ -34,12 +34,12 @@ Theia currently includes:
 
 ## Architecture
 
-Theia is organized around a Go backend, PostgreSQL persistence, a React/Vite frontend, and optional supporting services.
+Theia is organized around a Go backend, PostgreSQL persistence, bundled VictoriaMetrics and VictoriaLogs monitoring stores, a React/Vite frontend, and optional external integrations.
 
 ```text
 Browser
   |
-  | REST + WebSocket
+  | REST + SSE + WebSocket
   v
 React/Vite frontend  <---- Caddy HTTPS proxy in managed deployments
   |
@@ -47,19 +47,20 @@ React/Vite frontend  <---- Caddy HTTPS proxy in managed deployments
 Go backend API
   |-- PostgreSQL repositories and migrations
   |-- SNMP discovery and polling workers
-  |-- Prometheus and SNMP metric collection
-  |-- WebSocket runtime snapshot/delta hub
-  |-- backup schedulers and restore services
+  |-- native remote_write metrics, Syslog (5514/udp+tcp), and LogsQL proxy
+  |-- native dashboards, alerting engine, and WebSocket runtime hub
+  |-- backup schedulers and Instance Restore services
   |-- auth, RBAC, audit, settings, and bridge services
   |
-  +--> Network devices via SNMP / SSH / SFTP
-  +--> Prometheus / SNMP exporter
+  +--> Network devices via SNMP / SSH / SFTP (and inbound Syslog 5514/udp+tcp)
+  +--> VictoriaMetrics (:8428) & VictoriaLogs (:9428)
+  +--> Optional Prometheus / SNMP exporter (--profile metrics)
   +--> local WinBox Bridge Connector
 ```
 
 ### Backend
 
-The backend entrypoint is `cmd/theia`. It loads configuration, wires repositories and services, starts polling and backup workers, exposes `/api/v1` REST endpoints, serves `/api/v1/ws` for realtime browser updates, and exposes `/metrics` for Prometheus-compatible scraping. Managed deployments verify offline PostgreSQL migrations before HTTP startup through the shared maintenance engine.
+The backend entrypoint is `cmd/theia`. It loads configuration, wires repositories and services, starts polling, metrics `remote_write`, Syslog ingestion, alert evaluation, and backup workers, exposes `/api/v1` REST and SSE endpoints, serves `/api/v1/ws` for realtime browser updates, and exposes `/metrics` for Prometheus-compatible scraping. Managed deployments verify offline PostgreSQL migrations before HTTP startup through the shared maintenance engine.
 
 The main backend packages live under `internal/`:
 
@@ -67,23 +68,25 @@ The main backend packages live under `internal/`:
 - `internal/service`: domain orchestration for devices, backups, auth, bridge launch flow, settings, vendors, and instance restore.
 - `internal/repository/postgres`: PostgreSQL repositories and migrations.
 - `internal/snmp`, `internal/collector`, `internal/worker`: discovery, polling, runtime snapshots, and metric collection.
+- `internal/metrics/remotewrite`, `internal/victorialogs`, `internal/syslog`: VictoriaMetrics `remote_write` batching/self-metrics push, VictoriaLogs JSONLine ingestion and LogsQL queries, and UDP/TCP Syslog parsing/rate limiting.
+- `internal/monitoringquery`, `internal/monitoringdashboards`, `internal/monitoringalerts`: PromQL/LogsQL query proxy, native dashboard presets and Grafana JSON importer, and alert rule evaluation/notifications.
 - `internal/ws`: WebSocket message contracts, runtime snapshots, deltas, resync behavior, and hub metrics.
 - `internal/domain`: shared domain models and repository interfaces.
 
 ### Frontend
 
-The frontend lives in `frontend/` and uses React, Vite, TypeScript, React Flow, D3 force layout helpers, Tailwind, Biome, Vitest, and Playwright.
+The frontend lives in `frontend/` and uses React, Vite, TypeScript, React Flow, D3 force layout helpers, ECharts, Tailwind, Biome, Vitest, and Playwright.
 
-The top-level app keeps the topology canvas mounted while switching between canvas, topology hub, dashboard, admin, and user settings views. It uses REST endpoints for canonical topology and configuration data, then keeps runtime state fresh through `/api/v1/ws`.
+The top-level app keeps the topology canvas mounted while switching between canvas, topology hub, monitoring, dashboard, admin, and user settings views. It uses REST endpoints for canonical topology, monitoring, and configuration data, SSE for Log Explorer Live Tail, and `/api/v1/ws` for realtime runtime state and alert events.
 
 ### Data Flow
 
 1. Devices are created manually, through seed scripts, or from lab workflows.
 2. The backend probes devices with SNMP and discovers interfaces, LLDP/CDP neighbors, vendor details, and runtime health.
-3. Canonical devices, links, maps, positions, areas, credentials, backup records, users, roles, and settings are stored in PostgreSQL.
-4. Workers poll runtime metrics from SNMP and Prometheus sources.
-5. The WebSocket hub broadcasts full snapshots, deltas, topology changes, and resync notices to browser clients.
-6. The frontend combines canonical topology with runtime state to render the live canvas, dashboards, alerts, panels, and admin workflows.
+3. Canonical devices, links, maps, positions, areas, credentials, backup records, monitoring dashboards/alert rules/datasources, users, roles, and settings are stored in PostgreSQL.
+4. Workers push polled device/interface/self metrics to VictoriaMetrics via `remote_write`, ingest device Syslog (`5514/udp+tcp`) into VictoriaLogs, and evaluate alert rules against VictoriaMetrics/VictoriaLogs.
+5. The WebSocket hub broadcasts full snapshots, deltas, topology changes, alert events, and resync notices to browser clients.
+6. The frontend combines canonical topology with runtime state to render the live canvas, native monitoring workspace, dashboards, alerts, panels, and admin workflows.
 
 ## Installation
 
@@ -128,8 +131,11 @@ Common development URLs:
 - Frontend: http://localhost:3000
 - Backend API: http://localhost:8080
 - PostgreSQL: `127.0.0.1:5432`
-- Prometheus: http://localhost:9090
-- SNMP exporter: http://localhost:9116
+- VictoriaMetrics: http://localhost:8428
+- VictoriaLogs: http://localhost:9428
+- Syslog receiver: `5514/udp`, `5514/tcp`
+- Optional legacy Prometheus (`--profile metrics`): http://localhost:9090
+- Optional legacy SNMP exporter (`--profile metrics`): http://localhost:9116
 
 For a self-contained topology demo:
 
@@ -147,14 +153,14 @@ For the full setup guide, including production, staging, configuration, keyring 
 
 ## Grafana Dashboards
 
-The optional Grafana dashboards under [`grafana/mikrotik-metrics/`](grafana/mikrotik-metrics/) can run alongside Theia to provide deeper RouterOS telemetry and logs. Grafana and Loki remain operator-managed external services; Theia's Compose stacks do not provision them.
+Theia includes built-in native Monitoring presets (**Network Fleet Overview**, **Device / MikroTik Operations**, **Device Logs**, and **Theia Metrics**) backed by VictoriaMetrics and VictoriaLogs, plus a best-effort native **Grafana JSON Importer** in the Monitoring workspace. The JSON files under [`grafana/mikrotik-metrics/`](grafana/mikrotik-metrics/) and [`grafana/theia-metrics/`](grafana/theia-metrics/) remain available for optional external Grafana/Loki setups or as reference templates for native import. Grafana and Loki are operator-managed external services; Theia's Compose stacks do not provision them.
 
 | Dashboard | Datasource | Coverage |
 | --- | --- | --- |
-| [MikroTik Operations - Full](grafana/mikrotik-metrics/mikrotik-graphs.json) | Prometheus | Identity, hardware, uptime, CPU, RAM, environment, physical and PPPoE traffic, Ethernet state, link-down events, capacity, and FCS errors. |
-| [MikroTik Logs - Full](grafana/mikrotik-metrics/mikrotik-logs.json) | Loki | Filtered and severity totals, topic trends, top topics, and detailed RouterOS log exploration. |
+| [MikroTik Operations - Full](grafana/mikrotik-metrics/mikrotik-graphs.json) | Prometheus / VictoriaMetrics | Identity, hardware, uptime, CPU, RAM, environment, physical and PPPoE traffic, Ethernet state, link-down events, capacity, and FCS errors. |
+| [MikroTik Logs - Full](grafana/mikrotik-metrics/mikrotik-logs.json) | Loki (native equivalent in Log Explorer) | Filtered and severity totals, topic trends, top topics, and detailed RouterOS log exploration. |
 
-In Grafana, use **Dashboards -> New -> Import** for each JSON file, map its Prometheus or Loki datasource variable, and select one Routerboard. Both dashboards use single-select datasource and Routerboard variables. Used with Theia's topology and runtime health, they can help isolate whether an operational symptom originates in Theia, a router or interface, the SNMP/Prometheus telemetry path, or the syslog/Loki path.
+For external Grafana, use **Dashboards -> New -> Import** for each JSON file and map its datasource variable. Inside Theia, use **Monitoring -> Dashboards -> Import JSON** for best-effort native conversion.
 
 ## Bridge Connector
 
@@ -179,10 +185,10 @@ For the full connector setup, stable install paths, advanced `config.json` shape
 
 - **ISP topology operations**: model core, POP, edge, tower, and subscriber network layers with maps, areas, link health, and routing lab fixtures.
 - **Network discovery**: seed or add devices, run SNMP/LLDP/CDP discovery, and build a topology that reflects observed neighbor data.
-- **Live monitoring**: track reachability, interface status, traffic counters, health states, alerts, and Prometheus availability in a live browser session.
+- **Live monitoring**: track reachability, interface status, traffic counters, health states, native ECharts dashboards, Metrics Explorer, Log Explorer with Live Tail SSE, and built-in alerting in one browser session.
 - **Operational maps**: create saved maps, materialize area views, preserve manual device placement, and use ghost devices to keep cross-area context visible.
 - **Device access**: launch WinBox from a topology node through a local, audited, per-user bridge flow.
-- **Backup and recovery**: schedule or run device backups, download backup files, run bulk operations, and create or restore PostgreSQL instance backups.
+- **Backup and recovery**: schedule or run Device Backups, download backup files, run bulk operations, and create or restore encrypted Instance Backups (covering PostgreSQL including `monitoring_*` configuration/secrets, retained Device Backups, SSH known hosts, and certificates; raw VictoriaMetrics and VictoriaLogs volumes are excluded and managed separately).
 - **Restore session safety**: a completed instance restore revokes every login session restored from the archive; all connected users and devices are returned to the login page and must authenticate again.
 - **Team administration**: manage users, roles, permissions, audit logs, password resets, and account-level Bridge Connector settings.
 - **Development and demos**: use the WISP lab to reproduce topology discovery, OSPF/BGP checks, and radio access-layer scenarios without real hardware.
@@ -194,7 +200,7 @@ The main local task surface is the `Makefile`.
 Useful commands:
 
 ```bash
-make dev              # Start backend, frontend, PostgreSQL, Prometheus, and SNMP exporter
+make dev              # Start backend, frontend, PostgreSQL, VictoriaMetrics, and VictoriaLogs
 make logs             # Follow backend logs
 make stop             # Stop the development stack
 make clean            # Stop containers and remove dev volumes
@@ -216,8 +222,8 @@ cmd/
   theia-scale-lab/  scale-lab utility
 frontend/           React/Vite frontend
 internal/           backend API, services, domain, repositories, workers, collectors
-docker/             Prometheus, SNMP, and lab container assets
-grafana/            optional Grafana dashboard JSON for monitoring and debugging
+docker/             optional Prometheus/SNMP (--profile metrics) and WISP lab container assets
+grafana/            optional external Grafana dashboard JSON and native import reference templates
 scripts/            seed, validation, test, backup, and bridge helper scripts
 vendors/            vendor capability definitions
 docs/               project documentation and planning artifacts

@@ -40,6 +40,10 @@ foreach ($removedService in @("snmp-router", "snmp-switch", "ssh-mock", "snmp-ap
   Assert-True ($null -eq (Get-ServiceProperty $services $removedService)) "service '$removedService' must not be defined in docker-compose.yml"
 }
 
+foreach ($metricsProfileService in @("prometheus", "snmp-exporter")) {
+  Assert-True ($null -eq (Get-ServiceProperty $services $metricsProfileService)) "service '$metricsProfileService' must be isolated under --profile metrics (absent from --profile dev --profile test)"
+}
+
 $backend = Get-ServiceProperty $services "backend"
 $frontend = Get-ServiceProperty $services "frontend"
 $victoriametrics = Get-ServiceProperty $services "victoriametrics"
@@ -59,12 +63,16 @@ Assert-True ($backendPorts.Count -gt 0) "backend must publish a host port"
 Assert-True ($frontendPorts.Count -gt 0) "frontend must publish a host port"
 
 $backendPortMatches = @($backendPorts | Where-Object { $_.target -eq 8080 -and $_.published -eq "8080" -and $_.protocol -eq "tcp" })
+$backendSyslogUdpMatches = @($backendPorts | Where-Object { $_.target -eq 5514 -and $_.published -eq "5514" -and $_.protocol -eq "udp" })
+$backendSyslogTcpMatches = @($backendPorts | Where-Object { $_.target -eq 5514 -and $_.published -eq "5514" -and $_.protocol -eq "tcp" })
 $frontendPortMatches = @($frontendPorts | Where-Object { $_.target -eq 3000 -and $_.published -eq "3000" -and $_.protocol -eq "tcp" })
 $vmPorts = @(Get-ServiceProperty $victoriametrics "ports")
 $vlPorts = @(Get-ServiceProperty $victorialogs "ports")
 $vmPortMatches = @($vmPorts | Where-Object { $_.target -eq 8428 -and $_.published -eq "8428" -and $_.protocol -eq "tcp" })
 $vlPortMatches = @($vlPorts | Where-Object { $_.target -eq 9428 -and $_.published -eq "9428" -and $_.protocol -eq "tcp" })
 Assert-True ($backendPortMatches.Count -gt 0) "backend must publish 8080:8080/tcp"
+Assert-True ($backendSyslogUdpMatches.Count -gt 0) "backend must publish 5514:5514/udp"
+Assert-True ($backendSyslogTcpMatches.Count -gt 0) "backend must publish 5514:5514/tcp"
 Assert-True ($frontendPortMatches.Count -gt 0) "frontend must publish 3000:3000/tcp"
 Assert-True ($vmPortMatches.Count -gt 0) "victoriametrics must publish 8428:8428/tcp"
 Assert-True ($vlPortMatches.Count -gt 0) "victorialogs must publish 9428:9428/tcp"

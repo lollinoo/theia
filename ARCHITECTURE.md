@@ -39,10 +39,12 @@ Terminology used throughout this document:
 
 ## System Context
 
-The Go process owns the application API and runtime workers. Frontend servers provide the browser
-entry point, PostgreSQL owns durable application records, and the backend data directory owns file
-state. Monitoring and desktop connector paths are integrations rather than part of every runtime.
-Dashed arrows below are development-only, optional, or operator-configured paths.
+The Go process owns the application API, native monitoring query/dashboard/alerting engines,
+Syslog receiver, and runtime workers. Frontend servers provide the browser entry point, PostgreSQL
+owns durable application records, bundled VictoriaMetrics and VictoriaLogs store time-series
+metrics and logs, and the backend data directory owns file state. External Prometheus/SNMP
+Exporter, external Grafana, and the desktop connector are optional integrations. Dashed arrows
+below are development-only, optional, or operator-configured paths.
 
 ```mermaid
 flowchart LR
@@ -56,12 +58,14 @@ flowchart LR
     end
 
     subgraph PrivateServices["Compose/private service trust boundary"]
-        Backend["Go backend<br/>cmd/theia process"]
+        Backend["Go backend<br/>cmd/theia process<br/>(API, Syslog 5514/udp+tcp, alerting)"]
         PostgreSQL[("PostgreSQL")]
+        VictoriaMetrics[("VictoriaMetrics :8428<br/>default TSDB")]
+        VictoriaLogs[("VictoriaLogs :9428<br/>default log store")]
         State[("Backup and state storage<br/>data directory / named volume")]
         BridgeBinaries[("Bridge connector binaries<br/>configured filesystem directory")]
-        SNMPExporter["SNMP Exporter<br/>optional metrics profile in production"]
-        Prometheus["Prometheus<br/>optional metrics profile in production"]
+        SNMPExporter["SNMP Exporter<br/>optional --profile metrics"]
+        Prometheus["Prometheus<br/>optional --profile metrics"]
     end
 
     subgraph ManagedNetwork["Managed-device network trust boundary"]
@@ -69,31 +73,35 @@ flowchart LR
     end
 
     subgraph ExternalIntegration["External integration boundary"]
-        Grafana["External Grafana<br/>not a Compose service"]
+        Grafana["External Grafana<br/>optional, not a Compose service"]
     end
 
-    Browser <-->|"HTTP(S): SPA and same-origin REST<br/>WebSocket /api/v1/ws"| Frontend
+    Browser <-->|"HTTP(S): SPA, same-origin REST,<br/>SSE Live Tail, WebSocket /api/v1/ws"| Frontend
     Browser -.->|"development-only direct HTTP/WebSocket<br/>published backend port"| Backend
-    Frontend -->|"Compose DNS: HTTP REST and<br/>WebSocket upgrade proxy"| Backend
+    Frontend -->|"Compose DNS: HTTP REST, SSE,<br/>and WebSocket upgrade proxy"| Backend
     Backend <-->|"PostgreSQL protocol / TCP 5432"| PostgreSQL
+    Backend <-->|"remote_write & PromQL HTTP :8428"| VictoriaMetrics
+    Backend <-->|"JSONLine insert, LogsQL & tail :9428"| VictoriaLogs
     Backend <-->|"filesystem I/O: device backups,<br/>instance backups, known_hosts"| State
     Backend -->|"filesystem read; authenticated<br/>HTTP binary download"| BridgeBinaries
     BridgeBinaries -.->|"downloaded executable"| Connector
     Browser -->|"loopback HTTP /launch and /setup"| Connector
     Connector -->|"HTTP(S) connector launch API<br/>Bridge credential + one-time token"| Frontend
     Backend -->|"SNMP; SSH/SFTP"| Devices
+    Devices -.->|"Syslog UDP/TCP 5514"| Backend
     Prometheus -.->|"HTTP GET /metrics<br/>Bearer token in production"| Backend
     Backend -.->|"HTTP Prometheus query API<br/>when prometheus_url is configured"| Prometheus
-    Prometheus -->|"HTTP /snmp target adapter"| SNMPExporter
-    SNMPExporter -->|"SNMP / UDP 161"| Devices
-    Browser -.->|"HTTP(S) dashboard URL<br/>from Grafana profiles"| Grafana
+    Prometheus -.->|"HTTP /snmp target adapter"| SNMPExporter
+    SNMPExporter -.->|"SNMP / UDP 161"| Devices
+    Browser -.->|"optional external dashboard URL"| Grafana
     Grafana -.->|"operator-configured data source"| Prometheus
 ```
 
 The browser-to-connector hop is deliberately loopback-local, while the connector-to-Theia hop uses
 the configured application URL. Bridge binaries are served by the backend only when the configured
-directory contains the requested platform build. Grafana remains an external dashboard integration;
-none of the checked development, staging, or production Compose files defines a Grafana service.
+directory contains the requested platform build. Native dashboards, Log Explorer, and alerting run
+inside Theia against VictoriaMetrics and VictoriaLogs; external Grafana remains an optional
+integration and is not provisioned by any Compose file.
 
 ## Deployment Architecture
 
@@ -109,18 +117,22 @@ has no `expose` entry.
 
 ### Development
 
-The development stack is selected with profiles. `--profile dev` starts the full development set,
-including Prometheus and SNMP Exporter; `test` and `postgres` select smaller subsets. Vite proxies
-relative `/api` and `/api/v1/ws` traffic to `backend:8080`, while Compose separately publishes the
-backend on `${BACKEND_PORT:-8080}` for direct API access.
+The development stack is selected with profiles. `--profile dev` starts the standard development
+set (`backend`, `frontend`, `postgres`, `victoriametrics`, `victorialogs`); `test` and `postgres`
+select smaller subsets, while optional legacy `prometheus` and `snmp-exporter` are isolated under
+`--profile metrics`. Vite proxies relative `/api` and `/api/v1/ws` traffic to `backend:8080`, while
+Compose separately publishes the backend on `${BACKEND_PORT:-8080}` (and Syslog `5514/udp+tcp`) for
+direct access.
 
 | Service | Image or build target | Published host -> internal port | Health check | Dependency order | Persistent state or mount | Profile / optional status | Proxy and hot reload |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `backend` | `Dockerfile` target `dev` (`golang:1.27.4-bookworm`, Air) | `${BACKEND_PORT:-8080} -> 8080` | `curl -sf http://localhost:8080/api/v1/auth/me` | Starts after `postgres` is healthy | Repository bind-mounted at `/app`; `theia-data:/app/data` | `dev`, `test`; no default-profile start | Air reloads the Go process from the repository mount; reachable directly and through Vite |
+| `backend` | `Dockerfile` target `dev` (`golang:1.27.4-bookworm`, Air) | `${BACKEND_PORT:-8080} -> 8080`, `${SYSLOG_UDP_PORT:-5514} -> 5514/udp`, `${SYSLOG_TCP_PORT:-5514} -> 5514/tcp` | `curl -sf http://localhost:8080/api/v1/auth/me` | Starts after `postgres` is healthy (does not depend on VM/VL so `--profile test` stays isolated) | Repository bind-mounted at `/app`; `theia-data:/app/data` | `dev`, `test`; no default-profile start | Air reloads the Go process from the repository mount; reachable directly and through Vite |
 | `postgres` | `postgres:18-bookworm` | `5432 -> 5432` with no host-address restriction | `pg_isready -U theia -d theia` | None | `theia-postgres18-data:/var/lib/postgresql` | `dev`, `test`, `postgres`; no default-profile start | No application proxy or hot reload |
-| `frontend` | `Dockerfile.frontend` target `dev` (`node:26-alpine`, Vite) | `${FRONTEND_PORT:-3000} -> 3000` | None in Compose | Starts after `backend` is started; it does not wait for backend health | `frontend/src` and `frontend/index.html` bind mounts | `dev`; no default-profile start | Vite HMR; `/api` -> `http://backend:8080`, with WebSocket proxying for `/api/v1/ws` |
-| `snmp-exporter` | `prom/snmp-exporter:latest` | `${SNMP_EXPORTER_PORT:-9116} -> 9116` | `wget` against `http://localhost:9116/metrics` | None | Read-only bind mount for `docker/prometheus/snmp.yml` | `dev`; included whenever the full `dev` profile is selected | Not proxied; no source hot reload |
-| `prometheus` | `prom/prometheus:latest` | `${PROMETHEUS_PORT:-9090} -> 9090` | `wget` against `http://localhost:9090/-/healthy` | Starts after `snmp-exporter` is healthy | Read-only Prometheus and alert-rule bind mounts; no development TSDB volume | `dev`; included whenever the full `dev` profile is selected | Not proxied; no application hot reload |
+| `frontend` | `Dockerfile.frontend` target `dev` (`node:26-alpine`, Vite) | `${FRONTEND_PORT:-3000} -> 3000` | None in Compose | Starts after `backend` is started; it does not wait for backend health | `frontend/src` and `frontend/index.html` bind mounts | `dev`; no default-profile start | Vite HMR; `/api` -> `http://backend:8080`, with WebSocket/SSE proxying |
+| `victoriametrics` | `victoriametrics/victoria-metrics:v1.159.0` | `${VICTORIAMETRICS_PORT:-8428} -> 8428` | `-healthcheck` | None | `theia-victoriametrics-data:/victoria-metrics-data` | `dev`; included in standard `make dev` | Internal `remote_write` & PromQL store |
+| `victorialogs` | `victoriametrics/victoria-logs:v1.57.0` | `${VICTORIALOGS_PORT:-9428} -> 9428` | `-healthcheck` | None | `theia-victorialogs-data:/victoria-logs-data` | `dev`; included in standard `make dev` | Internal JSONLine & LogsQL store |
+| `snmp-exporter` | `prom/snmp-exporter:latest` | `${SNMP_EXPORTER_PORT:-9116} -> 9116` | `wget` against `http://localhost:9116/metrics` | None | Read-only bind mount for `docker/prometheus/snmp.yml` | Optional `metrics` profile only | Not proxied; no source hot reload |
+| `prometheus` | `prom/prometheus:latest` | `${PROMETHEUS_PORT:-9090} -> 9090` | `wget` against `http://localhost:9090/-/healthy` | Starts after `snmp-exporter` is healthy | Read-only Prometheus and alert-rule bind mounts; no development TSDB volume | Optional `metrics` profile only | Not proxied; no application hot reload |
 
 ### Staging
 
@@ -146,15 +158,17 @@ backend and frontend images without changing the production runtime topology.
 
 | Service | Image or build target | Published host -> internal port | Health check | Dependency order | Persistent state or mount | Profile / optional status | Proxy and hot reload |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `backend` | Default: `ghcr.io/lollinoo/theia-backend:${IMAGE_TAG:-latest}`; local override: `Dockerfile` target `production` | None -> `${BACKEND_PORT:-8080}` | `curl -sf http://localhost:${BACKEND_PORT:-8080}/api/v1/auth/me` | Starts after `postgres` is healthy | `theia-data:/data`, including default backup/state and bridge-binary paths | Default service | Internal Caddy target; compiled binary, no source mount or hot reload |
+| `backend` | Default: `ghcr.io/lollinoo/theia-backend:${IMAGE_TAG:-latest}`; local override: `Dockerfile` target `production` | HTTP internal-only -> `${BACKEND_PORT:-8080}`; Syslog `${SYSLOG_BIND_ADDR:-127.0.0.1}:${SYSLOG_UDP_PORT:-5514} -> 5514/udp`, `${SYSLOG_BIND_ADDR:-127.0.0.1}:${SYSLOG_TCP_PORT:-5514} -> 5514/tcp` | `curl -sf http://localhost:${BACKEND_PORT:-8080}/readyz` | Starts after `postgres` is healthy | `theia-data:/data`, including default backup/state and bridge-binary paths | Default service | Internal Caddy target; compiled binary, no source mount or hot reload |
 | `postgres` | `postgres:18-bookworm` | `${POSTGRES_BIND_ADDR:-127.0.0.1}:${POSTGRES_HOST_PORT:-5432} -> 5432` | `pg_isready` with configured database and user | None | `theia-prod-postgres18-data:/var/lib/postgresql` | Default service | No application proxy or hot reload |
-| `frontend` | Default: `ghcr.io/lollinoo/theia-frontend:${IMAGE_TAG:-latest}`; local override: `Dockerfile.frontend` target `production` | `${FRONTEND_PORT:-80} -> 80` | None in Compose | Starts after `backend` is healthy | Compiled SPA in the image; no runtime state mount | Default service | Caddy serves the SPA and proxies `/api/*` (including `/api/v1/ws`) to `backend:${BACKEND_PORT:-8080}`; no hot reload |
+| `frontend` | Default: `ghcr.io/lollinoo/theia-frontend:${IMAGE_TAG:-latest}`; local override: `Dockerfile.frontend` target `production` | `${FRONTEND_PORT:-80} -> 80` | None in Compose | Starts after `backend` is healthy | Compiled SPA in the image; no runtime state mount | Default service | Caddy serves the SPA and proxies `/api/*` (including `/api/v1/ws` and SSE) to `backend:${BACKEND_PORT:-8080}`; no hot reload |
+| `victoriametrics` | `victoriametrics/victoria-metrics:v1.159.0` | `${VICTORIAMETRICS_BIND_ADDR:-127.0.0.1}:${VICTORIAMETRICS_PORT:-8428} -> 8428` | `-healthcheck` | None | `theia-prod-victoriametrics-data:/victoria-metrics-data` | Default service (excluded from `Instance Backup`) | Loopback-bound by default; internal `remote_write` & PromQL store |
+| `victorialogs` | `victoriametrics/victoria-logs:v1.57.0` | `${VICTORIALOGS_BIND_ADDR:-127.0.0.1}:${VICTORIALOGS_PORT:-9428} -> 9428` | `-healthcheck` | None | `theia-prod-victorialogs-data:/victoria-logs-data` | Default service (excluded from `Instance Backup`) | Loopback-bound by default; internal JSONLine & LogsQL store |
 | `snmp-exporter` | `prom/snmp-exporter:latest` | **No host-published port** -> `9116` on the Compose network | `wget` against `http://localhost:9116/metrics` | None | Read-only bind mount for `docker/prometheus/snmp.yml` | Optional `metrics` profile only | Internal Prometheus target; not exposed through Caddy and no hot reload |
 | `prometheus` | `prom/prometheus:latest` | `${PROMETHEUS_BIND_ADDR:-127.0.0.1}:${PROMETHEUS_PORT:-9090} -> 9090` | `wget` against `http://localhost:9090/-/healthy` | Starts after `snmp-exporter` is healthy | Read-only Prometheus/alert-rule mounts; `prometheus-data:/prometheus`; metrics-token secret | Optional `metrics` profile only | Scrapes the backend and SNMP Exporter; not exposed through Caddy and no application hot reload |
 
-The optional production monitoring services start only with `--profile metrics`; they are not part of
-the default production service set. Prometheus is loopback-bound by default, while SNMP Exporter is
-internal-only and has no Compose host mapping.
+VictoriaMetrics and VictoriaLogs are part of the default production service set (loopback-bound by
+default; managed `theia-admin` deployments publish zero host ports for them). Legacy Prometheus and
+SNMP Exporter start only with `--profile metrics`.
 
 The deployment access paths differ as follows:
 
@@ -255,11 +269,15 @@ sequenceDiagram
     Boot-->>Supervisor: process returns
 ```
 
-The registered child list is stopped in reverse order, with an independent ten-second bound for
-each child: device-backup scheduler, instance-backup scheduler, pipeline, then device service. The
-pipeline owns the nested scheduler and state-store lifecycle, so its `Stop` cancels and joins those
-components. A successfully staged instance restore invokes the same cancel, reverse-child-stop, and
-HTTP-shutdown path so the configured supervisor can restart the process.
+The registered child list is stopped in strict reverse order, with an independent ten-second bound
+for each child (omitting optional children when their feature is disabled): `logs-live-tail` ->
+`alert-evaluator` -> `alert-dispatcher` -> `alert-history-pruner` -> `monitoring-query-proxy` ->
+`device-backup-scheduler` -> `instance-backup-scheduler` -> `fleet-rollup-pusher` ->
+`self-metrics-pusher` -> `pipeline` -> `syslog-receiver` -> `app-log-sink` -> `logs-writer` ->
+`metrics-remote-write` -> `device-service`. The pipeline owns the nested scheduler and state-store
+lifecycle, so its `Stop` cancels and joins those components. A successfully staged instance restore
+invokes the same cancel, reverse-child-stop, and HTTP-shutdown path so the configured supervisor can
+restart the process.
 
 `Hub.Run` has no matching `Stop` API and is intentionally not a registered runtime child. WebSocket
 connection goroutines end through connection, HTTP-server, and client teardown, while cancellation
@@ -287,7 +305,9 @@ instance database backup/restore.
 | [`internal/ws`](internal/ws) | Realtime protocol DTOs, upgrade handler, client read/write pumps, bounded mailboxes, hub registration and fan-out, subscriptions, runtime bootstrap/replay delivery, ACK tracking, and resync/backpressure behavior. |
 | [`internal/state`](internal/state), [`internal/cache`](internal/cache), [`internal/settingscache`](internal/settingscache) | Process-local bounded state: live device/link observations and health, invalidation-driven structural device/link snapshots, and a short-lived PostgreSQL settings snapshot. These packages do not replace durable repositories. |
 | [`internal/security`](internal/security), [`internal/crypto`](internal/crypto) | HTTP origin and sensitive-response controls, password and bridge-secret hashing, token helpers, and the environment-loaded AES-GCM credential keyring with key-ID envelopes and legacy rewrap support. |
-| [`internal/observability`](internal/observability), [`internal/metrics`](internal/metrics) | Prometheus instrumentation/registry and `/metrics` handler; Prometheus query-client integration, health/enrichment parsing, label policy, and telemetry emitted by API, persistence, scheduling, workers, state, and WebSocket delivery. |
+| [`internal/observability`](internal/observability), [`internal/metrics`](internal/metrics), [`internal/metrics/remotewrite`](internal/metrics/remotewrite) | Prometheus instrumentation/registry and `/metrics` exposition; legacy Prometheus client; zero-dependency VictoriaMetrics `remote_write` protobuf/Snappy batch writer, interface cardinality limiter, and self-metrics pusher. |
+| [`internal/victorialogs`](internal/victorialogs), [`internal/syslog`](internal/syslog) | VictoriaLogs gzipped JSONLine batch writer, injection-proof LogsQL query/tail client, and native UDP/TCP RouterOS/RFC3164/RFC5424 Syslog receiver with bounded LRU per-IP rate limiting and unknown-IP policy enforcement. |
+| [`internal/monitoringquery`](internal/monitoringquery), [`internal/monitoringdashboards`](internal/monitoringdashboards), [`internal/monitoringalerts`](internal/monitoringalerts) | Native PromQL/LogsQL query proxy, built-in dashboard presets and best-effort Grafana JSON importer, and native alert rule evaluator (18 built-in presets), silence matcher, history pruner, and notification dispatcher. |
 
 Arrows in the following diagram mean “constructs, imports, or calls” from the package at the tail to
 the dependency at the head. They are not event or data-flow arrows.
@@ -446,12 +466,17 @@ The runtime pipeline has distinct owners:
   settings, invokes the relevant service, and runs bounded cleanup. Resumed persistent bulk device
   backup work is started through `BackupService` before the polling pipeline begins.
 
-Cancellation is shared from the composition root, but explicit `Stop` calls still provide joining
-and ordering. Pipeline stop prevents new runtime callbacks, cancels its derived context, stops the
-scheduler and state store, waits for task workers, the Prometheus monitor, and broadcaster, and
-clears recovery tracking. The two backup schedulers are stopped before the pipeline; `DeviceService`
-is stopped after it. Queue capacity, WebSocket recovery, and detailed runtime messages are covered
-by the [protocol and concurrency invariants](API.md#protocol-and-concurrency-invariants).
+Cancellation is shared from the composition root, and `runtime_bootstrap.go` stops registered
+runtime children in strict reverse order (each bounded by a 10-second child timeout, with async
+writers draining under a fresh `<=4s` context independent of root cancellation): `logs-live-tail` ->
+`alert-evaluator` -> `alert-dispatcher` -> `alert-history-pruner` -> `monitoring-query-proxy` ->
+`device-backup-scheduler` -> `instance-backup-scheduler` -> `fleet-rollup-pusher` ->
+`self-metrics-pusher` -> `pipeline` -> `syslog-receiver` -> `app-log-sink` -> `logs-writer` ->
+`metrics-remote-write` -> `device-service`. Pipeline stop prevents new
+runtime callbacks, cancels its derived context, stops the scheduler and state store, waits for task
+workers, the Prometheus monitor, and broadcaster, and clears recovery tracking. Queue capacity,
+WebSocket recovery, and detailed runtime messages are covered by the
+[protocol and concurrency invariants](API.md#protocol-and-concurrency-invariants).
 
 ## Frontend Architecture
 
@@ -465,7 +490,7 @@ theme provider resolves the browser-local `dark`, `light`, or `system` preferenc
 the document root.
 
 `App` implements route-like view state without making the URL router the owner. It owns the active
-`hub`, `canvas`, `dashboard`, `admin`, or `settings` layer; selected saved-map ID and name; selected
+`hub`, `canvas`, `dashboard`, `monitoring`, `admin`, or `settings` layer; selected saved-map ID and name; selected
 area and detail device; map-dialog state; permission-derived navigation; and the device, link, area,
 loading, and fit-view projections shared by top-level consumers. Selecting another saved map clears
 map-local area state before the canvas loads that map. The default saved map is selected only after
@@ -590,6 +615,7 @@ grouped by capability rather than repeated as SQL:
 | RBAC and per-user bridge data | [`000016`](internal/repository/postgres/migrations/000016_auth_rbac.up.sql)–[`000018`](internal/repository/postgres/migrations/000018_user_bridge_port_override.up.sql) | Users, roles, permissions, sessions, reset tokens, audit logs, user settings, bridge credentials and launch/download records, and a per-user bridge-port override. |
 | Durable bulk device-backup orchestration | [`000019`](internal/repository/postgres/migrations/000019_bulk_backup_runs.up.sql)–[`000022`](internal/repository/postgres/migrations/000022_bulk_backup_run_processor_lease.up.sql) | Bulk runs and items, pause/cancel and active-item states, and the processor owner/expiry lease used for restart-safe single processing. The base device and instance backup rows originate in `000001`. |
 | Address conflict and probe evolution | [`000014`](internal/repository/postgres/migrations/000014_virtual_device_duplicate_ips.up.sql), [`000023`](internal/repository/postgres/migrations/000023_device_ip_conflict_constraints.up.sql), [`000024`](internal/repository/postgres/migrations/000024_device_addresses.up.sql), and [`000025`](internal/repository/postgres/migrations/000025_probe_ports.up.sql) | Virtual-device duplicate-IP policy, physical/virtual conflict constraints, ordered multi-address records with one primary address, and device/address-specific probe ports. |
+| Native monitoring platform | [`000030`](internal/repository/postgres/migrations/000030_monitoring_snmp_collection.up.sql)–[`000034`](internal/repository/postgres/migrations/000034_monitoring_alerting.up.sql) | Interface `if_type` and per-device/profile dynamic-interface guardrails (`000030`), 6 monitoring RBAC permissions + `monitoring_saved_log_queries` (`000031`), `monitoring_datasources` with encrypted secrets (`000032`), `monitoring_dashboards` and built-in presets (`000033`), and `monitoring_alert_rules`, active instances, silences, history, and `monitoring_notification_channels` with encrypted secrets (`000034`). |
 
 Repository ownership follows these boundaries: inventory and topology use
 [`DeviceRepo`](internal/repository/postgres/device_repo.go),
@@ -932,11 +958,14 @@ than seven days are still removed after batch processing; artifact deletion pass
 ### Instance Backup, Staged Restore, and Restart Reconciliation
 
 Instance backup serializes admission, creates a `running` row, streams a PostgreSQL custom-format
-dump, collects device artifacts and `known_hosts` within configured quotas, and writes a private
-`.tar.gz` plus SHA-256 sidecar before marking success. Cancellation is context-driven for the active
-operation and removes partial output. The manifest records the database checksum, migration
-version, and credential key IDs/hashes needed after restore. It does **not** encrypt the complete
-archive.
+dump (covering all `monitoring_*` tables from migrations `000030`–`000034`), collects device
+artifacts and `known_hosts` within configured quotas, and writes a private archive plus SHA-256
+sidecar before marking success. Cancellation is context-driven for the active operation and removes
+partial output. The manifest records the database checksum, migration version, and credential key
+IDs/hashes needed after restore—including `monitoring_datasources.encrypted_secret` (schema ≥ 32)
+and `monitoring_notification_channels.encrypted_secret` (schema ≥ 34) verified via
+`collectSensitiveCredentialValues`. Raw VictoriaMetrics and VictoriaLogs data volumes are
+**excluded** from `Instance Backup` archives and rejected by the `Instance Restore` allowlist. Unmanaged legacy archives are `.tar.gz`; managed deployments use `.tar.gz.age` encrypted with the `Recovery Key` (see [OPERATIONS.md](OPERATIONS.md)).
 
 ```mermaid
 flowchart LR
@@ -1000,35 +1029,33 @@ Architecture](#deployment-architecture) for supported exposure.
 
 ## Observability Architecture
 
-The observability path has two directions. The backend exports its own process and domain signals,
-while its runtime pipeline also queries the configured Prometheus HTTP API for device telemetry,
-active alerts, and upstream availability. [`internal/observability`](internal/observability) owns
-the process-local application registry and text encoder; the Go client library contributes Go and
-process collectors. [`internal/metrics`](internal/metrics) is the outbound Prometheus client, not a
-second exporter. The pipeline normalizes its results for runtime snapshots and WebSocket health
-messages, and the protected health API performs an independent bounded upstream check.
+The primary observability path is native: the backend exports its own `/metrics` endpoint, pushes
+canonical device/interface/self metrics to bundled VictoriaMetrics via `internal/metrics/remotewrite`,
+ingests device Syslog (`5514/udp+tcp`) and optional application logs into bundled VictoriaLogs via
+`internal/syslog` and `internal/victorialogs`, serves native dashboards and LogsQL/PromQL queries
+through `internal/monitoringquery` and `internal/monitoringdashboards`, and evaluates the 18
+built-in plus custom alert rules via `internal/monitoringalerts` (broadcasting
+`monitoring_alert_event` over WebSocket). Optional external Prometheus (`--profile metrics`) and
+external Grafana remain supported for legacy or hybrid deployments.
 
 ```mermaid
 flowchart LR
     Domain["API, scheduler, polling, SNMP,<br/>bulk, state, and WebSocket instrumentation"] --> Registry["internal/observability Registry<br/>application gauges, counters, histograms"]
-    Runtime["Go runtime and process collectors"] --> Exporter["Backend /metrics<br/>Prometheus text exposition"]
+    Runtime["Go runtime and process collectors"] --> Exporter["Backend /metrics &<br/>SelfMetricsPusher"]
     Registry --> Exporter
-    Exporter -->|"Compose-network scrape;<br/>Bearer token in production"| Prometheus["Prometheus<br/>15-second scrape and rule evaluation"]
-    Devices["Managed SNMP devices"] --> SNMPExporter["SNMP Exporter<br/>/snmp"]
-    SNMPExporter --> Prometheus
-    Rules["docker/prometheus/alert_rules.yml<br/>18 rules"] --> Prometheus
-    Grafana["External Grafana<br/>operator-managed service"]
-    Prometheus --> Grafana
-    Settings["PostgreSQL settings and<br/>Grafana profiles/overrides"] --> IntegrationAPI["Backend settings and<br/>Grafana profile APIs"]
-    Settings --> BackendClient["Backend Prometheus client<br/>health, telemetry, firing alerts"]
-    Prometheus --> BackendClient
-    BackendClient --> Pipeline["Runtime pipeline normalization"]
-    Pipeline --> HealthAPI["GET /api/v1/prometheus/health<br/>and HTTP runtime payloads"]
-    Pipeline --> Realtime["prometheus_status, alert,<br/>polling_health_changed and runtime stream"]
-    HealthAPI --> Frontend["Frontend settings/device checks<br/>and health presentation"]
+    Collectors["SNMP collectors + worker hooks"] --> RW["internal/metrics/remotewrite<br/>protobuf + Snappy + cardinality filter"]
+    Exporter --> RW
+    RW -->|"HTTP remote_write"| VM[("VictoriaMetrics :8428")]
+    Devices["Managed network devices"] -->|"Syslog 5514/udp+tcp"| Syslog["internal/syslog Receiver<br/>parser + LRU rate limiter"]
+    Syslog --> VLWriter["internal/victorialogs Writer<br/>gzipped JSONLine"]
+    VLWriter --> VL[("VictoriaLogs :9428")]
+    VM --> QueryProxy["internal/monitoringquery &<br/>internal/monitoringalerts (18 presets)"]
+    VL --> QueryProxy
+    QueryProxy --> API["/api/v1/monitoring/* REST & SSE"]
+    QueryProxy --> Realtime["WebSocket monitoring_alert_event<br/>& runtime stream"]
+    API --> Frontend["Native Monitoring Workspace<br/>(Dashboards, Logs, Metrics, Alerts)"]
     Realtime --> Frontend
-    IntegrationAPI --> Frontend
-    Frontend -.->|"Open external dashboard URL"| Grafana
+    Exporter -.->|"optional --profile metrics scrape"| Prometheus["Optional Prometheus +<br/>SNMP Exporter / Grafana"]
 ```
 
 The application registry is mutex-protected and process-local; process restart resets its counters
@@ -1062,7 +1089,9 @@ authorities include the backend
 [`grafana.ts`](frontend/src/api/grafana.ts) transport, and
 [`grafanaDashboard.ts`](frontend/src/utils/grafanaDashboard.ts) URL construction around
 application-managed dashboard URLs and profiles. The repository contains no versioned Grafana
-service, provisioning tree, or dashboard asset.
+service or provisioning tree; the JSON files under [`grafana/mikrotik-metrics/`](grafana/mikrotik-metrics/)
+and [`grafana/theia-metrics/`](grafana/theia-metrics/) are reference dashboard templates for
+optional external Grafana import or native Grafana JSON import inside Theia.
 
 ### Prometheus Alert Reference
 

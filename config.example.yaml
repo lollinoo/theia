@@ -13,7 +13,7 @@
 #   THEIA_METRICS_TOKEN, THEIA_ALLOWED_ORIGINS,
 #   THEIA_ENCRYPTION_KEY_ID, THEIA_ENCRYPTION_KEYS,
 #   THEIA_VICTORIAMETRICS_URL, THEIA_VICTORIALOGS_URL, THEIA_MONITORING_*,
-#   THEIA_SYSLOG_*
+#   THEIA_SYSLOG_*, THEIA_ALERT_*
 # =============================================================================
 
 # Address and port the HTTP server listens on.
@@ -113,6 +113,8 @@ monitoring:
   logs_queue_capacity: 50000
   logs_timeout_seconds: 5
   logs_retries: 3
+  alert_history_retention_days: 90
+  alert_eval_interval_seconds: 15
 
 # Deprecated: bulk_backup_limits.max_devices / max_queued_jobs and
 # THEIA_BULK_BACKUP_MAX_DEVICES / THEIA_BULK_BACKUP_MAX_QUEUED_JOBS are ignored.
