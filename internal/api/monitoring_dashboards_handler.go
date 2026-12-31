@@ -1,12 +1,14 @@
 package api
 
-// This file defines HTTP handlers for the Milestone 4 Declarative Monitoring
-// Dashboards CRUD, built-in presets, and clone endpoints.
+// This file defines HTTP handlers for Declarative Monitoring Dashboards CRUD,
+// built-in presets, clone, export, and import endpoints.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -16,9 +18,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lollinoo/theia/internal/domain"
+	"github.com/lollinoo/theia/internal/monitoringdashboards/importer"
 )
 
-const monitoringDashboardsPathPrefix = "/api/v1/monitoring/dashboards/"
+const (
+	monitoringDashboardsPathPrefix        = "/api/v1/monitoring/dashboards/"
+	dashboardImportMaxRequestBytes int64  = 4 << 20 // 4 MiB
+)
 
 // MonitoringDashboardListResponse is the GET /api/v1/monitoring/dashboards response payload.
 type MonitoringDashboardListResponse struct {
@@ -59,6 +65,21 @@ type cloneMonitoringDashboardRequest struct {
 	Folder      *string   `json:"folder,omitempty"`
 	Description *string   `json:"description,omitempty"`
 	Tags        *[]string `json:"tags,omitempty"`
+}
+
+type importMonitoringDashboardRequest struct {
+	Format    string          `json:"format,omitempty"`
+	Folder    string          `json:"folder,omitempty"`
+	Title     string          `json:"title,omitempty"`
+	UID       string          `json:"uid,omitempty"`
+	Overwrite bool            `json:"overwrite,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+}
+
+type decodedDashboardImportRequest struct {
+	RawPayload []byte
+	Options    importer.ImportOptions
+	Overwrite  bool
 }
 
 // MonitoringDashboardsHandler serves CRUD, presets, and clone routes for monitoring dashboards.
@@ -466,6 +487,198 @@ func (h *MonitoringDashboardsHandler) HandleClone(w http.ResponseWriter, r *http
 	json.NewEncoder(w).Encode(created)
 }
 
+// HandleExport handles GET/HEAD /api/v1/monitoring/dashboards/{dashboardID}/export.
+func (h *MonitoringDashboardsHandler) HandleExport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if h.repo == nil {
+		writeDashboardStoreNotConfigured(w)
+		return
+	}
+
+	id, ok := extractMonitoringDashboardExportID(w, r.URL.Path)
+	if !ok {
+		return
+	}
+
+	dashboard, err := h.lookupDashboard(r.Context(), id)
+	if err != nil {
+		h.writeRepoError(w, err, "failed to load monitoring dashboard")
+		return
+	}
+	if !callerHasPermission(r, dashboard.RequiredPermission) {
+		writeMonitoringCodeError(w, http.StatusForbidden, "insufficient_permissions", "insufficient permissions to export this monitoring dashboard")
+		return
+	}
+
+	if isDownloadQueryEnabled(r.URL.Query().Get("download")) {
+		filenameBase := importer.SanitizeDashboardUID(dashboard.UID)
+		if filenameBase == "" {
+			filenameBase = importer.SanitizeDashboardUID(dashboard.Title)
+		}
+		if filenameBase == "" {
+			filenameBase = "dashboard"
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.theia-dashboard.json"`, filenameBase))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	envelope := importer.BuildExportEnvelope(dashboard, time.Now().UTC())
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(envelope)
+}
+
+// HandleImportPreview handles POST /api/v1/monitoring/dashboards/import/preview.
+func (h *MonitoringDashboardsHandler) HandleImportPreview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	decoded, ok := decodeDashboardImportRequest(w, r)
+	if !ok {
+		return
+	}
+
+	result, err := importer.ImportDashboardJSON(decoded.RawPayload, decoded.Options)
+	if err != nil {
+		writeDashboardImportError(w, err)
+		return
+	}
+	if !callerHasPermission(r, result.Dashboard.RequiredPermission) {
+		writeMonitoringCodeError(w, http.StatusForbidden, "insufficient_permissions", "cannot import a dashboard requiring a permission you do not hold")
+		return
+	}
+
+	if h.repo != nil && result.Dashboard.UID != "" {
+		existing, lookupErr := h.repo.GetByUID(r.Context(), result.Dashboard.UID)
+		if lookupErr == nil && existing != nil {
+			// Only expose conflict and built-in metadata when the caller is permitted to view
+			// the existing dashboard, preventing existence probing of restricted dashboards.
+			if callerHasPermission(r, existing.RequiredPermission) {
+				result.UIDConflict = true
+				result.ExistingDashboardIsBuiltin = existing.IsBuiltin
+			}
+		} else if lookupErr != nil && !errors.Is(lookupErr, domain.ErrMonitoringDashboardNotFound) {
+			writeError(w, http.StatusInternalServerError, "failed to check existing monitoring dashboard", lookupErr)
+			return
+		}
+	}
+
+	if result.Warnings == nil {
+		result.Warnings = []importer.ImportWarning{}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(result)
+}
+
+// HandleImport handles POST /api/v1/monitoring/dashboards/import.
+func (h *MonitoringDashboardsHandler) HandleImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if h.repo == nil {
+		writeDashboardStoreNotConfigured(w)
+		return
+	}
+
+	decoded, ok := decodeDashboardImportRequest(w, r)
+	if !ok {
+		return
+	}
+
+	result, err := importer.ImportDashboardJSON(decoded.RawPayload, decoded.Options)
+	if err != nil {
+		writeDashboardImportError(w, err)
+		return
+	}
+	if !callerHasPermission(r, result.Dashboard.RequiredPermission) {
+		writeMonitoringCodeError(w, http.StatusForbidden, "insufficient_permissions", "cannot import a dashboard requiring a permission you do not hold")
+		return
+	}
+
+	result.Dashboard.IsBuiltin = false
+	result.Dashboard.BuiltinVersion = 0
+	actorID := authenticatedActorID(r)
+	result.Dashboard.UpdatedBy = actorID
+
+	var saved *domain.MonitoringDashboard
+	overwritten := false
+
+	if decoded.Overwrite && result.Dashboard.UID != "" {
+		existing, lookupErr := h.repo.GetByUID(r.Context(), result.Dashboard.UID)
+		switch {
+		case lookupErr == nil && existing != nil:
+			// Enforce permission check before built-in check (403 before 400).
+			if !callerHasPermission(r, existing.RequiredPermission) {
+				writeMonitoringCodeError(w, http.StatusForbidden, "insufficient_permissions", "insufficient permissions to overwrite this monitoring dashboard")
+				return
+			}
+			if existing.IsBuiltin {
+				writeMonitoringCodeError(w, http.StatusBadRequest, "builtin_dashboard_protected", "built-in dashboards are read-only and cannot be overwritten")
+				return
+			}
+			result.Dashboard.CreatedBy = existing.CreatedBy
+			saved, err = h.repo.Update(r.Context(), existing.ID, &result.Dashboard)
+			if err != nil {
+				h.writeRepoError(w, err, "failed to overwrite monitoring dashboard")
+				return
+			}
+			overwritten = true
+		case errors.Is(lookupErr, domain.ErrMonitoringDashboardNotFound):
+			result.Dashboard.CreatedBy = actorID
+			saved, err = h.repo.Create(r.Context(), &result.Dashboard)
+			if err != nil {
+				h.writeRepoError(w, err, "failed to import monitoring dashboard")
+				return
+			}
+		default:
+			writeError(w, http.StatusInternalServerError, "failed to load existing monitoring dashboard", lookupErr)
+			return
+		}
+	} else {
+		result.Dashboard.CreatedBy = actorID
+		saved, err = h.repo.Create(r.Context(), &result.Dashboard)
+		if err != nil {
+			h.writeRepoError(w, err, "failed to import monitoring dashboard")
+			return
+		}
+	}
+
+	result.Dashboard = *saved
+	result.Overwritten = overwritten
+	result.UIDConflict = false
+	result.ExistingDashboardIsBuiltin = false
+	if result.Warnings == nil {
+		result.Warnings = []importer.ImportWarning{}
+	}
+
+	auditExtra := map[string]any{
+		"source_format":  result.SourceFormat,
+		"overwritten":    result.Overwritten,
+		"warnings_count": len(result.Warnings),
+	}
+	if result.GrafanaSchemaVersion != nil {
+		auditExtra["grafana_schema_version"] = *result.GrafanaSchemaVersion
+	}
+	h.recordAuditLogWithMetadata(r, "monitoring.dashboard_imported", saved, auditExtra)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(result)
+}
+
 func (h *MonitoringDashboardsHandler) lookupDashboard(ctx context.Context, id string) (*domain.MonitoringDashboard, error) {
 	dashboard, err := h.repo.GetByID(ctx, id)
 	if err == nil {
@@ -491,6 +704,14 @@ func (h *MonitoringDashboardsHandler) writeRepoError(w http.ResponseWriter, err 
 }
 
 func (h *MonitoringDashboardsHandler) recordAuditLog(r *http.Request, action string, dashboard *domain.MonitoringDashboard, sourceDashboardID string) {
+	var extra map[string]any
+	if sourceDashboardID != "" {
+		extra = map[string]any{"source_dashboard_id": sourceDashboardID}
+	}
+	h.recordAuditLogWithMetadata(r, action, dashboard, extra)
+}
+
+func (h *MonitoringDashboardsHandler) recordAuditLogWithMetadata(r *http.Request, action string, dashboard *domain.MonitoringDashboard, extra map[string]any) {
 	if h.auditLogs == nil || dashboard == nil {
 		return
 	}
@@ -503,8 +724,8 @@ func (h *MonitoringDashboardsHandler) recordAuditLog(r *http.Request, action str
 		"is_builtin":  dashboard.IsBuiltin,
 		"panel_count": dashboard.PanelCount(),
 	}
-	if sourceDashboardID != "" {
-		metadata["source_dashboard_id"] = sourceDashboardID
+	for k, v := range extra {
+		metadata[k] = v
 	}
 
 	metadataBytes, err := json.Marshal(metadata)
@@ -597,17 +818,115 @@ func extractMonitoringDashboardID(w http.ResponseWriter, path string) (string, b
 }
 
 func extractMonitoringDashboardCloneID(w http.ResponseWriter, path string) (string, bool) {
+	return extractMonitoringDashboardActionID(w, path, "/clone")
+}
+
+func extractMonitoringDashboardExportID(w http.ResponseWriter, path string) (string, bool) {
+	return extractMonitoringDashboardActionID(w, path, "/export")
+}
+
+func extractMonitoringDashboardActionID(w http.ResponseWriter, path, suffix string) (string, bool) {
 	rest := strings.TrimPrefix(path, monitoringDashboardsPathPrefix)
-	if !strings.HasSuffix(rest, "/clone") {
+	if !strings.HasSuffix(rest, suffix) {
 		writeMonitoringCodeError(w, http.StatusNotFound, "dashboard_not_found", "monitoring dashboard not found")
 		return "", false
 	}
-	id := strings.TrimSpace(strings.TrimSuffix(rest, "/clone"))
+	id := strings.TrimSpace(strings.TrimSuffix(rest, suffix))
 	if id == "" || strings.Contains(id, "/") {
 		writeMonitoringCodeError(w, http.StatusNotFound, "dashboard_not_found", "monitoring dashboard not found")
 		return "", false
 	}
 	return id, true
+}
+
+func isDownloadQueryEnabled(raw string) bool {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	return v == "1" || v == "true"
+}
+
+func decodeDashboardImportRequest(w http.ResponseWriter, r *http.Request) (decodedDashboardImportRequest, bool) {
+	if r.Body == nil {
+		writeMonitoringCodeError(w, http.StatusBadRequest, "invalid_import_json", "import payload is empty")
+		return decodedDashboardImportRequest{}, false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, dashboardImportMaxRequestBytes))
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return decodedDashboardImportRequest{}, false
+		}
+		writeMonitoringCodeError(w, http.StatusBadRequest, "invalid_import_json", "failed to read import request body")
+		return decodedDashboardImportRequest{}, false
+	}
+
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		writeMonitoringCodeError(w, http.StatusBadRequest, "invalid_import_json", "import payload is empty")
+		return decodedDashboardImportRequest{}, false
+	}
+	if trimmed[0] != '{' {
+		writeMonitoringCodeError(w, http.StatusBadRequest, "invalid_import_json", "import payload must be a JSON object")
+		return decodedDashboardImportRequest{}, false
+	}
+
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &root); err != nil {
+		writeMonitoringCodeError(w, http.StatusBadRequest, "invalid_import_json", "invalid JSON request body")
+		return decodedDashboardImportRequest{}, false
+	}
+
+	if _, hasPayload := root["payload"]; !hasPayload {
+		return decodedDashboardImportRequest{
+			RawPayload: trimmed,
+			Options: importer.ImportOptions{
+				Format: importer.SourceFormatAuto,
+			},
+		}, true
+	}
+
+	var req importMonitoringDashboardRequest
+	if err := json.Unmarshal(trimmed, &req); err != nil {
+		writeMonitoringCodeError(w, http.StatusBadRequest, "invalid_import_json", "invalid JSON request body")
+		return decodedDashboardImportRequest{}, false
+	}
+
+	payloadBytes := bytes.TrimSpace(req.Payload)
+	if len(payloadBytes) == 0 || bytes.Equal(payloadBytes, []byte("null")) {
+		writeMonitoringCodeError(w, http.StatusBadRequest, "invalid_import_json", "import payload is empty")
+		return decodedDashboardImportRequest{}, false
+	}
+	if payloadBytes[0] == '"' {
+		var payloadStr string
+		if err := json.Unmarshal(payloadBytes, &payloadStr); err != nil {
+			writeMonitoringCodeError(w, http.StatusBadRequest, "invalid_import_json", "invalid JSON string in payload")
+			return decodedDashboardImportRequest{}, false
+		}
+		payloadBytes = []byte(payloadStr)
+	} else if payloadBytes[0] != '{' {
+		writeMonitoringCodeError(w, http.StatusBadRequest, "invalid_import_json", "import payload must be a JSON object or JSON string")
+		return decodedDashboardImportRequest{}, false
+	}
+
+	return decodedDashboardImportRequest{
+		RawPayload: payloadBytes,
+		Options: importer.ImportOptions{
+			Format: req.Format,
+			Folder: req.Folder,
+			Title:  req.Title,
+			UID:    req.UID,
+		},
+		Overwrite: req.Overwrite,
+	}, true
+}
+
+func writeDashboardImportError(w http.ResponseWriter, err error) {
+	var importErr *importer.ImportError
+	if errors.As(err, &importErr) {
+		writeMonitoringCodeError(w, http.StatusBadRequest, importErr.Code, importErr.Message)
+		return
+	}
+	writeMonitoringCodeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 }
 
 func writeDashboardStoreNotConfigured(w http.ResponseWriter) {

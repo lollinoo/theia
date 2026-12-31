@@ -29,6 +29,7 @@ const (
 	routeMiddlewareBinaryDownload
 	routeMiddlewareRestoreUpload
 	routeMiddlewareDeviceImportUpload
+	routeMiddlewareDashboardImportJSON
 	routeMiddlewareWebSocketUpgrade
 	routeMiddlewareSSEStream
 )
@@ -75,9 +76,11 @@ const (
 	routeHandlerInstanceBackupRestoreStatus    routeHandlerKey = "instanceBackupRestoreStatus"
 	routeHandlerLinkCollection                  routeHandlerKey = "linkCollection"
 	routeHandlerLinkItem                        routeHandlerKey = "linkItem"
-	routeHandlerMonitoringDashboardsCollection  routeHandlerKey = "monitoringDashboardsCollection"
-	routeHandlerMonitoringDashboardsPresets     routeHandlerKey = "monitoringDashboardsPresets"
-	routeHandlerMonitoringDashboardsItem        routeHandlerKey = "monitoringDashboardsItem"
+	routeHandlerMonitoringDashboardsCollection    routeHandlerKey = "monitoringDashboardsCollection"
+	routeHandlerMonitoringDashboardsPresets       routeHandlerKey = "monitoringDashboardsPresets"
+	routeHandlerMonitoringDashboardsImportPreview routeHandlerKey = "monitoringDashboardsImportPreview"
+	routeHandlerMonitoringDashboardsImport        routeHandlerKey = "monitoringDashboardsImport"
+	routeHandlerMonitoringDashboardsItem          routeHandlerKey = "monitoringDashboardsItem"
 	routeHandlerMonitoringDatasourcesCollection routeHandlerKey = "monitoringDatasourcesCollection"
 	routeHandlerMonitoringDatasourcesTest       routeHandlerKey = "monitoringDatasourcesTest"
 	routeHandlerMonitoringDatasourcesItem       routeHandlerKey = "monitoringDatasourcesItem"
@@ -648,7 +651,10 @@ var apiRouteSpecs = []apiRouteSpec{
 		methodPolicy(http.MethodPost, domain.PermissionDashboardsWrite),
 	)),
 	protectedRoute("monitoring dashboards presets", "/api/v1/monitoring/dashboards/presets", "/api/v1/monitoring/dashboards/presets", routeHandlerMonitoringDashboardsPresets, routeMiddlewareNormalJSON, readPolicy(domain.PermissionMonitoringRead)),
+	protectedRoute("monitoring dashboards import preview", "/api/v1/monitoring/dashboards/import/preview", "/api/v1/monitoring/dashboards/import/preview", routeHandlerMonitoringDashboardsImportPreview, routeMiddlewareDashboardImportJSON, postPolicy(domain.PermissionDashboardsWrite)),
+	protectedRoute("monitoring dashboards import", "/api/v1/monitoring/dashboards/import", "/api/v1/monitoring/dashboards/import", routeHandlerMonitoringDashboardsImport, routeMiddlewareDashboardImportJSON, postPolicy(domain.PermissionDashboardsWrite)),
 	protectedRoute("monitoring dashboard clone", "/api/v1/monitoring/dashboards/{dashboardID}/clone", "/api/v1/monitoring/dashboards/", routeHandlerMonitoringDashboardsItem, routeMiddlewareNormalJSON, postPolicy(domain.PermissionDashboardsWrite)),
+	protectedRoute("monitoring dashboard export", "/api/v1/monitoring/dashboards/{dashboardID}/export", "/api/v1/monitoring/dashboards/", routeHandlerMonitoringDashboardsItem, routeMiddlewareNormalJSON, readPolicy(domain.PermissionMonitoringRead)),
 	protectedRoute("monitoring dashboard item", "/api/v1/monitoring/dashboards/{dashboardID}", "/api/v1/monitoring/dashboards/", routeHandlerMonitoringDashboardsItem, routeMiddlewareNormalJSON, policy(
 		methodPolicy(http.MethodGet, domain.PermissionMonitoringRead),
 		methodPolicy(http.MethodHead, domain.PermissionMonitoringRead),

@@ -73,7 +73,10 @@ func TestPublicAndSpecialMiddlewareRoutesAreDeclaredInRouteMetadata(t *testing.T
 		{name: "runtime overview", method: http.MethodGet, path: "/api/v1/runtime/overview", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring dashboards collection", method: http.MethodGet, path: "/api/v1/monitoring/dashboards", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring dashboards presets", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/presets", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring dashboards import preview", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/import/preview", auth: routeAuthProtected, profile: routeMiddlewareDashboardImportJSON},
+		{name: "monitoring dashboards import", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/import", auth: routeAuthProtected, profile: routeMiddlewareDashboardImportJSON},
 		{name: "monitoring dashboard clone", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/dash-1/clone", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
+		{name: "monitoring dashboard export", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/dash-1/export", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring dashboard item", method: http.MethodPut, path: "/api/v1/monitoring/dashboards/dash-1", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring datasources collection", method: http.MethodGet, path: "/api/v1/monitoring/datasources", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
 		{name: "monitoring datasources test", method: http.MethodPost, path: "/api/v1/monitoring/datasources/test", auth: routeAuthProtected, profile: routeMiddlewareNormalJSON},
@@ -590,6 +593,120 @@ func TestRouteMetadataMonitoringM4OrderingAndPolicies(t *testing.T) {
 				}
 				if spec.handlerKey != tt.handlerKey || spec.middlewareProfile != routeMiddlewareNormalJSON {
 					t.Fatalf("%s %s = handler:%s profile:%v, want %s / normalJSON", method, tt.path, spec.handlerKey, spec.middlewareProfile, tt.handlerKey)
+				}
+				got := spec.methodPolicies[method]
+				if len(got) != len(wantPerms) {
+					t.Fatalf("%s %s permissions = %#v, want %#v", method, tt.path, got, wantPerms)
+				}
+				for i := range wantPerms {
+					if got[i] != wantPerms[i] {
+						t.Fatalf("%s %s permissions = %#v, want %#v", method, tt.path, got, wantPerms)
+					}
+				}
+			}
+			spec, ok := apiRouteMetadata.matchPath(tt.path)
+			if !ok {
+				t.Fatalf("route metadata did not match path %s", tt.path)
+			}
+			for _, method := range tt.disallowed {
+				if spec.supportsMethod(method) {
+					t.Fatalf("route %s unexpectedly allows disallowed method %s", spec.pattern, method)
+				}
+			}
+		})
+	}
+}
+
+func TestRouteMetadataMonitoringM5OrderingAndPolicies(t *testing.T) {
+	if err := apiRouteMetadata.validate(); err != nil {
+		t.Fatalf("apiRouteMetadata.validate() error = %v", err)
+	}
+
+	indexByPattern := make(map[string]int, len(apiRouteSpecs))
+	for i, spec := range apiRouteSpecs {
+		indexByPattern[spec.pattern] = i
+	}
+	itemIdx := indexByPattern["/api/v1/monitoring/dashboards/{dashboardID}"]
+	for _, specific := range []string{
+		"/api/v1/monitoring/dashboards/import/preview",
+		"/api/v1/monitoring/dashboards/import",
+		"/api/v1/monitoring/dashboards/{dashboardID}/export",
+	} {
+		if idx, ok := indexByPattern[specific]; !ok || idx >= itemIdx {
+			t.Fatalf("%s index=%d (present=%v) must precede item index=%d", specific, idx, ok, itemIdx)
+		}
+	}
+
+	tests := []struct {
+		name       string
+		path       string
+		handlerKey routeHandlerKey
+		profile    routeMiddlewareProfile
+		allowed    map[string][]string
+		disallowed []string
+	}{
+		{
+			name:       "dashboards import preview",
+			path:       "/api/v1/monitoring/dashboards/import/preview",
+			handlerKey: routeHandlerMonitoringDashboardsImportPreview,
+			profile:    routeMiddlewareDashboardImportJSON,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionDashboardsWrite}},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "dashboards import",
+			path:       "/api/v1/monitoring/dashboards/import",
+			handlerKey: routeHandlerMonitoringDashboardsImport,
+			profile:    routeMiddlewareDashboardImportJSON,
+			allowed:    map[string][]string{http.MethodPost: {domain.PermissionDashboardsWrite}},
+			disallowed: []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "dashboard export",
+			path:       "/api/v1/monitoring/dashboards/dash-1/export",
+			handlerKey: routeHandlerMonitoringDashboardsItem,
+			profile:    routeMiddlewareNormalJSON,
+			allowed: map[string][]string{
+				http.MethodGet:  {domain.PermissionMonitoringRead},
+				http.MethodHead: {domain.PermissionMonitoringRead},
+			},
+			disallowed: []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+		{
+			name:       "custom uid export item route not shadowed",
+			path:       "/api/v1/monitoring/dashboards/export",
+			handlerKey: routeHandlerMonitoringDashboardsItem,
+			profile:    routeMiddlewareNormalJSON,
+			allowed: map[string][]string{
+				http.MethodGet:    {domain.PermissionMonitoringRead},
+				http.MethodHead:   {domain.PermissionMonitoringRead},
+				http.MethodPut:    {domain.PermissionDashboardsWrite},
+				http.MethodDelete: {domain.PermissionDashboardsWrite},
+			},
+			disallowed: []string{http.MethodPost, http.MethodPatch},
+		},
+		{
+			name:       "custom uid export sub-route export",
+			path:       "/api/v1/monitoring/dashboards/export/export",
+			handlerKey: routeHandlerMonitoringDashboardsItem,
+			profile:    routeMiddlewareNormalJSON,
+			allowed: map[string][]string{
+				http.MethodGet:  {domain.PermissionMonitoringRead},
+				http.MethodHead: {domain.PermissionMonitoringRead},
+			},
+			disallowed: []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for method, wantPerms := range tt.allowed {
+				spec, ok := apiRouteMetadata.match(method, tt.path)
+				if !ok {
+					t.Fatalf("route metadata did not match %s %s", method, tt.path)
+				}
+				if spec.handlerKey != tt.handlerKey || spec.middlewareProfile != tt.profile {
+					t.Fatalf("%s %s = handler:%s profile:%v, want %s / %v", method, tt.path, spec.handlerKey, spec.middlewareProfile, tt.handlerKey, tt.profile)
 				}
 				got := spec.methodPolicies[method]
 				if len(got) != len(wantPerms) {

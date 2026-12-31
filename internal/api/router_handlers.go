@@ -695,13 +695,36 @@ func buildRouteHandlers(deps routerDependencies, routerOpts routerOptions) map[r
 				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			}
 		}),
+		routeHandlerMonitoringDashboardsImportPreview: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringDashboardsHandler.HandleImportPreview(w, r)
+		}),
+		routeHandlerMonitoringDashboardsImport: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			monitoringDashboardsHandler.HandleImport(w, r)
+		}),
 		routeHandlerMonitoringDashboardsItem: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(strings.TrimPrefix(r.URL.Path, monitoringDashboardsPathPrefix), "/clone") {
+			rest := strings.TrimPrefix(r.URL.Path, monitoringDashboardsPathPrefix)
+			if strings.HasSuffix(rest, "/clone") {
 				if r.Method != http.MethodPost {
 					writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 					return
 				}
 				monitoringDashboardsHandler.HandleClone(w, r)
+				return
+			}
+			if strings.HasSuffix(rest, "/export") {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+					return
+				}
+				monitoringDashboardsHandler.HandleExport(w, r)
 				return
 			}
 			switch r.Method {

@@ -42,7 +42,10 @@ func TestNewRouterRequiresUserSessionForProtectedSurface(t *testing.T) {
 		{name: "monitoring dashboards list", method: http.MethodGet, path: "/api/v1/monitoring/dashboards"},
 		{name: "monitoring dashboards create", method: http.MethodPost, path: "/api/v1/monitoring/dashboards"},
 		{name: "monitoring dashboards presets", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/presets"},
+		{name: "monitoring dashboards import preview", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/import/preview"},
+		{name: "monitoring dashboards import", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/import"},
 		{name: "monitoring dashboard get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/dash-1"},
+		{name: "monitoring dashboard export", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/dash-1/export"},
 		{name: "monitoring dashboard update", method: http.MethodPut, path: "/api/v1/monitoring/dashboards/dash-1"},
 		{name: "monitoring dashboard delete", method: http.MethodDelete, path: "/api/v1/monitoring/dashboards/dash-1"},
 		{name: "monitoring dashboard clone", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/dash-1/clone"},
@@ -228,7 +231,11 @@ func TestRequiredPermissionsForRegisteredProtectedRoutes(t *testing.T) {
 		{name: "monitoring dashboards create", method: http.MethodPost, path: "/api/v1/monitoring/dashboards", want: []string{domain.PermissionDashboardsWrite}},
 		{name: "monitoring dashboards presets get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/presets", want: []string{domain.PermissionMonitoringRead}},
 		{name: "monitoring dashboards presets head", method: http.MethodHead, path: "/api/v1/monitoring/dashboards/presets", want: []string{domain.PermissionMonitoringRead}},
+		{name: "monitoring dashboards import preview", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/import/preview", want: []string{domain.PermissionDashboardsWrite}},
+		{name: "monitoring dashboards import", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/import", want: []string{domain.PermissionDashboardsWrite}},
 		{name: "monitoring dashboard clone", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/" + id + "/clone", want: []string{domain.PermissionDashboardsWrite}},
+		{name: "monitoring dashboard export get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/" + id + "/export", want: []string{domain.PermissionMonitoringRead}},
+		{name: "monitoring dashboard export head", method: http.MethodHead, path: "/api/v1/monitoring/dashboards/" + id + "/export", want: []string{domain.PermissionMonitoringRead}},
 		{name: "monitoring dashboard get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/" + id, want: []string{domain.PermissionMonitoringRead}},
 		{name: "monitoring dashboard head", method: http.MethodHead, path: "/api/v1/monitoring/dashboards/" + id, want: []string{domain.PermissionMonitoringRead}},
 		{name: "monitoring dashboard put", method: http.MethodPut, path: "/api/v1/monitoring/dashboards/" + id, want: []string{domain.PermissionDashboardsWrite}},
@@ -345,6 +352,8 @@ func TestRequiredPermissionsForUnknownProtectedRoutesFailClosed(t *testing.T) {
 		{name: "top level users prefix", method: http.MethodGet, path: "/api/v1/usersettings"},
 		{name: "top level roles not registered", method: http.MethodGet, path: "/api/v1/roles"},
 		{name: "monitoring dashboard extra child", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/" + id + "/extra"},
+		{name: "monitoring dashboard export extra child", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/" + id + "/export/extra"},
+		{name: "monitoring dashboards import extra child", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/import/extra"},
 		{name: "monitoring datasource extra child", method: http.MethodGet, path: "/api/v1/monitoring/datasources/" + id + "/extra"},
 		{name: "monitoring query unknown", method: http.MethodPost, path: "/api/v1/monitoring/query/unknown"},
 		{name: "top level roles prefix", method: http.MethodGet, path: "/api/v1/roles-extra"},
@@ -381,7 +390,10 @@ func TestRequiredPermissionsForUnsupportedRouteMethodsFailClosed(t *testing.T) {
 		{name: "monitoring logs tail post", method: http.MethodPost, path: "/api/v1/monitoring/logs/tail"},
 		{name: "monitoring saved query get", method: http.MethodGet, path: "/api/v1/monitoring/logs/saved-queries/" + id},
 		{name: "monitoring dashboards presets post", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/presets"},
+		{name: "monitoring dashboards import preview get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/import/preview"},
+		{name: "monitoring dashboards import get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/import"},
 		{name: "monitoring dashboard clone get", method: http.MethodGet, path: "/api/v1/monitoring/dashboards/" + id + "/clone"},
+		{name: "monitoring dashboard export post", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/" + id + "/export"},
 		{name: "monitoring dashboard item post", method: http.MethodPost, path: "/api/v1/monitoring/dashboards/" + id},
 		{name: "monitoring dashboard item patch", method: http.MethodPatch, path: "/api/v1/monitoring/dashboards/" + id},
 		{name: "monitoring datasources draft test get", method: http.MethodGet, path: "/api/v1/monitoring/datasources/test"},
@@ -1951,4 +1963,132 @@ func TestMonitoringM4RouterRBACMatrix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMonitoringM5RouterRBACMatrix(t *testing.T) {
+	auth := newFakeAPIAuthProvider()
+	for _, role := range []string{domain.RoleViewer, domain.RoleUser, domain.RoleManager, domain.RoleAdmin, domain.RoleSuperAdmin} {
+		auth.setSession("tok-"+role, "csrf-"+role, testAPIUser(role, false, domain.SystemRolePermissionKeys(role)...))
+	}
+	auth.setSession("tok-read", "csrf-read", testAPIUser("read", false, domain.PermissionMonitoringRead))
+	auth.setSession("tok-write", "csrf-write", testAPIUser("write", false, domain.PermissionDashboardsWrite))
+	auth.setSession("tok-logs", "csrf-logs", testAPIUser("logs", false, domain.PermissionLogsRead))
+	auth.setSession("tok-settings", "csrf-settings", testAPIUser("settings", false, domain.PermissionSettingsRead))
+
+	dashRepo := seedDashboardsForHandlerTests()
+	router := NewRouter(
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "", nil, nil,
+		withAuthProvider(auth),
+		WithMonitoringDashboardRepository(dashRepo),
+	)
+
+	endpoints := []struct {
+		name      string
+		method    string
+		path      string
+		body      string
+		allowToks []string
+		denyToks  []string
+	}{
+		{
+			name:      "export_public_dashboard_get",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/dashboards/custom-core/export",
+			allowToks: []string{"tok-viewer", "tok-user", "tok-manager", "tok-admin", "tok-super_admin", "tok-read"},
+			denyToks:  []string{"tok-write", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "export_public_dashboard_head",
+			method:    http.MethodHead,
+			path:      "/api/v1/monitoring/dashboards/custom-core/export?download=1",
+			allowToks: []string{"tok-viewer", "tok-user", "tok-manager", "tok-admin", "tok-super_admin", "tok-read"},
+			denyToks:  []string{"tok-write", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "export_system_dashboard",
+			method:    http.MethodGet,
+			path:      "/api/v1/monitoring/dashboards/" + domain.BuiltinDashboardUIDTheiaMetrics + "/export",
+			allowToks: []string{"tok-admin", "tok-super_admin"},
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-manager", "tok-read", "tok-write", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "import_preview",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/dashboards/import/preview",
+			body:      `{}`,
+			allowToks: []string{"tok-manager", "tok-admin", "tok-super_admin", "tok-write"},
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-logs", "tok-settings"},
+		},
+		{
+			name:      "import_commit",
+			method:    http.MethodPost,
+			path:      "/api/v1/monitoring/dashboards/import",
+			body:      `{}`,
+			allowToks: []string{"tok-manager", "tok-admin", "tok-super_admin", "tok-write"},
+			denyToks:  []string{"tok-viewer", "tok-user", "tok-read", "tok-logs", "tok-settings"},
+		},
+	}
+
+	for _, ep := range endpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			unauthReq := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+			unauthRec := httptest.NewRecorder()
+			router.ServeHTTP(unauthRec, unauthReq)
+			if unauthRec.Code != http.StatusUnauthorized {
+				t.Fatalf("unauthenticated %s %s got %d, want 401", ep.method, ep.path, unauthRec.Code)
+			}
+
+			for _, tok := range ep.allowToks {
+				req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+				addSessionCookie(req, tok)
+				if ep.method != http.MethodGet && ep.method != http.MethodHead {
+					addCSRFCookieAndHeader(req, strings.Replace(tok, "tok-", "csrf-", 1))
+				}
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+					t.Fatalf("%s %s with %s got %d, want allowed past RBAC; body=%s", ep.method, ep.path, tok, rec.Code, rec.Body.String())
+				}
+			}
+			for _, tok := range ep.denyToks {
+				req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+				addSessionCookie(req, tok)
+				if ep.method != http.MethodGet && ep.method != http.MethodHead {
+					addCSRFCookieAndHeader(req, strings.Replace(tok, "tok-", "csrf-", 1))
+				}
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s %s with %s got %d, want 403; body=%s", ep.method, ep.path, tok, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+
+	t.Run("import_middleware_4mib_limit", func(t *testing.T) {
+		validBody := testNativeExportEnvelopeJSON(t, "large-preview", "Large Preview", "")
+		// > 1 MiB and < 4 MiB must succeed (proving normal 1 MiB cap is not applied).
+		betweenLimit := validBody + strings.Repeat(" ", (1<<20)+1024-len(validBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import/preview", strings.NewReader(betweenLimit))
+		addSessionCookie(req, "tok-manager")
+		addCSRFCookieAndHeader(req, "csrf-manager")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("preview 1MiB+ payload status=%d body=%s, want 200", rec.Code, rec.Body.String())
+		}
+
+		// > 4 MiB must return 413 on both preview and commit.
+		overLimit := strings.Repeat(" ", int(dashboardImportMaxRequestBytes)+1)
+		for _, path := range []string{"/api/v1/monitoring/dashboards/import/preview", "/api/v1/monitoring/dashboards/import"} {
+			req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(overLimit))
+			addSessionCookie(req, "tok-manager")
+			addCSRFCookieAndHeader(req, "csrf-manager")
+			rec = httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("%s >4MiB status=%d body=%s, want 413", path, rec.Code, rec.Body.String())
+			}
+		}
+	})
 }

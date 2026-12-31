@@ -203,12 +203,25 @@ func TestMonitoringDashboard_ValidateBuiltinAndUIDRules(t *testing.T) {
 		}
 	})
 
-	t.Run("non-builtin rejects reserved presets uid", func(t *testing.T) {
-		for _, reserved := range []string{"presets", "Presets", " presets "} {
+	t.Run("non-builtin rejects reserved presets and import uids", func(t *testing.T) {
+		for _, reserved := range []string{"presets", "Presets", " presets ", "import", "Import", " import "} {
 			d := validCustomDashboard()
 			d.UID = reserved
 			if err := d.Validate(); err == nil {
 				t.Fatalf("expected error for reserved custom uid %q", reserved)
+			}
+		}
+	})
+
+	t.Run("IsReservedCustomDashboardUID helper", func(t *testing.T) {
+		for _, reserved := range []string{"builtin-foo", "BUILTIN-bar", " builtin-x ", "presets", "PRESETS", "import", " Import "} {
+			if !IsReservedCustomDashboardUID(reserved) {
+				t.Fatalf("IsReservedCustomDashboardUID(%q) = false, want true", reserved)
+			}
+		}
+		for _, allowed := range []string{"", "ops-overview", "my-import-dash", "presets-copy", "custom-builtin"} {
+			if IsReservedCustomDashboardUID(allowed) {
+				t.Fatalf("IsReservedCustomDashboardUID(%q) = true, want false", allowed)
 			}
 		}
 	})

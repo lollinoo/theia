@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -16,11 +18,22 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lollinoo/theia/internal/domain"
+	"github.com/lollinoo/theia/internal/monitoringdashboards/importer"
+	"github.com/lollinoo/theia/internal/service"
 )
 
 type fakeMonitoringDashboardRepo struct {
-	mu    sync.Mutex
-	items map[string]domain.MonitoringDashboard
+	mu          sync.Mutex
+	items       map[string]domain.MonitoringDashboard
+	createCalls int
+	updateCalls int
+	deleteCalls int
+}
+
+func (r *fakeMonitoringDashboardRepo) mutationCounts() (creates, updates, deletes int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.createCalls, r.updateCalls, r.deleteCalls
 }
 
 func newFakeMonitoringDashboardRepo(initial ...domain.MonitoringDashboard) *fakeMonitoringDashboardRepo {
@@ -149,6 +162,7 @@ func (r *fakeMonitoringDashboardRepo) GetByUID(_ context.Context, uid string) (*
 func (r *fakeMonitoringDashboardRepo) Create(_ context.Context, dashboard *domain.MonitoringDashboard) (*domain.MonitoringDashboard, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.createCalls++
 	cp := cloneDashboard(*dashboard)
 	cp.IsBuiltin = false
 	cp.BuiltinVersion = 0
@@ -178,6 +192,7 @@ func (r *fakeMonitoringDashboardRepo) Create(_ context.Context, dashboard *domai
 func (r *fakeMonitoringDashboardRepo) Update(_ context.Context, id string, dashboard *domain.MonitoringDashboard) (*domain.MonitoringDashboard, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.updateCalls++
 	existing, ok := r.items[strings.TrimSpace(id)]
 	if !ok {
 		return nil, domain.ErrMonitoringDashboardNotFound
@@ -208,6 +223,7 @@ func (r *fakeMonitoringDashboardRepo) Update(_ context.Context, id string, dashb
 func (r *fakeMonitoringDashboardRepo) Delete(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.deleteCalls++
 	existing, ok := r.items[strings.TrimSpace(id)]
 	if !ok {
 		return domain.ErrMonitoringDashboardNotFound
@@ -739,5 +755,670 @@ func TestMonitoringDashboardsRouter_CustomUIDCloneDispatchesCleanly(t *testing.T
 	itemHandler.ServeHTTP(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodDelete, "/api/v1/monitoring/dashboards/clone", nil), writer))
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE uid=clone status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func testNativeExportEnvelopeJSON(t *testing.T, uid, title, requiredPerm string) string {
+	t.Helper()
+	env := importer.ExportEnvelope{
+		Format:     importer.NativeExportFormat,
+		Version:    importer.NativeExportVersion,
+		ExportedAt: time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC),
+		Dashboard: importer.ExportedDashboard{
+			UID:                uid,
+			Title:              title,
+			Description:        "Portable dashboard export",
+			Folder:             "Operations",
+			Tags:               []string{"noc", "edge"},
+			RequiredPermission: requiredPerm,
+			SchemaVersion:      1,
+			Spec:               testDashboardSpec(),
+		},
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("marshal native export envelope: %v", err)
+	}
+	return string(raw)
+}
+
+func loadMikrotikGraphsFixture(t *testing.T) []byte {
+	t.Helper()
+	path := filepath.Join("..", "..", "grafana", "mikrotik-metrics", "mikrotik-graphs.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return raw
+}
+
+func TestMonitoringDashboardsExport(t *testing.T) {
+	actorID := uuid.NewString()
+	repo := seedDashboardsForHandlerTests()
+	repo.seed(domain.MonitoringDashboard{
+		ID:                "custom-with-actor",
+		UID:               "core-with-actor",
+		Title:             "Core With Actor",
+		Description:       "Has DB and actor fields",
+		Folder:            "Operations",
+		Tags:              []string{"core"},
+		IsBuiltin:         false,
+		BuiltinVersion:    0,
+		SchemaVersion:     1,
+		CreatedBy:         &actorID,
+		CreatedByUsername: "alice",
+		UpdatedBy:         &actorID,
+		UpdatedByUsername: "alice",
+		CreatedAt:         time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+		UpdatedAt:         time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC),
+		Spec:              testDashboardSpec(),
+	})
+	repo.seed(domain.MonitoringDashboard{
+		ID:            "custom-weird-uid",
+		UID:           "Bad/UID\"Name\r\nTest",
+		Title:         "Weird UID",
+		Folder:        "Operations",
+		SchemaVersion: 1,
+		Spec:          testDashboardSpec(),
+	})
+	auditRepo := &fakeSyslogAuditLogRepo{}
+	h := NewMonitoringDashboardsHandler(repo, auditRepo)
+	viewer := testAPIUser("viewer", false, domain.PermissionMonitoringRead)
+	sysReader := testAPIUser("sys", false, domain.PermissionMonitoringRead, domain.PermissionMonitoringSystemRead)
+
+	// Resolves by ID and UID, returns valid Native Export Envelope, strips DB/actor fields.
+	for _, key := range []string{"custom-with-actor", "core-with-actor"} {
+		rec := httptest.NewRecorder()
+		h.HandleExport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/dashboards/"+key+"/export", nil), viewer))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("export(%s) status=%d body=%s", key, rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+			t.Fatalf("export(%s) Content-Type=%q, want application/json", key, ct)
+		}
+		if cd := rec.Header().Get("Content-Disposition"); cd != "" {
+			t.Fatalf("export(%s) unexpected Content-Disposition=%q without download=1", key, cd)
+		}
+
+		var env importer.ExportEnvelope
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode envelope(%s): %v", key, err)
+		}
+		if env.Format != importer.NativeExportFormat || env.Version != importer.NativeExportVersion || env.ExportedAt.IsZero() {
+			t.Fatalf("envelope metadata mismatch: %+v", env)
+		}
+		if env.Dashboard.UID != "core-with-actor" || env.Dashboard.Title != "Core With Actor" || len(env.Dashboard.Spec.Panels) != 1 {
+			t.Fatalf("envelope dashboard mismatch: %+v", env.Dashboard)
+		}
+
+		var rawEnvelope struct {
+			Dashboard map[string]any `json:"dashboard"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &rawEnvelope); err != nil {
+			t.Fatalf("decode raw envelope(%s): %v", key, err)
+		}
+		for _, stripped := range []string{
+			"id",
+			"is_builtin",
+			"builtin_version",
+			"created_by",
+			"created_by_username",
+			"updated_by",
+			"updated_by_username",
+			"created_at",
+			"updated_at",
+		} {
+			if _, exists := rawEnvelope.Dashboard[stripped]; exists {
+				t.Fatalf("export(%s) leaked stripped field %q in dashboard JSON: %s", key, stripped, rec.Body.String())
+			}
+		}
+	}
+
+	// ?download=1 and ?download=true set Content-Disposition and X-Content-Type-Options: nosniff.
+	for _, query := range []string{"?download=1", "?download=true"} {
+		rec := httptest.NewRecorder()
+		h.HandleExport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/dashboards/core-backbone/export"+query, nil), viewer))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("download(%s) status=%d body=%s", query, rec.Code, rec.Body.String())
+		}
+		if got, want := rec.Header().Get("Content-Disposition"), `attachment; filename="core-backbone.theia-dashboard.json"`; got != want {
+			t.Fatalf("download(%s) Content-Disposition=%q, want %q", query, got, want)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("download(%s) X-Content-Type-Options=%q, want nosniff", query, got)
+		}
+	}
+
+	// Filename sanitization removes slashes, quotes, and CRLF.
+	rec := httptest.NewRecorder()
+	h.HandleExport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/dashboards/custom-weird-uid/export?download=1", nil), viewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sanitized export status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if cd := rec.Header().Get("Content-Disposition"); cd != `attachment; filename="bad-uid-name-test.theia-dashboard.json"` {
+		t.Fatalf("sanitized Content-Disposition=%q", cd)
+	}
+
+	// HEAD returns 200 with headers and an empty body.
+	rec = httptest.NewRecorder()
+	h.HandleExport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodHead, "/api/v1/monitoring/dashboards/core-backbone/export?download=1", nil), viewer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HEAD export status=%d", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("HEAD export body len=%d, want 0", rec.Body.Len())
+	}
+	if rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("HEAD Content-Type=%q, want application/json", rec.Header().Get("Content-Type"))
+	}
+	if rec.Header().Get("Content-Disposition") != `attachment; filename="core-backbone.theia-dashboard.json"` {
+		t.Fatalf("HEAD Content-Disposition=%q", rec.Header().Get("Content-Disposition"))
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("HEAD X-Content-Type-Options=%q, want nosniff", rec.Header().Get("X-Content-Type-Options"))
+	}
+
+	// builtin-theia-metrics returns 403 insufficient_permissions without monitoring:system:read and 200 with it.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rec = httptest.NewRecorder()
+		h.HandleExport(rec, withAuthenticatedRequest(httptest.NewRequest(method, "/api/v1/monitoring/dashboards/"+domain.BuiltinDashboardUIDTheiaMetrics+"/export", nil), viewer))
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"insufficient_permissions"`) {
+			t.Fatalf("%s restricted export without perm status=%d body=%s", method, rec.Code, rec.Body.String())
+		}
+		rec = httptest.NewRecorder()
+		h.HandleExport(rec, withAuthenticatedRequest(httptest.NewRequest(method, "/api/v1/monitoring/dashboards/"+domain.BuiltinDashboardUIDTheiaMetrics+"/export", nil), sysReader))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s restricted export with perm status=%d body=%s", method, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Missing dashboard and extra path segment return 404 dashboard_not_found.
+	for _, path := range []string{
+		"/api/v1/monitoring/dashboards/does-not-exist/export",
+		"/api/v1/monitoring/dashboards/core-backbone/export/extra",
+	} {
+		rec = httptest.NewRecorder()
+		h.HandleExport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodGet, path, nil), viewer))
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"code":"dashboard_not_found"`) {
+			t.Fatalf("export(%s) status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Disallowed method returns 405; unconfigured store returns 503.
+	rec = httptest.NewRecorder()
+	h.HandleExport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/core-backbone/export", nil), viewer))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST export status=%d, want 405", rec.Code)
+	}
+	unconfigured := NewMonitoringDashboardsHandler(nil, nil)
+	rec = httptest.NewRecorder()
+	unconfigured.HandleExport(rec, httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/dashboards/core-backbone/export", nil))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"configured":false`) {
+		t.Fatalf("unconfigured export status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	if creates, updates, deletes := repo.mutationCounts(); creates != 0 || updates != 0 || deletes != 0 || len(auditRepo.list()) != 0 {
+		t.Fatalf("export caused mutations creates=%d updates=%d deletes=%d audits=%d", creates, updates, deletes, len(auditRepo.list()))
+	}
+}
+
+func TestMonitoringDashboardsRouter_CustomUIDExportDispatchesCleanly(t *testing.T) {
+	repo := seedDashboardsForHandlerTests()
+	repo.seed(domain.MonitoringDashboard{
+		ID:            "custom-uid-export",
+		UID:           "export",
+		Title:         "Export Named Dashboard",
+		Folder:        "Custom",
+		IsBuiltin:     false,
+		SchemaVersion: 1,
+		Spec:          testDashboardSpec(),
+	})
+
+	handlers := buildRouteHandlers(routerDependencies{}, routerOptions{monitoringDashboardRepo: repo})
+	itemHandler := handlers[routeHandlerMonitoringDashboardsItem]
+	writer := testAPIUser("manager", false, domain.PermissionMonitoringRead, domain.PermissionDashboardsWrite)
+
+	// GET /api/v1/monitoring/dashboards/export resolves uid:"export".
+	rec := httptest.NewRecorder()
+	itemHandler.ServeHTTP(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/dashboards/export", nil), writer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET uid=export status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var got domain.MonitoringDashboard
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode GET uid=export: %v", err)
+	}
+	if got.UID != "export" {
+		t.Fatalf("GET uid=export got uid=%q", got.UID)
+	}
+
+	// PUT /api/v1/monitoring/dashboards/export updates uid:"export".
+	rec = httptest.NewRecorder()
+	itemHandler.ServeHTTP(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPut, "/api/v1/monitoring/dashboards/export", strings.NewReader(`{"title":"Export Updated"}`)), writer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT uid=export status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// GET /api/v1/monitoring/dashboards/export/export exports uid:"export".
+	rec = httptest.NewRecorder()
+	itemHandler.ServeHTTP(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/dashboards/export/export", nil), writer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET uid=export/export status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var env importer.ExportEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode export envelope: %v", err)
+	}
+	if env.Format != importer.NativeExportFormat || env.Dashboard.UID != "export" || env.Dashboard.Title != "Export Updated" {
+		t.Fatalf("GET uid=export/export envelope=%+v", env)
+	}
+
+	// HEAD /api/v1/monitoring/dashboards/export/export?download=1 returns headers and empty body.
+	rec = httptest.NewRecorder()
+	itemHandler.ServeHTTP(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodHead, "/api/v1/monitoring/dashboards/export/export?download=1", nil), writer))
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatalf("HEAD uid=export/export status=%d bodyLen=%d", rec.Code, rec.Body.Len())
+	}
+	if cd := rec.Header().Get("Content-Disposition"); cd != `attachment; filename="export.theia-dashboard.json"` {
+		t.Fatalf("HEAD uid=export/export Content-Disposition=%q", cd)
+	}
+
+	// DELETE /api/v1/monitoring/dashboards/export deletes uid:"export".
+	rec = httptest.NewRecorder()
+	itemHandler.ServeHTTP(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodDelete, "/api/v1/monitoring/dashboards/export", nil), writer))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE uid=export status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMonitoringDashboardsImportPreview(t *testing.T) {
+	repo := seedDashboardsForHandlerTests()
+	// Seed non-prefixed built-in rows to exercise the handler's conflict and metadata-leak guards,
+	// since domain validation forbids custom import UIDs starting with "builtin-".
+	repo.seed(domain.MonitoringDashboard{
+		ID:             "legacy-builtin-ops-id",
+		UID:            "legacy-builtin-ops",
+		Title:          "Legacy Built-in Ops",
+		Folder:         "Devices",
+		IsBuiltin:      true,
+		BuiltinVersion: 1,
+		SchemaVersion:  1,
+		Spec:           testDashboardSpec(),
+	})
+	repo.seed(domain.MonitoringDashboard{
+		ID:                 "legacy-builtin-metrics-id",
+		UID:                "legacy-builtin-metrics",
+		Title:              "Legacy Built-in Metrics",
+		Folder:             "System",
+		IsBuiltin:          true,
+		BuiltinVersion:     1,
+		RequiredPermission: domain.PermissionMonitoringSystemRead,
+		SchemaVersion:      1,
+		Spec:               testDashboardSpec(),
+	})
+	repo.seed(domain.MonitoringDashboard{
+		ID:                 "restricted-custom-id",
+		UID:                "restricted-custom-ops",
+		Title:              "Restricted Custom Ops",
+		Folder:             "System",
+		IsBuiltin:          false,
+		RequiredPermission: domain.PermissionMonitoringSystemRead,
+		SchemaVersion:      1,
+		Spec:               testDashboardSpec(),
+	})
+	auditRepo := &fakeSyslogAuditLogRepo{}
+	h := NewMonitoringDashboardsHandler(repo, auditRepo)
+	writer := testAPIUser("manager", false, domain.PermissionMonitoringRead, domain.PermissionDashboardsWrite)
+	sysWriter := testAPIUser("admin", false, domain.PermissionMonitoringRead, domain.PermissionDashboardsWrite, domain.PermissionMonitoringSystemRead)
+
+	// 1. Native export envelope (unwrapped).
+	nativeEnv := testNativeExportEnvelopeJSON(t, "preview-native", "Preview Native", "")
+	rec := httptest.NewRecorder()
+	h.HandleImportPreview(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import/preview", strings.NewReader(nativeEnv)), writer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview native envelope status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var nativeRes importer.ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &nativeRes); err != nil {
+		t.Fatalf("decode native preview: %v", err)
+	}
+	if nativeRes.SourceFormat != importer.SourceFormatNative || nativeRes.GrafanaSchemaVersion != nil ||
+		nativeRes.UIDConflict || nativeRes.ExistingDashboardIsBuiltin || nativeRes.Overwritten ||
+		nativeRes.Summary.PanelsImported != 1 || nativeRes.Warnings == nil {
+		t.Fatalf("unexpected native preview result: %+v", nativeRes)
+	}
+
+	// 2. Raw Theia dashboard JSON (has spec, no format envelope).
+	specBytes, _ := json.Marshal(testDashboardSpec())
+	rawTheia := `{"uid":"preview-raw","title":"Preview Raw","folder":"Custom","tags":["raw"],"schema_version":1,"spec":` + string(specBytes) + `}`
+	rec = httptest.NewRecorder()
+	h.HandleImportPreview(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import/preview", strings.NewReader(rawTheia)), writer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview raw json status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var rawRes importer.ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawRes); err != nil {
+		t.Fatalf("decode raw preview: %v", err)
+	}
+	if rawRes.SourceFormat != importer.SourceFormatNative || rawRes.Dashboard.UID != "preview-raw" || rawRes.Warnings == nil {
+		t.Fatalf("unexpected raw preview result: %+v", rawRes)
+	}
+
+	// 3. Real Grafana JSON fixture (mikrotik-graphs.json).
+	grafanaFixture := loadMikrotikGraphsFixture(t)
+	rec = httptest.NewRecorder()
+	h.HandleImportPreview(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import/preview", strings.NewReader(string(grafanaFixture))), writer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview grafana status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var grafanaRes importer.ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &grafanaRes); err != nil {
+		t.Fatalf("decode grafana preview: %v", err)
+	}
+	if grafanaRes.SourceFormat != importer.SourceFormatGrafana || grafanaRes.GrafanaSchemaVersion == nil || *grafanaRes.GrafanaSchemaVersion <= 0 {
+		t.Fatalf("unexpected grafana preview metadata: format=%q schema=%v", grafanaRes.SourceFormat, grafanaRes.GrafanaSchemaVersion)
+	}
+	if grafanaRes.Summary.PanelsImported == 0 || grafanaRes.Summary.PanelsImported+grafanaRes.Summary.PanelsSkipped != grafanaRes.Summary.PanelsTotal || grafanaRes.Warnings == nil {
+		t.Fatalf("unexpected grafana preview summary/warnings: summary=%+v warnings=%v", grafanaRes.Summary, grafanaRes.Warnings)
+	}
+
+	// 4. Wrapped payload as object and as JSON string with metadata overrides.
+	wrappedObj := `{"title":"Override Title","folder":"NOC","uid":"wrapped-obj-uid","payload":` + nativeEnv + `}`
+	rec = httptest.NewRecorder()
+	h.HandleImportPreview(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import/preview", strings.NewReader(wrappedObj)), writer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview wrapped object status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var wrappedObjRes importer.ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &wrappedObjRes); err != nil {
+		t.Fatalf("decode wrapped obj preview: %v", err)
+	}
+	if wrappedObjRes.Dashboard.Title != "Override Title" || wrappedObjRes.Dashboard.Folder != "NOC" || wrappedObjRes.Dashboard.UID != "wrapped-obj-uid" {
+		t.Fatalf("wrapped object overrides not applied: %+v", wrappedObjRes.Dashboard)
+	}
+
+	payloadStr, _ := json.Marshal(nativeEnv)
+	wrappedStr := `{"uid":"wrapped-str-uid","payload":` + string(payloadStr) + `}`
+	rec = httptest.NewRecorder()
+	h.HandleImportPreview(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import/preview", strings.NewReader(wrappedStr)), writer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview wrapped string status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var wrappedStrRes importer.ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &wrappedStrRes); err != nil {
+		t.Fatalf("decode wrapped str preview: %v", err)
+	}
+	if wrappedStrRes.Dashboard.UID != "wrapped-str-uid" {
+		t.Fatalf("wrapped string uid=%q, want wrapped-str-uid", wrappedStrRes.Dashboard.UID)
+	}
+
+	// 5. Conflict detection: custom, public built-in, and restricted dashboards (no existence or metadata leak).
+	conflictCases := []struct {
+		name         string
+		uid          string
+		user         *service.AuthenticatedUser
+		wantConflict bool
+		wantBuiltIn  bool
+	}{
+		{name: "custom conflict", uid: "core-backbone", user: writer, wantConflict: true, wantBuiltIn: false},
+		{name: "public builtin conflict", uid: "legacy-builtin-ops", user: writer, wantConflict: true, wantBuiltIn: true},
+		{name: "restricted builtin hides conflict and builtin without perm", uid: "legacy-builtin-metrics", user: writer, wantConflict: false, wantBuiltIn: false},
+		{name: "restricted builtin shows conflict and builtin with perm", uid: "legacy-builtin-metrics", user: sysWriter, wantConflict: true, wantBuiltIn: true},
+		{name: "restricted custom hides conflict without perm", uid: "restricted-custom-ops", user: writer, wantConflict: false, wantBuiltIn: false},
+		{name: "restricted custom shows conflict with perm", uid: "restricted-custom-ops", user: sysWriter, wantConflict: true, wantBuiltIn: false},
+	}
+	for _, tc := range conflictCases {
+		body := testNativeExportEnvelopeJSON(t, tc.uid, "Conflict Check", "")
+		rec = httptest.NewRecorder()
+		h.HandleImportPreview(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import/preview", strings.NewReader(body)), tc.user))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		var res importer.ImportResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("%s decode: %v", tc.name, err)
+		}
+		if res.UIDConflict != tc.wantConflict || res.ExistingDashboardIsBuiltin != tc.wantBuiltIn {
+			t.Fatalf("%s uid_conflict=%v existing_builtin=%v, want %v/%v", tc.name, res.UIDConflict, res.ExistingDashboardIsBuiltin, tc.wantConflict, tc.wantBuiltIn)
+		}
+	}
+
+	// 6. 400 on malformed JSON, invalid format, and reserved explicit UID overrides.
+	badCases := []struct {
+		name     string
+		body     string
+		wantCode string
+	}{
+		{name: "malformed json", body: `{bad json`, wantCode: "invalid_import_json"},
+		{name: "empty body", body: `   `, wantCode: "invalid_import_json"},
+		{name: "array root", body: `[]`, wantCode: "invalid_import_json"},
+		{name: "null payload", body: `{"payload":null}`, wantCode: "invalid_import_json"},
+		{name: "invalid format option", body: `{"format":"prometheus","payload":` + nativeEnv + `}`, wantCode: "unsupported_import_format"},
+		{name: "unrecognized object", body: `{"foo":"bar"}`, wantCode: "unsupported_import_format"},
+		{name: "reserved explicit uid import", body: `{"uid":"import","payload":` + nativeEnv + `}`, wantCode: "invalid_request"},
+		{name: "reserved explicit uid presets", body: `{"uid":"presets","payload":` + nativeEnv + `}`, wantCode: "invalid_request"},
+		{name: "reserved explicit uid builtin-x", body: `{"uid":"builtin-x","payload":` + nativeEnv + `}`, wantCode: "invalid_request"},
+	}
+	for _, tc := range badCases {
+		rec = httptest.NewRecorder()
+		h.HandleImportPreview(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import/preview", strings.NewReader(tc.body)), writer))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"`+tc.wantCode+`"`) {
+			t.Fatalf("%s status=%d body=%s, want 400 %s", tc.name, rec.Code, rec.Body.String(), tc.wantCode)
+		}
+	}
+
+	// 7. 403 on unpermitted required_permission.
+	restrictedEnv := testNativeExportEnvelopeJSON(t, "restricted-preview", "Restricted Preview", domain.PermissionMonitoringSystemRead)
+	rec = httptest.NewRecorder()
+	h.HandleImportPreview(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import/preview", strings.NewReader(restrictedEnv)), writer))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"insufficient_permissions"`) {
+		t.Fatalf("restricted preview status=%d body=%s, want 403 insufficient_permissions", rec.Code, rec.Body.String())
+	}
+
+	// 8. 413 on > 4 MiB payload.
+	oversized := strings.Repeat(" ", int(dashboardImportMaxRequestBytes)+1)
+	rec = httptest.NewRecorder()
+	h.HandleImportPreview(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import/preview", strings.NewReader(oversized)), writer))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized preview status=%d body=%s, want 413", rec.Code, rec.Body.String())
+	}
+
+	// Preview must perform zero DB writes and zero audit logs.
+	if creates, updates, deletes := repo.mutationCounts(); creates != 0 || updates != 0 || deletes != 0 {
+		t.Fatalf("preview mutated repo: creates=%d updates=%d deletes=%d", creates, updates, deletes)
+	}
+	if logs := auditRepo.list(); len(logs) != 0 {
+		t.Fatalf("preview emitted unexpected audit logs: %+v", logs)
+	}
+}
+
+func TestMonitoringDashboardsImportCommitAndRoundTrip(t *testing.T) {
+	repo := seedDashboardsForHandlerTests()
+	// Seed non-prefixed built-in rows to exercise overwrite protection and 403-before-400 ordering.
+	repo.seed(domain.MonitoringDashboard{
+		ID:             "legacy-builtin-ops-id",
+		UID:            "legacy-builtin-ops",
+		Title:          "Legacy Built-in Ops",
+		Folder:         "Devices",
+		IsBuiltin:      true,
+		BuiltinVersion: 1,
+		SchemaVersion:  1,
+		Spec:           testDashboardSpec(),
+	})
+	repo.seed(domain.MonitoringDashboard{
+		ID:                 "legacy-builtin-metrics-id",
+		UID:                "legacy-builtin-metrics",
+		Title:              "Legacy Built-in Metrics",
+		Folder:             "System",
+		IsBuiltin:          true,
+		BuiltinVersion:     1,
+		RequiredPermission: domain.PermissionMonitoringSystemRead,
+		SchemaVersion:      1,
+		Spec:               testDashboardSpec(),
+	})
+	repo.seed(domain.MonitoringDashboard{
+		ID:                 "restricted-custom-id",
+		UID:                "restricted-custom-ops",
+		Title:              "Restricted Custom Ops",
+		Folder:             "System",
+		IsBuiltin:          false,
+		RequiredPermission: domain.PermissionMonitoringSystemRead,
+		SchemaVersion:      1,
+		Spec:               testDashboardSpec(),
+	})
+	auditRepo := &fakeSyslogAuditLogRepo{}
+	h := NewMonitoringDashboardsHandler(repo, auditRepo)
+	writer := testAPIUser("manager", false, domain.PermissionMonitoringRead, domain.PermissionDashboardsWrite)
+	sysWriter := testAPIUser("admin", false, domain.PermissionMonitoringRead, domain.PermissionDashboardsWrite, domain.PermissionMonitoringSystemRead)
+
+	// 1. Export -> Import HTTP round-trip (wrapped payload as object with UID override).
+	exportRec := httptest.NewRecorder()
+	h.HandleExport(exportRec, withAuthenticatedRequest(httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/dashboards/core-backbone/export", nil), writer))
+	if exportRec.Code != http.StatusOK {
+		t.Fatalf("export status=%d body=%s", exportRec.Code, exportRec.Body.String())
+	}
+	wrappedObjBody := `{"uid":"core-backbone-rt","title":"Core Backbone Roundtrip","payload":` + exportRec.Body.String() + `}`
+	rec := httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(wrappedObjBody)), writer))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("import round-trip status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var rtRes importer.ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &rtRes); err != nil {
+		t.Fatalf("decode round-trip import: %v", err)
+	}
+	if rtRes.SourceFormat != importer.SourceFormatNative || rtRes.Overwritten || rtRes.UIDConflict || rtRes.ExistingDashboardIsBuiltin ||
+		rtRes.Dashboard.UID != "core-backbone-rt" || rtRes.Dashboard.Title != "Core Backbone Roundtrip" ||
+		rtRes.Dashboard.IsBuiltin || rtRes.Dashboard.BuiltinVersion != 0 ||
+		len(rtRes.Dashboard.Spec.Panels) != 1 ||
+		rtRes.Dashboard.CreatedBy == nil || *rtRes.Dashboard.CreatedBy != writer.User.User.ID.String() {
+		t.Fatalf("unexpected round-trip import result: %+v", rtRes)
+	}
+
+	// 2. Wrapped payload as JSON string.
+	strPayloadEnv := testNativeExportEnvelopeJSON(t, "string-wrapped-uid", "String Wrapped", "")
+	strPayloadEncoded, _ := json.Marshal(strPayloadEnv)
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(`{"payload":`+string(strPayloadEncoded)+`}`)), writer))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("import string payload status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Raw JSON import (unwrapped Native envelope).
+	rawEnv := testNativeExportEnvelopeJSON(t, "raw-import-uid", "Raw Imported", "")
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(rawEnv)), writer))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("import raw json status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Grafana JSON import (mikrotik-graphs.json) returns 201 with summary, warnings, and audit log.
+	grafanaFixture := loadMikrotikGraphsFixture(t)
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(string(grafanaFixture))), writer))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("import grafana status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var grafanaRes importer.ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &grafanaRes); err != nil {
+		t.Fatalf("decode grafana import: %v", err)
+	}
+	if grafanaRes.SourceFormat != importer.SourceFormatGrafana || grafanaRes.GrafanaSchemaVersion == nil ||
+		grafanaRes.Summary.PanelsImported == 0 || grafanaRes.Warnings == nil || grafanaRes.Overwritten {
+		t.Fatalf("unexpected grafana import result: %+v", grafanaRes)
+	}
+
+	// 5. overwrite: false on existing UID -> 409 dashboard_conflict.
+	conflictBody := `{"overwrite":false,"payload":` + testNativeExportEnvelopeJSON(t, "core-backbone", "Conflict", "") + `}`
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(conflictBody)), writer))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"dashboard_conflict"`) {
+		t.Fatalf("overwrite=false conflict status=%d body=%s, want 409 dashboard_conflict", rec.Code, rec.Body.String())
+	}
+
+	// 6. overwrite: true on custom dashboard -> 201 with overwritten: true, preserving ID.
+	overwriteCustomBody := `{"overwrite":true,"payload":` + testNativeExportEnvelopeJSON(t, "core-backbone", "Core Backbone Overwritten", "") + `}`
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(overwriteCustomBody)), sysWriter))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("overwrite custom status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var overwrittenRes importer.ImportResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &overwrittenRes); err != nil {
+		t.Fatalf("decode overwrite custom: %v", err)
+	}
+	if !overwrittenRes.Overwritten || overwrittenRes.Dashboard.ID != "custom-core" || overwrittenRes.Dashboard.Title != "Core Backbone Overwritten" {
+		t.Fatalf("unexpected overwrite custom result: %+v", overwrittenRes)
+	}
+
+	// 7. overwrite: true on built-in -> 400 builtin_dashboard_protected.
+	overwriteBuiltinBody := `{"overwrite":true,"payload":` + testNativeExportEnvelopeJSON(t, "legacy-builtin-ops", "Clobber Builtin", "") + `}`
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(overwriteBuiltinBody)), writer))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"builtin_dashboard_protected"`) {
+		t.Fatalf("overwrite builtin status=%d body=%s, want 400 builtin_dashboard_protected", rec.Code, rec.Body.String())
+	}
+
+	// 8. overwrite: true on restricted built-in without monitoring:system:read -> 403 BEFORE 400.
+	overwriteRestrictedBody := `{"overwrite":true,"payload":` + testNativeExportEnvelopeJSON(t, "legacy-builtin-metrics", "Clobber Restricted", "") + `}`
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(overwriteRestrictedBody)), writer))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"insufficient_permissions"`) {
+		t.Fatalf("overwrite restricted without perm status=%d body=%s, want 403 insufficient_permissions", rec.Code, rec.Body.String())
+	}
+	// With monitoring:system:read, hits 400 builtin_dashboard_protected.
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(overwriteRestrictedBody)), sysWriter))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"builtin_dashboard_protected"`) {
+		t.Fatalf("overwrite restricted with perm status=%d body=%s, want 400 builtin_dashboard_protected", rec.Code, rec.Body.String())
+	}
+
+	// 9. Explicit builtin-theia-metrics UID override is rejected before repo lookup as 400 invalid_request.
+	explicitBuiltinBody := `{"overwrite":true,"uid":"` + domain.BuiltinDashboardUIDTheiaMetrics + `","payload":` + testNativeExportEnvelopeJSON(t, "safe-uid", "Safe", "") + `}`
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(explicitBuiltinBody)), writer))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"invalid_request"`) {
+		t.Fatalf("explicit builtin uid override status=%d body=%s, want 400 invalid_request", rec.Code, rec.Body.String())
+	}
+
+	// 10. Unpermitted required_permission in imported dashboard -> 403 insufficient_permissions.
+	restrictedImport := testNativeExportEnvelopeJSON(t, "restricted-import-uid", "Restricted", domain.PermissionMonitoringSystemRead)
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(restrictedImport)), writer))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"insufficient_permissions"`) {
+		t.Fatalf("restricted import status=%d body=%s, want 403 insufficient_permissions", rec.Code, rec.Body.String())
+	}
+
+	// 11. > 4 MiB payload -> 413 Request Entity Too Large.
+	oversized := strings.Repeat(" ", int(dashboardImportMaxRequestBytes)+1)
+	rec = httptest.NewRecorder()
+	h.HandleImport(rec, withAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(oversized)), writer))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized import status=%d body=%s, want 413", rec.Code, rec.Body.String())
+	}
+
+	// 12. Verify audit logs: exactly 5 successful imports (4 creates + 1 overwrite).
+	logs := auditRepo.list()
+	if len(logs) != 5 {
+		t.Fatalf("import audit logs len=%d, want 5: %+v", len(logs), logs)
+	}
+	for i, entry := range logs {
+		if entry.Action != "monitoring.dashboard_imported" || entry.Resource != "monitoring_dashboard" {
+			t.Fatalf("audit[%d] unexpected action/resource: %+v", i, entry)
+		}
+	}
+	if !strings.Contains(logs[3].MetadataJSON, `"source_format":"grafana"`) || !strings.Contains(logs[3].MetadataJSON, `"grafana_schema_version"`) {
+		t.Fatalf("grafana audit metadata missing expected fields: %s", logs[3].MetadataJSON)
+	}
+	if !strings.Contains(logs[4].MetadataJSON, `"overwritten":true`) {
+		t.Fatalf("overwrite audit metadata missing overwritten=true: %s", logs[4].MetadataJSON)
+	}
+
+	// 13. Unconfigured store returns 503.
+	unconfigured := NewMonitoringDashboardsHandler(nil, nil)
+	rec = httptest.NewRecorder()
+	unconfigured.HandleImport(rec, httptest.NewRequest(http.MethodPost, "/api/v1/monitoring/dashboards/import", strings.NewReader(rawEnv)))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"configured":false`) {
+		t.Fatalf("unconfigured import status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

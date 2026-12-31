@@ -14,9 +14,10 @@ import (
 type routerMiddlewareSet struct {
 	normal             http.Handler
 	binaryDownload     http.Handler
-	restoreUpload      http.Handler
-	deviceImportUpload http.Handler
-	publicByHandler    map[routeHandlerKey]http.Handler
+	restoreUpload       http.Handler
+	deviceImportUpload  http.Handler
+	dashboardImportJSON http.Handler
+	publicByHandler     map[routeHandlerKey]http.Handler
 	sseByHandler       map[routeHandlerKey]http.Handler
 }
 
@@ -43,6 +44,13 @@ func buildRouterMiddlewareSet(
 			routerOpts.auth,
 			true,
 			deviceImportMaxRequestBytes,
+		),
+		dashboardImportJSON: applyMiddleware(
+			mux,
+			routerOpts.security,
+			routerOpts.auth,
+			true,
+			dashboardImportMaxRequestBytes,
 		),
 		publicByHandler: map[routeHandlerKey]http.Handler{
 			routeHandlerAuth:                  applyPublicMiddleware(routeHandlers[routeHandlerAuth], routerOpts.security, true, 16<<10),
@@ -88,6 +96,9 @@ func (middleware routerMiddlewareSet) serveRouteProfile(
 		return true
 	case routeMiddlewareDeviceImportUpload:
 		middleware.deviceImportUpload.ServeHTTP(w, r)
+		return true
+	case routeMiddlewareDashboardImportJSON:
+		middleware.dashboardImportJSON.ServeHTTP(w, r)
 		return true
 	default:
 		return false

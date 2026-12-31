@@ -526,6 +526,13 @@ func (d *MonitoringDashboard) Normalize() {
 	}
 }
 
+// IsReservedCustomDashboardUID reports whether uid is reserved by built-in dashboards
+// or static API sub-routes and therefore disallowed for custom dashboards.
+func IsReservedCustomDashboardUID(uid string) bool {
+	u := strings.ToLower(strings.TrimSpace(uid))
+	return strings.HasPrefix(u, "builtin-") || u == "presets" || u == "import"
+}
+
 // Validate normalizes and validates a MonitoringDashboard against schema, RBAC, and size invariants.
 func (d *MonitoringDashboard) Validate() error {
 	if d == nil {
@@ -555,7 +562,7 @@ func (d *MonitoringDashboard) Validate() error {
 			if strings.HasPrefix(d.UID, "builtin-") {
 				return fmt.Errorf("dashboard uid %q uses reserved builtin- prefix", d.UID)
 			}
-			if d.UID == "presets" {
+			if IsReservedCustomDashboardUID(d.UID) {
 				return fmt.Errorf("dashboard uid %q is reserved", d.UID)
 			}
 		}
