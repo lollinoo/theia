@@ -66,6 +66,14 @@ func (r *Registry) snapshotForScrape() *Registry {
 		wsRuntimeReplayVersions:           cloneHistogram(r.wsRuntimeReplayVersions),
 		unknownNeighborsTotal:             maps.Clone(r.unknownNeighborsTotal),
 		stateChangesDroppedTotal:          r.stateChangesDroppedTotal,
+		remoteWriteQueueDepth:             r.remoteWriteQueueDepth,
+		remoteWriteQueueCapacity:          r.remoteWriteQueueCapacity,
+		remoteWriteSamplesWritten:         r.remoteWriteSamplesWritten,
+		remoteWriteSamplesDropped:         maps.Clone(r.remoteWriteSamplesDropped),
+		remoteWriteRetries:                maps.Clone(r.remoteWriteRetries),
+		remoteWriteFlushTotal:             maps.Clone(r.remoteWriteFlushTotal),
+		remoteWriteFlushDuration:          cloneHistogramMap(r.remoteWriteFlushDuration),
+		remoteWriteBatchBytes:             cloneHistogram(r.remoteWriteBatchBytes),
 	}
 }
 

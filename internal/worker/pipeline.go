@@ -15,6 +15,7 @@ import (
 	"github.com/lollinoo/theia/internal/collector"
 	"github.com/lollinoo/theia/internal/domain"
 	"github.com/lollinoo/theia/internal/logging"
+	"github.com/lollinoo/theia/internal/metrics/remotewrite"
 	"github.com/lollinoo/theia/internal/observability"
 	"github.com/lollinoo/theia/internal/polling"
 	"github.com/lollinoo/theia/internal/pollingbudget"
@@ -83,9 +84,11 @@ type PipelineOrchestrator struct {
 	essential         *collector.EssentialCollector
 	performance       *collector.PerformanceCollector
 	operational       *collector.OperationalCollector
-	staticCollector   *collector.StaticCollector
-	importTopology    deviceImportTopologyObserver
-	prometheus        *collector.PrometheusCollector
+	staticCollector               *collector.StaticCollector
+	importTopology                deviceImportTopologyObserver
+	metricsSink                   remotewrite.Sink
+	globalInterfacePolicyFallback remotewrite.InterfacePolicyOverride
+	prometheus                    *collector.PrometheusCollector
 	topologyService   interface {
 		ApplyStaticDiscovery(uuid.UUID, service.StaticDiscoveryInput) (service.StaticPersistenceResult, error)
 	}
@@ -119,6 +122,21 @@ type PipelineOrchestrator struct {
 func (p *PipelineOrchestrator) SetDeviceImportTopologyObserver(observer deviceImportTopologyObserver) {
 	if p != nil {
 		p.importTopology = observer
+	}
+}
+
+// SetMetricsSink attaches an asynchronous remote_write sink for poll metric emission.
+func (p *PipelineOrchestrator) SetMetricsSink(sink remotewrite.Sink) {
+	if p != nil {
+		p.metricsSink = sink
+	}
+}
+
+// SetGlobalInterfacePolicyFallback configures config-derived fallback interface
+// cardinality settings used when runtime settings are unset.
+func (p *PipelineOrchestrator) SetGlobalInterfacePolicyFallback(override remotewrite.InterfacePolicyOverride) {
+	if p != nil {
+		p.globalInterfacePolicyFallback = override
 	}
 }
 

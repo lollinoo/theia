@@ -242,6 +242,14 @@ type Registry struct {
 	wsRuntimeReplayVersions           *histogram
 	unknownNeighborsTotal             map[deviceProtocolKey]uint64
 	stateChangesDroppedTotal          uint64
+	remoteWriteQueueDepth             float64
+	remoteWriteQueueCapacity          float64
+	remoteWriteSamplesWritten         uint64
+	remoteWriteSamplesDropped         map[string]uint64
+	remoteWriteRetries                map[string]uint64
+	remoteWriteFlushTotal             map[string]uint64
+	remoteWriteFlushDuration          map[string]*histogram
+	remoteWriteBatchBytes             *histogram
 }
 
 // NewRegistry constructs registry state for the package.
@@ -315,6 +323,11 @@ func NewRegistry() *Registry {
 		wsRuntimeAckLag:            newHistogram(runtimeVersionBuckets),
 		wsRuntimeReplayVersions:    newHistogram(runtimeVersionBuckets),
 		unknownNeighborsTotal:      make(map[deviceProtocolKey]uint64),
+		remoteWriteSamplesDropped:  make(map[string]uint64),
+		remoteWriteRetries:         make(map[string]uint64),
+		remoteWriteFlushTotal:      make(map[string]uint64),
+		remoteWriteFlushDuration:   make(map[string]*histogram),
+		remoteWriteBatchBytes:      newHistogram(payloadBucketsBytes),
 	}
 }
 
@@ -345,17 +358,38 @@ type metricsHandler struct {
 	runtimeGatherer prometheus.Gatherer
 }
 
+// MarshalExposition renders Go/process runtime metrics (with go_memstats_gc_cpu_fraction
+// fallback), custom Registry metrics, and SQL pool metrics in Prometheus text format.
+func MarshalExposition(registry *Registry, pools ...DatabasePool) ([]byte, error) {
+	if registry == nil {
+		registry = Default()
+	}
+	return marshalExposition(runtimeMetricsGatherer, registry, pools...)
+}
+
+func marshalExposition(gatherer prometheus.Gatherer, registry *Registry, pools ...DatabasePool) ([]byte, error) {
+	runtimeMetrics, err := marshalRuntimeMetrics(gatherer)
+	if err != nil {
+		return nil, err
+	}
+	regMetrics := registry.MarshalPrometheus()
+	dbMetrics := marshalDatabasePoolMetrics(pools)
+	out := make([]byte, 0, len(runtimeMetrics)+len(regMetrics)+len(dbMetrics))
+	out = append(out, runtimeMetrics...)
+	out = append(out, regMetrics...)
+	out = append(out, dbMetrics...)
+	return out, nil
+}
+
 func (h metricsHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	runtimeMetrics, err := marshalRuntimeMetrics(h.runtimeGatherer)
+	payload, err := marshalExposition(h.runtimeGatherer, h.registry, h.databasePools...)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	_, _ = w.Write(runtimeMetrics)
-	_, _ = w.Write(h.registry.MarshalPrometheus())
-	_, _ = w.Write(marshalDatabasePoolMetrics(h.databasePools))
+	_, _ = w.Write(payload)
 }
 
 func newRuntimeMetricsGatherer() prometheus.Gatherer {
@@ -677,6 +711,46 @@ func (r *Registry) MarshalPrometheus() []byte {
 		"theia_state_changes_dropped_total",
 		"Dropped state-store change batches when the non-blocking channel is full.",
 		r.stateChangesDroppedTotal,
+	)
+	writeGaugeSingle(&b,
+		"theia_remote_write_queue_depth",
+		"Current number of metric samples queued for remote_write.",
+		r.remoteWriteQueueDepth,
+	)
+	writeGaugeSingle(&b,
+		"theia_remote_write_queue_capacity",
+		"Configured sample capacity of the remote_write queue.",
+		r.remoteWriteQueueCapacity,
+	)
+	writeCounterSingle(&b,
+		"theia_remote_write_samples_written_total",
+		"Total metric samples accepted by the remote_write endpoint with HTTP 2xx.",
+		r.remoteWriteSamplesWritten,
+	)
+	writeCounterVec(&b,
+		"theia_remote_write_samples_dropped_total",
+		"Total metric samples dropped by reason before or during remote_write.",
+		sortedStringCounterRows("reason", r.remoteWriteSamplesDropped),
+	)
+	writeCounterVec(&b,
+		"theia_remote_write_retries_total",
+		"Total remote_write batch retry attempts by reason.",
+		sortedStringCounterRows("reason", r.remoteWriteRetries),
+	)
+	writeCounterVec(&b,
+		"theia_remote_write_flush_total",
+		"Total remote_write batch flushes by result.",
+		sortedStringCounterRows("result", r.remoteWriteFlushTotal),
+	)
+	writeHistogramVec(&b,
+		"theia_remote_write_flush_duration_seconds",
+		"Remote_write batch flush latency by result.",
+		sortedStringHistogramRows("result", r.remoteWriteFlushDuration),
+	)
+	writeHistogramVec(&b,
+		"theia_remote_write_batch_bytes",
+		"Compressed payload size in bytes of flushed remote_write batches.",
+		[]histogramRow{{value: r.remoteWriteBatchBytes.snapshot()}},
 	)
 
 	return []byte(b.String())
@@ -1367,6 +1441,81 @@ func (r *Registry) AddDroppedStateChanges(count int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stateChangesDroppedTotal += uint64(count)
+}
+
+// SetRemoteWriteQueueDepth records the current number of buffered remote_write samples.
+func (r *Registry) SetRemoteWriteQueueDepth(depth int) {
+	if depth < 0 {
+		depth = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.remoteWriteQueueDepth = float64(depth)
+}
+
+// SetRemoteWriteQueueCapacity records the configured remote_write queue capacity.
+func (r *Registry) SetRemoteWriteQueueCapacity(capacity int) {
+	if capacity < 0 {
+		capacity = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.remoteWriteQueueCapacity = float64(capacity)
+}
+
+// AddRemoteWriteSamplesWritten adds accepted remote_write samples.
+func (r *Registry) AddRemoteWriteSamplesWritten(count uint64) {
+	if count == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.remoteWriteSamplesWritten += count
+}
+
+// AddRemoteWriteSamplesDropped adds dropped remote_write samples for a bounded reason.
+func (r *Registry) AddRemoteWriteSamplesDropped(reason string, count uint64) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" || count == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.remoteWriteSamplesDropped[reason] += count
+}
+
+// IncRemoteWriteRetry increments retry attempts for a bounded reason.
+func (r *Registry) IncRemoteWriteRetry(reason string) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.remoteWriteRetries[reason]++
+}
+
+// ObserveRemoteWriteFlush records one remote_write batch flush outcome, latency, and compressed size.
+func (r *Registry) ObserveRemoteWriteFlush(result string, d time.Duration, batchBytes int) {
+	result = strings.TrimSpace(result)
+	if result == "" {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.remoteWriteFlushTotal[result]++
+	h, ok := r.remoteWriteFlushDuration[result]
+	if !ok {
+		h = newHistogram(durationBucketsSeconds)
+		r.remoteWriteFlushDuration[result] = h
+	}
+	h.observe(d.Seconds())
+	if batchBytes > 0 {
+		r.remoteWriteBatchBytes.observe(float64(batchBytes))
+	}
 }
 
 func newHistogram(buckets []float64) *histogram {

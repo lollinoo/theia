@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"net/url"
@@ -31,6 +32,7 @@ import (
 	"github.com/lollinoo/theia/internal/instance"
 	"github.com/lollinoo/theia/internal/logging"
 	"github.com/lollinoo/theia/internal/metrics"
+	"github.com/lollinoo/theia/internal/metrics/remotewrite"
 	"github.com/lollinoo/theia/internal/observability"
 	"github.com/lollinoo/theia/internal/repository/postgres"
 	"github.com/lollinoo/theia/internal/scheduler"
@@ -746,8 +748,74 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	deviceImportService.SetTopologyBootstrapLauncher(deviceImportTopologyCoordinator.Launch)
 	pipeline.SetDeviceImportTopologyObserver(deviceImportTopologyCoordinator)
 	wireRuntimeResetter(deviceService, pipeline)
+
+	dbPools := []observability.DatabasePool{
+		{Name: "primary", DB: db},
+		{Name: "bulk_download", DB: leaseDB},
+	}
+
+	var remoteWriter *remotewrite.Writer
+	var selfMetricsPusher *remotewrite.SelfMetricsPusher
+	if cfg.Monitoring.RemoteWriteActive() {
+		rwCfg := remotewrite.DefaultConfig(cfg.Monitoring.RemoteWriteEndpoint())
+		rwCfg.BatchSize = cfg.Monitoring.RemoteWriteBatchSize
+		rwCfg.FlushInterval = time.Duration(cfg.Monitoring.RemoteWriteFlushIntervalMS) * time.Millisecond
+		rwCfg.QueueCapacity = cfg.Monitoring.RemoteWriteQueueCapacity
+		rwCfg.RequestTimeout = time.Duration(cfg.Monitoring.RemoteWriteTimeoutSeconds) * time.Second
+		rwCfg.MaxRetries = cfg.Monitoring.RemoteWriteRetries
+		rwCfg.Registry = observability.Default()
+
+		writer, err := remotewrite.NewWriter(rwCfg)
+		if err != nil {
+			return fmt.Errorf("initialize remote_write writer: %w", err)
+		}
+		writer.Start()
+		remoteWriter = writer
+
+		pipeline.SetMetricsSink(remoteWriter)
+		fallbackPolicy := remotewrite.InterfacePolicyOverride{}
+		if regex := strings.TrimSpace(cfg.Monitoring.DynamicInterfaceDefaultRegex); regex != "" {
+			fallbackPolicy.DynamicInterfaceRegex = &regex
+		}
+		if cfg.Monitoring.DynamicInterfaceMaxSeries > 0 {
+			maxSeries := cfg.Monitoring.DynamicInterfaceMaxSeries
+			fallbackPolicy.MaxInterfaceSeries = &maxSeries
+		}
+		pipeline.SetGlobalInterfacePolicyFallback(fallbackPolicy)
+
+		selfMetricsPusher = remotewrite.NewSelfMetricsPusher(remotewrite.SelfMetricsConfig{
+			Sink:     remoteWriter,
+			Registry: observability.Default(),
+			Pools:    dbPools,
+			Interval: time.Duration(cfg.Monitoring.SelfMetricsIntervalSeconds) * time.Second,
+			Job:      remotewrite.DefaultSelfMetricsJob,
+			Instance: runtimeSelfMetricsInstance(cfg.ListenAddr),
+		})
+
+		redactedEndpoint := cfg.Monitoring.RemoteWriteEndpoint()
+		if parsed, parseErr := url.Parse(redactedEndpoint); parseErr == nil {
+			redactedEndpoint = parsed.Redacted()
+		}
+		log.Printf(
+			"Native monitoring remote_write enabled: endpoint=%s batch_size=%d flush_interval_ms=%d queue_capacity=%d self_metrics_interval_s=%d",
+			redactedEndpoint,
+			cfg.Monitoring.RemoteWriteBatchSize,
+			cfg.Monitoring.RemoteWriteFlushIntervalMS,
+			cfg.Monitoring.RemoteWriteQueueCapacity,
+			cfg.Monitoring.SelfMetricsIntervalSeconds,
+		)
+	} else {
+		log.Println("Native monitoring remote_write disabled: no victoria_metrics_url configured or remote_write_enabled=false")
+	}
+
 	if err := startPipelineWithTopologyRecovery(ctx, pipeline, deviceImportTopologyCoordinator); err != nil {
+		if remoteWriter != nil {
+			remoteWriter.Stop()
+		}
 		return err
+	}
+	if selfMetricsPusher != nil {
+		selfMetricsPusher.Start(ctx)
 	}
 	if backupScheduler != nil {
 		backupScheduler.Start(ctx)
@@ -760,7 +828,13 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	wsHandler := newRuntimeWebSocketHandler(hub, pipeline, cfg.AllowedOrigins)
 	children := runtimeChildren{
 		{name: "device-service", stopper: deviceService},
-		{name: "pipeline", stopper: pipeline},
+	}
+	if remoteWriter != nil {
+		children = append(children, runtimeChild{name: "metrics-remote-write", stopper: remoteWriter})
+	}
+	children = append(children, runtimeChild{name: "pipeline", stopper: pipeline})
+	if selfMetricsPusher != nil {
+		children = append(children, runtimeChild{name: "self-metrics-pusher", stopper: selfMetricsPusher})
 	}
 	if backupScheduler != nil {
 		children = append(children, runtimeChild{name: "instance-backup-scheduler", stopper: backupScheduler})
@@ -786,10 +860,7 @@ func (b *runtimeBootstrap) Run(configPath string) error {
 	}
 
 	router := api.NewRouter(db, deviceService, linkRepo, positionRepo, canvasMapRepo, canvasMapPositionRepo, settingsRepo, snmpProfileRepo, credentialProfileRepo, areaRepo, backupService, vendorRegistry, vendorConfigRepo, pipeline, instanceBackupService, restoreRestarter, cfg.BridgeBinariesDir, pipeline.GetOrBuildOverviewState, wsHandler, api.WithSecurity(apiSecurity), api.WithAuthService(authService), api.WithBridgeService(bridgeService), api.WithDeviceImportService(deviceImportService), api.WithDeviceImportTopologyCoordinator(deviceImportTopologyCoordinator), api.WithAuditLogRepository(authRepo), api.WithBulkDownloadLeases(postgres.NewBulkOperationLeaseRepo(leaseDB)), api.WithRuntimeEnvironment(cfg.DeploymentEnv))
-	metricsHandler := observability.Handler(
-		observability.DatabasePool{Name: "primary", DB: db},
-		observability.DatabasePool{Name: "bulk_download", DB: leaseDB},
-	)
+	metricsHandler := observability.Handler(dbPools...)
 	metricsToken := strings.TrimSpace(cfg.MetricsToken)
 	var activation *service.ManagedActivation
 	if cfg.InstanceStatePath != "" {
@@ -967,8 +1038,24 @@ func runtimeDebugSettingsSummary(cfg *runtimeConfig, settingsRepo domain.Setting
 		"persistence_batch_ms=" + runtimeDebugSetting(settingsRepo, domain.SettingPollingPersistenceBatchMS),
 		"topology_discovery_default_mode=" + runtimeDebugSetting(settingsRepo, domain.SettingTopologyDiscoveryDefaultMode),
 		fmt.Sprintf("prometheus_configured=%t", strings.TrimSpace(prometheusSetting) != "" && prometheusSetting != "-"),
+		fmt.Sprintf("victoriametrics_configured=%t", cfg != nil && strings.TrimSpace(cfg.Monitoring.VictoriaMetricsURL) != ""),
+		fmt.Sprintf("victorialogs_configured=%t", cfg != nil && strings.TrimSpace(cfg.Monitoring.VictoriaLogsURL) != ""),
+		fmt.Sprintf("remote_write_enabled=%t", cfg != nil && cfg.Monitoring.RemoteWriteActive()),
 	}
 	return strings.Join(parts, " ")
+}
+
+func runtimeSelfMetricsInstance(listenAddr string) string {
+	host, err := os.Hostname()
+	host = strings.TrimSpace(host)
+	if err != nil || host == "" {
+		host = "theia-backend"
+	}
+	port := "8080"
+	if _, p, splitErr := net.SplitHostPort(strings.TrimSpace(listenAddr)); splitErr == nil && p != "" {
+		port = p
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func runtimeDebugSetting(settingsRepo domain.SettingsRepository, key string) string {

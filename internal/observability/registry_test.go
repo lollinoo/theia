@@ -240,3 +240,37 @@ func assertContainsMetric(t *testing.T, body, needle string) {
 		t.Fatalf("metrics output missing %q\n%s", needle, body)
 	}
 }
+
+func TestRegistryRemoteWriteMetricsAndMarshalExposition(t *testing.T) {
+	registry := NewRegistry()
+	registry.SetRemoteWriteQueueDepth(42)
+	registry.SetRemoteWriteQueueCapacity(100000)
+	registry.AddRemoteWriteSamplesWritten(250)
+	registry.AddRemoteWriteSamplesDropped("queue_full", 5)
+	registry.AddRemoteWriteSamplesDropped("cardinality_limit", 12)
+	registry.IncRemoteWriteRetry("server_error")
+	registry.ObserveRemoteWriteFlush("success", 125*time.Millisecond, 4096)
+	registry.ObserveRemoteWriteFlush("timeout", 5*time.Second, 0)
+
+	raw, err := MarshalExposition(registry)
+	if err != nil {
+		t.Fatalf("MarshalExposition() error = %v", err)
+	}
+	body := string(raw)
+
+	// Runtime metrics + custom remote_write metrics must both be present.
+	assertContainsMetric(t, body, `go_goroutines`)
+	assertContainsMetric(t, body, `go_memstats_gc_cpu_fraction`)
+	assertContainsMetric(t, body, `theia_remote_write_queue_depth 42`)
+	assertContainsMetric(t, body, `theia_remote_write_queue_capacity 100000`)
+	assertContainsMetric(t, body, `theia_remote_write_samples_written_total 250`)
+	assertContainsMetric(t, body, `theia_remote_write_samples_dropped_total{reason="cardinality_limit"} 12`)
+	assertContainsMetric(t, body, `theia_remote_write_samples_dropped_total{reason="queue_full"} 5`)
+	assertContainsMetric(t, body, `theia_remote_write_retries_total{reason="server_error"} 1`)
+	assertContainsMetric(t, body, `theia_remote_write_flush_total{result="success"} 1`)
+	assertContainsMetric(t, body, `theia_remote_write_flush_total{result="timeout"} 1`)
+	assertContainsMetric(t, body, `theia_remote_write_flush_duration_seconds_count{result="success"} 1`)
+	assertContainsMetric(t, body, `theia_remote_write_flush_duration_seconds_count{result="timeout"} 1`)
+	assertContainsMetric(t, body, `theia_remote_write_batch_bytes_count 1`)
+	assertContainsMetric(t, body, `theia_remote_write_batch_bytes_sum 4096`)
+}

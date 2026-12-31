@@ -77,6 +77,7 @@ func (r *pipelineTaskRunner) runTask(ctx context.Context, task scheduler.PollTas
 			update.Essential.Overloaded = p.PollingHealth().EssentialOverloaded
 		}
 		p.stateStore.Update(update)
+		r.emitEssentialMetrics(task.Device, result, finishedAt)
 		r.publishSubscribedDetailDelta(task.Device)
 		return
 	}
@@ -112,6 +113,9 @@ func (r *pipelineTaskRunner) runTask(ctx context.Context, task scheduler.PollTas
 			ExpectedInterval: task.ExpectedInterval,
 			Timestamp:        finishedAt,
 		})
+		if result.Err == nil {
+			r.emitStaticMetrics(task.Device, result, finishedAt)
+		}
 		r.publishSubscribedDetailDelta(task.Device)
 		if result.Err != nil {
 			if tracked {
@@ -170,10 +174,15 @@ func (r *pipelineTaskRunner) runTask(ctx context.Context, task scheduler.PollTas
 			return
 		}
 
+		// Only incur extended health and vendor interface-stat walks when native
+		// remote_write telemetry is active, keeping legacy polling overhead unchanged.
+		collectExtendedTelemetry := p.metricsSink != nil
 		profile := r.timeoutProfile(polling.LanePerformanceCounterWalks)
 		result := p.performance.PollWithOptions(ctx, task.Device, profile.Timeout, profile.Retries, collector.PerformancePollOptions{
-			ExpectedInterval: task.ExpectedInterval,
-			CounterCooldown:  p.runtime,
+			ExpectedInterval:      task.ExpectedInterval,
+			CounterCooldown:       p.runtime,
+			CollectDeviceHealth:   collectExtendedTelemetry,
+			CollectInterfaceStats: collectExtendedTelemetry,
 		})
 		finishedAt = completionTime(result.CollectedAt)
 		observability.Default().IncPollResult(task.VolatilityClass, result.Err == nil)
@@ -202,6 +211,9 @@ func (r *pipelineTaskRunner) runTask(ctx context.Context, task scheduler.PollTas
 		}
 
 		p.stateStore.Update(update)
+		if result.Err == nil {
+			r.emitPerformanceMetrics(task.Device, result, finishedAt)
+		}
 		r.publishSubscribedDetailDelta(task.Device)
 
 	case domain.VolatilityClassOperational:
@@ -217,6 +229,7 @@ func (r *pipelineTaskRunner) runTask(ctx context.Context, task scheduler.PollTas
 		finishedAt = completionTime(result.CollectedAt)
 		observability.Default().IncPollResult(task.VolatilityClass, result.Err == nil)
 		p.stateStore.Update(result.ToStoreUpdate(task.ExpectedInterval))
+		r.emitOperationalMetrics(task.Device, result, finishedAt)
 		r.publishSubscribedDetailDelta(task.Device)
 
 	case domain.VolatilityClassStatic:
@@ -237,6 +250,9 @@ func (r *pipelineTaskRunner) runTask(ctx context.Context, task scheduler.PollTas
 			ExpectedInterval: task.ExpectedInterval,
 			Timestamp:        completionTime(result.CollectedAt),
 		})
+		if result.Err == nil {
+			r.emitStaticMetrics(staticDevice, result, finishedAt)
+		}
 		r.publishSubscribedDetailDelta(staticDevice)
 		if result.Err != nil || p.topologyService == nil {
 			return
@@ -465,6 +481,7 @@ type staticDiscoveryInterfaceFingerprint struct {
 	IfIndex     int
 	IfName      string
 	IfDescr     string
+	IfType      int
 	Speed       int64
 	AdminStatus string
 	OperStatus  string
@@ -554,6 +571,7 @@ func staticDiscoveryInterfaceFingerprints(existing []domain.Interface, observed 
 			IfIndex:     iface.IfIndex,
 			IfName:      strings.TrimSpace(iface.IfName),
 			IfDescr:     strings.TrimSpace(iface.IfDescr),
+			IfType:      iface.IfType,
 			Speed:       iface.Speed,
 			AdminStatus: strings.TrimSpace(iface.AdminStatus),
 			OperStatus:  strings.TrimSpace(iface.OperStatus),
@@ -568,7 +586,10 @@ func staticDiscoveryInterfaceFingerprints(existing []domain.Interface, observed 
 		if left.IfName != right.IfName {
 			return left.IfName < right.IfName
 		}
-		return left.IfDescr < right.IfDescr
+		if left.IfDescr != right.IfDescr {
+			return left.IfDescr < right.IfDescr
+		}
+		return left.IfType < right.IfType
 	})
 	return fingerprints
 }
@@ -629,6 +650,9 @@ func canonicalStaticDiscoveryInterface(existing domain.Interface, observed domai
 	}
 	if strings.TrimSpace(observed.IfDescr) != "" {
 		merged.IfDescr = observed.IfDescr
+	}
+	if observed.IfType > 0 {
+		merged.IfType = observed.IfType
 	}
 	if observed.Speed > 0 {
 		merged.Speed = observed.Speed
@@ -773,6 +797,7 @@ func (r *pipelineTaskRunner) runVirtualOperationalTask(ctx context.Context, task
 					ExpectedInterval: task.ExpectedInterval,
 					Timestamp:        completedAt,
 				})
+				r.emitVirtualOperationalMetrics(task.Device, result, completedAt)
 				r.publishSubscribedDetailDelta(task.Device)
 				return completedAt
 			}
@@ -798,6 +823,7 @@ func (r *pipelineTaskRunner) runVirtualOperationalTask(ctx context.Context, task
 		ExpectedInterval: task.ExpectedInterval,
 		Timestamp:        completedAt,
 	})
+	r.emitVirtualOperationalMetrics(task.Device, result, completedAt)
 	r.publishSubscribedDetailDelta(task.Device)
 	return completedAt
 }
