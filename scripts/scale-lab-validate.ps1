@@ -1,6 +1,6 @@
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet("synthetic", "wisp")]
+  [ValidateSet("synthetic", "wisp", "monitoring")]
   [string]$Mode,
 
   [Parameter(Mandatory = $true)]
@@ -16,8 +16,16 @@ New-Item -ItemType Directory -Force $OutputDir | Out-Null
 
 $scaleFiles = if ($Mode -eq "synthetic") {
   "- ``scale-300-baseline.json```n- ``scale-300-burst-adds.json``"
-} else {
+} elseif ($Mode -eq "wisp") {
   "- ``scale-wisp-hybrid.json``"
+} else {
+  "- ``scale-1500-monitoring.json``"
+}
+
+$extraSurfaces = if ($Mode -eq "monitoring") {
+  "`n- ``theia_remote_write_*```n- ``theia_syslog_*```n- ``theia_victorialogs_*``"
+} else {
+  ""
 }
 
 @"
@@ -37,7 +45,7 @@ $scaleFiles
 - ``theia_refresh_snapshot_build_seconds``
 - ``theia_refresh_topology_reload_total``
 - ``theia_state_changes_dropped_total``
-- ``window.__THEIA_CANVAS_METRICS__``
+- ``window.__THEIA_CANVAS_METRICS__``$extraSurfaces
 "@ | Set-Content -Encoding UTF8 (Join-Path $OutputDir "README.md")
 
 if ($Mode -eq "synthetic") {
@@ -50,8 +58,13 @@ if ($Mode -eq "synthetic") {
   if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
   }
-} else {
+} elseif ($Mode -eq "wisp") {
   & go run ./cmd/theia-scale-lab -profile 300 -scenario baseline -fixture internal/scalelab/testdata/wisp-hybrid.json -out (Join-Path $OutputDir "scale-wisp-hybrid.json") > $null
+  if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+  }
+} else {
+  & go run ./cmd/theia-scale-lab -profile 1500 -scenario baseline -monitoring -assert -out (Join-Path $OutputDir "scale-1500-monitoring.json") > $null
   if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
   }

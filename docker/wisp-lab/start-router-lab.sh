@@ -50,12 +50,22 @@ if [[ "${ENABLE_OSPFD}" == "1" ]]; then
   done
 fi
 
+SYSLOG_SIM_PID=""
+
 cleanup() {
+  if [[ -n "${SYSLOG_SIM_PID}" ]]; then
+    kill -TERM "${SYSLOG_SIM_PID}" >/dev/null 2>&1 || true
+  fi
   pkill -TERM -x bgpd >/dev/null 2>&1 || true
   pkill -TERM -x ospfd >/dev/null 2>&1 || true
   pkill -TERM -x zebra >/dev/null 2>&1 || true
 }
 
 trap cleanup EXIT INT TERM
+
+if [[ -n "${SYSLOG_TARGET:-}" ]]; then
+  python3 /usr/local/bin/syslog-sim.py >/dev/null &
+  SYSLOG_SIM_PID=$!
+fi
 
 exec snmpd -f -Lo -C -c /etc/snmp/snmpd.conf

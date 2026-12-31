@@ -9,6 +9,8 @@ services:
     hostname: wisp-core-01
     environment:
       - ROUTER_NAME=wisp-core-01
+      - SYSLOG_TARGET=${WISP_SYSLOG_TARGET:-theia-backend:5514}
+      - SYSLOG_INTERVAL_SECONDS=${WISP_SYSLOG_INTERVAL_SECONDS:-5}
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -43,6 +45,8 @@ services:
     hostname: wisp-core-02
     environment:
       - ROUTER_NAME=wisp-core-02
+      - SYSLOG_TARGET=${WISP_SYSLOG_TARGET:-theia-backend:5514}
+      - SYSLOG_INTERVAL_SECONDS=${WISP_SYSLOG_INTERVAL_SECONDS:-5}
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -77,6 +81,8 @@ services:
     hostname: wisp-pop-north-01
     environment:
       - ROUTER_NAME=wisp-pop-north-01
+      - SYSLOG_TARGET=${WISP_SYSLOG_TARGET:-theia-backend:5514}
+      - SYSLOG_INTERVAL_SECONDS=${WISP_SYSLOG_INTERVAL_SECONDS:-5}
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -113,6 +119,8 @@ services:
     hostname: wisp-pop-south-01
     environment:
       - ROUTER_NAME=wisp-pop-south-01
+      - SYSLOG_TARGET=${WISP_SYSLOG_TARGET:-theia-backend:5514}
+      - SYSLOG_INTERVAL_SECONDS=${WISP_SYSLOG_INTERVAL_SECONDS:-5}
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -149,6 +157,8 @@ services:
     hostname: wisp-ix-edge-01
     environment:
       - ROUTER_NAME=wisp-ix-edge-01
+      - SYSLOG_TARGET=${WISP_SYSLOG_TARGET:-theia-backend:5514}
+      - SYSLOG_INTERVAL_SECONDS=${WISP_SYSLOG_INTERVAL_SECONDS:-5}
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -209,6 +219,8 @@ services:
     hostname: wisp-tower-north-01
     environment:
       - ROUTER_NAME=wisp-tower-north-01
+      - SYSLOG_TARGET=${WISP_SYSLOG_TARGET:-theia-backend:5514}
+      - SYSLOG_INTERVAL_SECONDS=${WISP_SYSLOG_INTERVAL_SECONDS:-5}
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -241,6 +253,8 @@ services:
     hostname: wisp-tower-north-02
     environment:
       - ROUTER_NAME=wisp-tower-north-02
+      - SYSLOG_TARGET=${WISP_SYSLOG_TARGET:-theia-backend:5514}
+      - SYSLOG_INTERVAL_SECONDS=${WISP_SYSLOG_INTERVAL_SECONDS:-5}
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -273,6 +287,8 @@ services:
     hostname: wisp-tower-south-01
     environment:
       - ROUTER_NAME=wisp-tower-south-01
+      - SYSLOG_TARGET=${WISP_SYSLOG_TARGET:-theia-backend:5514}
+      - SYSLOG_INTERVAL_SECONDS=${WISP_SYSLOG_INTERVAL_SECONDS:-5}
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -305,6 +321,8 @@ services:
     hostname: wisp-tower-south-02
     environment:
       - ROUTER_NAME=wisp-tower-south-02
+      - SYSLOG_TARGET=${WISP_SYSLOG_TARGET:-theia-backend:5514}
+      - SYSLOG_INTERVAL_SECONDS=${WISP_SYSLOG_INTERVAL_SECONDS:-5}
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -337,6 +355,8 @@ services:
     hostname: wisp-dc-agg-01
     environment:
       - ROUTER_NAME=wisp-dc-agg-01
+      - SYSLOG_TARGET=${WISP_SYSLOG_TARGET:-theia-backend:5514}
+      - SYSLOG_INTERVAL_SECONDS=${WISP_SYSLOG_INTERVAL_SECONDS:-5}
     cap_add:
       - NET_ADMIN
       - NET_RAW

@@ -117,6 +117,25 @@ $managedTargets = @(
 
 foreach ($target in $managedTargets) {
   Assert-ServiceOnWispManagementNetwork -Services $services -Name $target.Name -Octet $target.Octet
+  if (($target.Octet -ge 21) -and ($target.Octet -le 30)) {
+    $routerService = Get-ServiceConfig -Services $services -Name $target.Name
+    $routerEnv = Get-ObjectProperty $routerService "environment"
+    Assert-True ($null -ne $routerEnv) "router service '$($target.Name)' must define environment"
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectProperty $routerEnv "SYSLOG_TARGET"))) "router service '$($target.Name)' must define SYSLOG_TARGET"
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectProperty $routerEnv "SYSLOG_INTERVAL_SECONDS"))) "router service '$($target.Name)' must define SYSLOG_INTERVAL_SECONDS"
+  } else {
+    $accessService = Get-ServiceConfig -Services $services -Name $target.Name
+    $accessEnv = Get-ObjectProperty $accessService "environment"
+    if ($null -ne $accessEnv) {
+      Assert-True ([string]::IsNullOrWhiteSpace([string](Get-ObjectProperty $accessEnv "SYSLOG_TARGET"))) "non-router service '$($target.Name)' must omit SYSLOG_TARGET"
+    }
+  }
+}
+
+$transitService = Get-ServiceConfig -Services $services -Name "wisp-transit-01"
+$transitEnv = Get-ObjectProperty $transitService "environment"
+if ($null -ne $transitEnv) {
+  Assert-True ([string]::IsNullOrWhiteSpace([string](Get-ObjectProperty $transitEnv "SYSLOG_TARGET"))) "service 'wisp-transit-01' must omit SYSLOG_TARGET"
 }
 
 $snmpExporter = Get-ServiceConfig -Services $services -Name "wisp-snmp-exporter"
@@ -139,7 +158,7 @@ Assert-True ($attributes -match "(?m)^docker/wisp-lab/\*\.py\s+text\s+eol=lf$") 
 Assert-True ($attributes -match "(?m)^docker/wisp-lab/Dockerfile\s+text\s+eol=lf$") ".gitattributes must keep the WISP Dockerfile LF-only"
 
 $dockerfile = Get-Content -Raw -Path "docker/wisp-lab/Dockerfile"
-Assert-True (($dockerfile -match "sed -i") -and ($dockerfile -match "start-router-lab\.sh") -and ($dockerfile -match "render-router-lab\.py")) "WISP Dockerfile must strip CRLF from copied runtime files"
+Assert-True (($dockerfile -match "sed -i") -and ($dockerfile -match "start-router-lab\.sh") -and ($dockerfile -match "render-router-lab\.py") -and ($dockerfile -match "syslog-sim\.py")) "WISP Dockerfile must strip CRLF from copied runtime files"
 
 Assert-True (Test-Path "scripts/wisp-lab-common.ps1") "PowerShell WISP helper must exist"
 Assert-True (Test-Path "scripts/wisp-lab-common.sh") "POSIX WISP helper must exist"

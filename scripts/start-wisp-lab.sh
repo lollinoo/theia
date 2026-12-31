@@ -17,6 +17,7 @@ echo "  SNMP management targets: 172.31.250.21-172.31.250.42"
 echo "  Host loopback SNMP ports: 127.0.10.21-127.0.10.42:161/udp"
 echo "  SNMP exporter: http://localhost:9117"
 echo "  Prometheus:    http://localhost:9091"
+echo "  RouterOS syslog target: ${WISP_SYSLOG_TARGET:-theia-backend:5514} (interval ${WISP_SYSLOG_INTERVAL_SECONDS:-5}s)"
 if [ "$backend_connected" -eq 1 ]; then
   echo "  Backend container '$WISP_BACKEND_CONTAINER' is connected to $WISP_LAB_NETWORK"
 else
