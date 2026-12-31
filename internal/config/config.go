@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,7 +21,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const maxInstanceBackupDurationSeconds = int64(math.MaxInt64 / int64(time.Second))
+const (
+	maxInstanceBackupDurationSeconds = int64(math.MaxInt64 / int64(time.Second))
+
+	defaultDynamicInterfaceRegex    = `(?is)^(<.*>|pppoe-.*|l2tp-.*|pptp-.*|sstp-.*|ovpn-.*)$`
+	defaultDynamicInterfaceMaxLen   = 256
+	defaultDynamicInterfaceMaxLimit = 256
+	hardDynamicInterfaceMaxLimit    = 4096
+)
 
 // Config holds bootstrap configuration loaded from YAML / environment.
 // Runtime settings (Prometheus URL, polling interval, etc.) are stored
@@ -44,6 +52,39 @@ type Config struct {
 	RestoreArchiveLimits        RestoreArchiveLimits        `yaml:"restore_archive_limits"`
 	InstanceBackupArchiveLimits InstanceBackupArchiveLimits `yaml:"instance_backup_archive_limits"`
 	BulkDownloadLimits          BulkDownloadLimits          `yaml:"bulk_download_limits"`
+	Monitoring                  MonitoringConfig            `yaml:"monitoring" json:"monitoring,omitempty"`
+}
+
+// MonitoringConfig holds native monitoring storage endpoints, async remote_write
+// tuning, self-metrics push cadence, and dynamic interface cardinality guardrails.
+type MonitoringConfig struct {
+	VictoriaMetricsURL           string `yaml:"victoria_metrics_url" json:"victoria_metrics_url,omitempty"`
+	VictoriaLogsURL              string `yaml:"victoria_logs_url" json:"victoria_logs_url,omitempty"`
+	MetricsRetention             string `yaml:"metrics_retention" json:"metrics_retention,omitempty"`
+	LogsRetention                string `yaml:"logs_retention" json:"logs_retention,omitempty"`
+	RemoteWriteEnabled           bool   `yaml:"remote_write_enabled" json:"remote_write_enabled"`
+	RemoteWriteBatchSize         int    `yaml:"remote_write_batch_size" json:"remote_write_batch_size,omitempty"`
+	RemoteWriteFlushIntervalMS   int    `yaml:"remote_write_flush_interval_ms" json:"remote_write_flush_interval_ms,omitempty"`
+	RemoteWriteQueueCapacity     int    `yaml:"remote_write_queue_capacity" json:"remote_write_queue_capacity,omitempty"`
+	RemoteWriteTimeoutSeconds    int    `yaml:"remote_write_timeout_seconds" json:"remote_write_timeout_seconds,omitempty"`
+	RemoteWriteRetries           int    `yaml:"remote_write_retries" json:"remote_write_retries"`
+	SelfMetricsIntervalSeconds   int    `yaml:"self_metrics_interval_seconds" json:"self_metrics_interval_seconds,omitempty"`
+	DynamicInterfaceDefaultRegex string `yaml:"dynamic_interface_default_regex" json:"dynamic_interface_default_regex,omitempty"`
+	DynamicInterfaceMaxSeries    int    `yaml:"dynamic_interface_max_series" json:"dynamic_interface_max_series,omitempty"`
+}
+
+// RemoteWriteActive reports whether native remote_write ingestion should start.
+func (m MonitoringConfig) RemoteWriteActive() bool {
+	return m.RemoteWriteEnabled && strings.TrimSpace(m.VictoriaMetricsURL) != ""
+}
+
+// RemoteWriteEndpoint returns the VictoriaMetrics Prometheus remote_write URL, or "" if unset.
+func (m MonitoringConfig) RemoteWriteEndpoint() string {
+	base := strings.TrimRight(strings.TrimSpace(m.VictoriaMetricsURL), "/")
+	if base == "" {
+		return ""
+	}
+	return base + "/api/v1/write"
 }
 
 // RestoreArchiveLimits holds defensive quotas for uploaded restore archives.
@@ -98,6 +139,19 @@ func defaults() *Config {
 			MaxBytes:              512 << 20,
 			MaxConcurrentPerActor: 1,
 			MaxConcurrentGlobal:   4,
+		},
+		Monitoring: MonitoringConfig{
+			MetricsRetention:             "90d",
+			LogsRetention:                "90d",
+			RemoteWriteEnabled:           true,
+			RemoteWriteBatchSize:         2000,
+			RemoteWriteFlushIntervalMS:   2000,
+			RemoteWriteQueueCapacity:     100000,
+			RemoteWriteTimeoutSeconds:    5,
+			RemoteWriteRetries:           3,
+			SelfMetricsIntervalSeconds:   15,
+			DynamicInterfaceDefaultRegex: defaultDynamicInterfaceRegex,
+			DynamicInterfaceMaxSeries:    defaultDynamicInterfaceMaxLimit,
 		},
 	}
 }
@@ -280,10 +334,16 @@ func Load(path string) (*Config, error) {
 	if err := applyBulkLimitEnv(cfg); err != nil {
 		return nil, err
 	}
+	if err := applyMonitoringEnv(cfg); err != nil {
+		return nil, err
+	}
 	if err := validateArchiveLimits(cfg); err != nil {
 		return nil, err
 	}
 	if err := validateBulkLimits(cfg); err != nil {
+		return nil, err
+	}
+	if err := validateMonitoringConfig(cfg); err != nil {
 		return nil, err
 	}
 	if err := normalizeDeploymentEnv(cfg); err != nil {
@@ -537,6 +597,143 @@ func validatePositiveInt(name string, value int) error {
 		return fmt.Errorf("%s must be positive", name)
 	}
 	return nil
+}
+
+func applyMonitoringEnv(cfg *Config) error {
+	if v, ok := os.LookupEnv("THEIA_VICTORIAMETRICS_URL"); ok {
+		cfg.Monitoring.VictoriaMetricsURL = strings.TrimSpace(v)
+	}
+	if v, ok := os.LookupEnv("THEIA_VICTORIALOGS_URL"); ok {
+		cfg.Monitoring.VictoriaLogsURL = strings.TrimSpace(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("THEIA_MONITORING_METRICS_RETENTION")); v != "" {
+		cfg.Monitoring.MetricsRetention = v
+	}
+	if v := strings.TrimSpace(os.Getenv("THEIA_MONITORING_LOGS_RETENTION")); v != "" {
+		cfg.Monitoring.LogsRetention = v
+	}
+	if v := strings.TrimSpace(os.Getenv("THEIA_MONITORING_REMOTE_WRITE_ENABLED")); v != "" {
+		parsed, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("parsing THEIA_MONITORING_REMOTE_WRITE_ENABLED: %w", err)
+		}
+		cfg.Monitoring.RemoteWriteEnabled = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_REMOTE_WRITE_BATCH_SIZE"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_MONITORING_REMOTE_WRITE_BATCH_SIZE", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.RemoteWriteBatchSize = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_REMOTE_WRITE_FLUSH_INTERVAL_MS"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_MONITORING_REMOTE_WRITE_FLUSH_INTERVAL_MS", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.RemoteWriteFlushIntervalMS = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_REMOTE_WRITE_QUEUE_CAPACITY"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_MONITORING_REMOTE_WRITE_QUEUE_CAPACITY", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.RemoteWriteQueueCapacity = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_REMOTE_WRITE_TIMEOUT_SECONDS"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_MONITORING_REMOTE_WRITE_TIMEOUT_SECONDS", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.RemoteWriteTimeoutSeconds = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_REMOTE_WRITE_RETRIES"); v != "" {
+		parsed, err := parseNonNegativeEnvInt("THEIA_MONITORING_REMOTE_WRITE_RETRIES", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.RemoteWriteRetries = parsed
+	}
+	if v := os.Getenv("THEIA_MONITORING_SELF_METRICS_INTERVAL_SECONDS"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_MONITORING_SELF_METRICS_INTERVAL_SECONDS", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.SelfMetricsIntervalSeconds = parsed
+	}
+	if v, ok := os.LookupEnv("THEIA_MONITORING_DYNAMIC_INTERFACE_DEFAULT_REGEX"); ok {
+		cfg.Monitoring.DynamicInterfaceDefaultRegex = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("THEIA_MONITORING_DYNAMIC_INTERFACE_MAX_SERIES"); v != "" {
+		parsed, err := parsePositiveEnvInt("THEIA_MONITORING_DYNAMIC_INTERFACE_MAX_SERIES", v)
+		if err != nil {
+			return err
+		}
+		cfg.Monitoring.DynamicInterfaceMaxSeries = parsed
+	}
+	return nil
+}
+
+func validateMonitoringConfig(cfg *Config) error {
+	var err error
+	if cfg.Monitoring.VictoriaMetricsURL, err = normalizeMonitoringURL("monitoring.victoria_metrics_url", cfg.Monitoring.VictoriaMetricsURL); err != nil {
+		return err
+	}
+	if cfg.Monitoring.VictoriaLogsURL, err = normalizeMonitoringURL("monitoring.victoria_logs_url", cfg.Monitoring.VictoriaLogsURL); err != nil {
+		return err
+	}
+	cfg.Monitoring.MetricsRetention = strings.TrimSpace(cfg.Monitoring.MetricsRetention)
+	cfg.Monitoring.LogsRetention = strings.TrimSpace(cfg.Monitoring.LogsRetention)
+
+	if err := validatePositiveInt("monitoring.remote_write_batch_size", cfg.Monitoring.RemoteWriteBatchSize); err != nil {
+		return err
+	}
+	if err := validatePositiveInt("monitoring.remote_write_flush_interval_ms", cfg.Monitoring.RemoteWriteFlushIntervalMS); err != nil {
+		return err
+	}
+	if err := validatePositiveInt("monitoring.remote_write_queue_capacity", cfg.Monitoring.RemoteWriteQueueCapacity); err != nil {
+		return err
+	}
+	if err := validatePositiveInt("monitoring.remote_write_timeout_seconds", cfg.Monitoring.RemoteWriteTimeoutSeconds); err != nil {
+		return err
+	}
+	if cfg.Monitoring.RemoteWriteRetries < 0 {
+		return fmt.Errorf("monitoring.remote_write_retries must be non-negative")
+	}
+	if err := validatePositiveInt("monitoring.self_metrics_interval_seconds", cfg.Monitoring.SelfMetricsIntervalSeconds); err != nil {
+		return err
+	}
+	cfg.Monitoring.DynamicInterfaceDefaultRegex = strings.TrimSpace(cfg.Monitoring.DynamicInterfaceDefaultRegex)
+	if cfg.Monitoring.DynamicInterfaceDefaultRegex != "" {
+		if len(cfg.Monitoring.DynamicInterfaceDefaultRegex) > defaultDynamicInterfaceMaxLen {
+			return fmt.Errorf("monitoring.dynamic_interface_default_regex must be at most %d characters", defaultDynamicInterfaceMaxLen)
+		}
+		if _, err := regexp.Compile(cfg.Monitoring.DynamicInterfaceDefaultRegex); err != nil {
+			return fmt.Errorf("monitoring.dynamic_interface_default_regex is invalid: %w", err)
+		}
+	}
+	if cfg.Monitoring.DynamicInterfaceMaxSeries < 1 || cfg.Monitoring.DynamicInterfaceMaxSeries > hardDynamicInterfaceMaxLimit {
+		return fmt.Errorf("monitoring.dynamic_interface_max_series must be between 1 and %d", hardDynamicInterfaceMaxLimit)
+	}
+	return nil
+}
+
+func normalizeMonitoringURL(name, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("%s is invalid: %w", name, err)
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return "", fmt.Errorf("%s must be a valid http or https URL", name)
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", fmt.Errorf("%s must not include query parameters or fragments", name)
+	}
+	return strings.TrimRight(trimmed, "/"), nil
 }
 
 func splitAllowedOrigins(value string) []string {

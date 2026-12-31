@@ -42,8 +42,12 @@ foreach ($removedService in @("snmp-router", "snmp-switch", "ssh-mock", "snmp-ap
 
 $backend = Get-ServiceProperty $services "backend"
 $frontend = Get-ServiceProperty $services "frontend"
+$victoriametrics = Get-ServiceProperty $services "victoriametrics"
+$victorialogs = Get-ServiceProperty $services "victorialogs"
 Assert-True ($null -ne $backend) "backend service must be defined"
 Assert-True ($null -ne $frontend) "frontend service must be defined"
+Assert-True ($null -ne $victoriametrics) "victoriametrics service must be defined in dev profile"
+Assert-True ($null -ne $victorialogs) "victorialogs service must be defined in dev profile"
 
 foreach ($serviceProperty in $services.PSObject.Properties) {
   Assert-True ($null -eq (Get-ServiceProperty $serviceProperty.Value "network_mode")) "service '$($serviceProperty.Name)' must not use network_mode: host"
@@ -56,12 +60,20 @@ Assert-True ($frontendPorts.Count -gt 0) "frontend must publish a host port"
 
 $backendPortMatches = @($backendPorts | Where-Object { $_.target -eq 8080 -and $_.published -eq "8080" -and $_.protocol -eq "tcp" })
 $frontendPortMatches = @($frontendPorts | Where-Object { $_.target -eq 3000 -and $_.published -eq "3000" -and $_.protocol -eq "tcp" })
+$vmPorts = @(Get-ServiceProperty $victoriametrics "ports")
+$vlPorts = @(Get-ServiceProperty $victorialogs "ports")
+$vmPortMatches = @($vmPorts | Where-Object { $_.target -eq 8428 -and $_.published -eq "8428" -and $_.protocol -eq "tcp" })
+$vlPortMatches = @($vlPorts | Where-Object { $_.target -eq 9428 -and $_.published -eq "9428" -and $_.protocol -eq "tcp" })
 Assert-True ($backendPortMatches.Count -gt 0) "backend must publish 8080:8080/tcp"
 Assert-True ($frontendPortMatches.Count -gt 0) "frontend must publish 3000:3000/tcp"
+Assert-True ($vmPortMatches.Count -gt 0) "victoriametrics must publish 8428:8428/tcp"
+Assert-True ($vlPortMatches.Count -gt 0) "victorialogs must publish 9428:9428/tcp"
 
 Assert-True ($backend.depends_on.PSObject.Properties.Name -notcontains "snmp-router") "backend must not depend on snmp-router"
 Assert-True ($backend.depends_on.PSObject.Properties.Name -notcontains "snmp-switch") "backend must not depend on snmp-switch"
 Assert-True ($backend.depends_on.PSObject.Properties.Name -notcontains "snmp-ap") "backend must not depend on snmp-ap"
+Assert-True ($backend.depends_on.PSObject.Properties.Name -notcontains "victoriametrics") "backend must not depend on victoriametrics"
+Assert-True ($backend.depends_on.PSObject.Properties.Name -notcontains "victorialogs") "backend must not depend on victorialogs"
 
 $backendEnvironment = Get-ServiceProperty $backend "environment"
 $legacyTokenName = "THEIA_" + "OPERATOR_TOKEN"

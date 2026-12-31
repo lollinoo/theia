@@ -11,7 +11,8 @@
 #   THEIA_BRIDGE_BINARIES_DIR, THEIA_DEPLOYMENT_ENV, THEIA_SESSION_SECRET,
 #   THEIA_SESSION_TTL_MINUTES, THEIA_PASSWORD_RESET_TTL_MINUTES,
 #   THEIA_METRICS_TOKEN, THEIA_ALLOWED_ORIGINS,
-#   THEIA_ENCRYPTION_KEY_ID, THEIA_ENCRYPTION_KEYS
+#   THEIA_ENCRYPTION_KEY_ID, THEIA_ENCRYPTION_KEYS,
+#   THEIA_VICTORIAMETRICS_URL, THEIA_VICTORIALOGS_URL, THEIA_MONITORING_*
 # =============================================================================
 
 # Address and port the HTTP server listens on.
@@ -77,6 +78,24 @@ allowed_origins: []
 # Log verbosity: debug, info, warn, error
 # Default: "info"
 log_level: "info"
+
+# Native monitoring storage (VictoriaMetrics / VictoriaLogs) and remote_write tuning.
+# Leave victoria_metrics_url and victoria_logs_url empty to keep native writes disabled
+# in standalone binary runs; Docker Compose sets them to the bundled services by default.
+monitoring:
+  victoria_metrics_url: ""
+  victoria_logs_url: ""
+  metrics_retention: "90d"
+  logs_retention: "90d"
+  remote_write_enabled: true
+  remote_write_batch_size: 2000
+  remote_write_flush_interval_ms: 2000
+  remote_write_queue_capacity: 100000
+  remote_write_timeout_seconds: 5
+  remote_write_retries: 3
+  self_metrics_interval_seconds: 15
+  dynamic_interface_default_regex: "(?is)^(<.*>|pppoe-.*|l2tp-.*|pptp-.*|sstp-.*|ovpn-.*)$"
+  dynamic_interface_max_series: 256
 
 # Deprecated: bulk_backup_limits.max_devices / max_queued_jobs and
 # THEIA_BULK_BACKUP_MAX_DEVICES / THEIA_BULK_BACKUP_MAX_QUEUED_JOBS are ignored.

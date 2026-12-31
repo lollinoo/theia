@@ -4,8 +4,8 @@
 # Images pulled from ghcr.io/lollinoo/theia-{backend,frontend}
 #
 # Profiles:
-#   (default) -- Backend + PostgreSQL + Caddy frontend
-#   metrics   -- Also starts Prometheus + SNMP exporter
+#   (default) -- Backend + PostgreSQL + Caddy frontend + VictoriaMetrics + VictoriaLogs
+#   metrics   -- Also starts legacy Prometheus + SNMP exporter
 #
 # Usage:
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
@@ -32,6 +32,10 @@ volumes:
     name: theia-prometheus-data
   theia-prod-postgres18-data:
     name: theia-prod-postgres18-data
+  theia-prod-victoriametrics-data:
+    name: theia-prod-victoriametrics-data
+  theia-prod-victorialogs-data:
+    name: theia-prod-victorialogs-data
 
 secrets:
   theia_metrics_token:
@@ -55,6 +59,8 @@ services:
       - THEIA_DB_DSN=${THEIA_DB_DSN:-}
       - THEIA_SESSION_SECRET=${THEIA_SESSION_SECRET:?THEIA_SESSION_SECRET must be set}
       - THEIA_METRICS_TOKEN=${THEIA_METRICS_TOKEN:?THEIA_METRICS_TOKEN must be set}
+      - THEIA_VICTORIAMETRICS_URL=${THEIA_VICTORIAMETRICS_URL:-http://victoriametrics:8428}
+      - THEIA_VICTORIALOGS_URL=${THEIA_VICTORIALOGS_URL:-http://victorialogs:9428}
     depends_on:
       postgres:
         condition: service_healthy
@@ -100,6 +106,49 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # Native Monitoring Storage -- VictoriaMetrics (TSDB) + VictoriaLogs
+  # ---------------------------------------------------------------------------
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.159.0
+    container_name: theia-prod-victoriametrics
+    restart: unless-stopped
+    networks:
+      - theia-net
+    ports:
+      - "${VICTORIAMETRICS_BIND_ADDR:-127.0.0.1}:${VICTORIAMETRICS_PORT:-8428}:8428"
+    volumes:
+      - theia-prod-victoriametrics-data:/victoria-metrics-data
+    command:
+      - "-storageDataPath=/victoria-metrics-data"
+      - "-retentionPeriod=${VICTORIAMETRICS_RETENTION:-90d}"
+    healthcheck:
+      test: ["CMD", "/victoria-metrics-prod", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  victorialogs:
+    image: victoriametrics/victoria-logs:v1.57.0
+    container_name: theia-prod-victorialogs
+    restart: unless-stopped
+    networks:
+      - theia-net
+    ports:
+      - "${VICTORIALOGS_BIND_ADDR:-127.0.0.1}:${VICTORIALOGS_PORT:-9428}:9428"
+    volumes:
+      - theia-prod-victorialogs-data:/victoria-logs-data
+    command:
+      - "-storageDataPath=/victoria-logs-data"
+      - "-retentionPeriod=${VICTORIALOGS_RETENTION:-90d}"
+    healthcheck:
+      test: ["CMD", "/victoria-logs-prod", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   # ---------------------------------------------------------------------------
   # Metrics stack -- enable with: --profile metrics

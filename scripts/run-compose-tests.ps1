@@ -28,9 +28,9 @@ if ($LASTEXITCODE -ne 0) {
 
 if ($status -eq 0) {
   if ($Integration) {
-    & docker compose --profile test run --rm backend go test ./... -tags=integration -count=1 -v
+    & docker compose --profile test run --rm -e THEIA_VICTORIAMETRICS_URL= -e THEIA_VICTORIALOGS_URL= backend go test ./... -tags=integration -count=1 -v
   } else {
-    & docker compose --profile test run --rm --no-deps backend go test ./... -count=1 -v
+    & docker compose --profile test run --rm --no-deps -e THEIA_VICTORIAMETRICS_URL= -e THEIA_VICTORIALOGS_URL= backend go test ./... -count=1 -v
   }
 
   if ($LASTEXITCODE -ne 0) {

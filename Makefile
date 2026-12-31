@@ -44,31 +44,31 @@ help: ## Show this help
 endif
 
 ifeq ($(IS_WINDOWS),1)
-dev: ## Start full dev stack (backend + frontend + PostgreSQL + Prometheus)
+dev: ## Start full dev stack (backend + frontend + PostgreSQL + VictoriaMetrics + VictoriaLogs)
 	@docker compose $(DEV_COMPOSE_PROFILES) down 2>$$null; exit 0
 	@$$env:THEIA_DEPLOYMENT_ENV='development'; docker compose $(DEV_COMPOSE_PROFILES) up --build -d; if ($$LASTEXITCODE -ne 0) { exit $$LASTEXITCODE }
 	@Write-Output ""
 	@Write-Output "Theia dev stack is running:"
-	@Write-Output "  Backend:  http://localhost:8080"
-	@Write-Output "  Frontend: http://localhost:3000"
-	@Write-Output "  PostgreSQL: postgres://theia:theia@127.0.0.1:5432/theia?sslmode=disable"
-	@Write-Output "  Prometheus: http://localhost:9090"
-	@Write-Output "  SNMP exporter: http://localhost:9116"
+	@Write-Output "  Backend:         http://localhost:8080"
+	@Write-Output "  Frontend:        http://localhost:3000"
+	@Write-Output "  PostgreSQL:      postgres://theia:theia@127.0.0.1:5432/theia?sslmode=disable"
+	@Write-Output "  VictoriaMetrics: http://localhost:8428"
+	@Write-Output "  VictoriaLogs:    http://localhost:9428"
 	@Write-Output ""
 	@Write-Output "Login with administrator / theia, then change the password when prompted."
 	@Write-Output "Run 'make wisp-lab' and 'make wisp-seed-all' to add lab devices"
 	@Write-Output "Run 'make logs' to follow backend logs"
 else
-dev: ## Start full dev stack (backend + frontend + PostgreSQL + Prometheus)
+dev: ## Start full dev stack (backend + frontend + PostgreSQL + VictoriaMetrics + VictoriaLogs)
 	@docker compose $(DEV_COMPOSE_PROFILES) down 2>/dev/null || true
 	THEIA_DEPLOYMENT_ENV=development docker compose $(DEV_COMPOSE_PROFILES) up --build -d
 	@echo ""
 	@echo "Theia dev stack is running:"
-	@echo "  Backend:  http://localhost:8080"
-	@echo "  Frontend: http://localhost:3000"
-	@echo "  PostgreSQL: postgres://theia:theia@127.0.0.1:5432/theia?sslmode=disable"
-	@echo "  Prometheus: http://localhost:9090"
-	@echo "  SNMP exporter: http://localhost:9116"
+	@echo "  Backend:         http://localhost:8080"
+	@echo "  Frontend:        http://localhost:3000"
+	@echo "  PostgreSQL:      postgres://theia:theia@127.0.0.1:5432/theia?sslmode=disable"
+	@echo "  VictoriaMetrics: http://localhost:8428"
+	@echo "  VictoriaLogs:    http://localhost:9428"
 	@echo ""
 	@echo "Login with administrator / theia, then change the password when prompted."
 	@echo "Run 'make wisp-lab' and 'make wisp-seed-all' to add lab devices"
@@ -94,7 +94,7 @@ dev-postgres: ## Start dev stack on PostgreSQL (same as standard dev path)
 	@$(MAKE) dev
 
 stop: ## Stop all containers
-	docker compose $(DEV_COMPOSE_PROFILES) down
+	docker compose $(DEV_COMPOSE_PROFILES) --profile metrics down
 
 ifeq ($(IS_WINDOWS),1)
 test: ## Run unit tests inside backend container
@@ -108,7 +108,7 @@ test: ## Run unit tests inside backend container
 		case " $$running_services " in *" postgres "*) ;; *) started_services="postgres" ;; esac; \
 		docker compose $(TEST_COMPOSE_PROFILES) up -d --wait postgres || status=$$?; \
 		if [ $$status -eq 0 ]; then \
-			docker compose $(TEST_COMPOSE_PROFILES) run --rm --no-deps backend go test ./... -count=1 -v || status=$$?; \
+			docker compose $(TEST_COMPOSE_PROFILES) run --rm --no-deps -e THEIA_VICTORIAMETRICS_URL= -e THEIA_VICTORIALOGS_URL= backend go test ./... -count=1 -v || status=$$?; \
 		fi; \
 		if [ -n "$$started_services" ]; then \
 			docker compose $(TEST_COMPOSE_PROFILES) stop $$started_services || cleanup_status=$$?; \
@@ -121,7 +121,7 @@ test-integration: ## Run integration tests inside backend container
 		case " $$running_services " in *" postgres "*) ;; *) started_services="postgres" ;; esac; \
 		docker compose $(TEST_COMPOSE_PROFILES) up -d --wait postgres || status=$$?; \
 		if [ $$status -eq 0 ]; then \
-			docker compose $(TEST_COMPOSE_PROFILES) run --rm --no-deps backend go test ./... -tags=integration -count=1 -v || status=$$?; \
+			docker compose $(TEST_COMPOSE_PROFILES) run --rm --no-deps -e THEIA_VICTORIAMETRICS_URL= -e THEIA_VICTORIALOGS_URL= backend go test ./... -tags=integration -count=1 -v || status=$$?; \
 		fi; \
 		if [ -n "$$started_services" ]; then \
 			docker compose $(TEST_COMPOSE_PROFILES) stop $$started_services || cleanup_status=$$?; \
@@ -202,7 +202,9 @@ prod: ## Start production stack (pulls from GHCR)
 	docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
 	@Write-Output ""
 	@Write-Output "MikroTik Theia production stack is running:"
-	@$$frontendPort = '80'; if (Test-Path '.env.prod') { $$line = Get-Content '.env.prod' | Where-Object { $$_ -match '^FRONTEND_PORT=' } | Select-Object -First 1; if ($$line) { $$frontendPort = ($$line -split '=', 2)[1] } }; Write-Output "  Frontend: http://localhost:$$frontendPort"; Write-Output "  API proxy: http://localhost:$$frontendPort/api/v1"
+	@$$frontendPort = '80'; if (Test-Path '.env.prod') { $$line = Get-Content '.env.prod' | Where-Object { $$_ -match '^FRONTEND_PORT=' } | Select-Object -First 1; if ($$line) { $$frontendPort = ($$line -split '=', 2)[1] } }; Write-Output "  Frontend:        http://localhost:$$frontendPort"; Write-Output "  API proxy:       http://localhost:$$frontendPort/api/v1"
+	@Write-Output "  VictoriaMetrics: http://127.0.0.1:8428 (loopback-bound)"
+	@Write-Output "  VictoriaLogs:    http://127.0.0.1:9428 (loopback-bound)"
 	@Write-Output ""
 	@Write-Output "Run 'make prod-logs' to follow backend logs."
 else
@@ -210,8 +212,10 @@ prod: ## Start production stack (pulls from GHCR)
 	@$(PROD_COMPOSE_ENV); docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
 	@echo ""
 	@echo "MikroTik Theia production stack is running:"
-	@echo "  Frontend: http://localhost:$$(grep FRONTEND_PORT .env.prod 2>/dev/null | cut -d= -f2 || echo 80)"
-	@echo "  API proxy: http://localhost:$$(grep FRONTEND_PORT .env.prod 2>/dev/null | cut -d= -f2 || echo 80)/api/v1"
+	@echo "  Frontend:        http://localhost:$$(grep FRONTEND_PORT .env.prod 2>/dev/null | cut -d= -f2 || echo 80)"
+	@echo "  API proxy:       http://localhost:$$(grep FRONTEND_PORT .env.prod 2>/dev/null | cut -d= -f2 || echo 80)/api/v1"
+	@echo "  VictoriaMetrics: http://127.0.0.1:8428 (loopback-bound)"
+	@echo "  VictoriaLogs:    http://127.0.0.1:9428 (loopback-bound)"
 	@echo ""
 	@echo "Run 'make prod-logs' to follow backend logs."
 endif
@@ -224,7 +228,7 @@ prod-build: ## Build and start production stack from local source
 	@echo "MikroTik Theia production stack is running from locally built images."
 	@echo "Run 'make prod-logs' to follow backend logs."
 
-prod-metrics: ## Start production stack with Prometheus + SNMP exporter
+prod-metrics: ## Start production stack with legacy Prometheus + SNMP exporter
 	@$(PROD_COMPOSE_ENV); docker compose -f docker-compose.prod.yml --env-file .env.prod --profile metrics up -d
 	@echo ""
 	@echo "MikroTik Theia production stack (with metrics) is running."
@@ -265,12 +269,12 @@ prod-logs: ## Follow production backend logs
 ifeq ($(IS_WINDOWS),1)
 prod-clean: ## Stop production stack and remove volumes (resets database)
 	docker compose -f docker-compose.prod.yml --env-file .env.prod --profile metrics --profile postgres down -v
-	@docker volume rm -f theia-data theia-prometheus-data theia-prod-postgres-data theia-prod-postgres18-data 2>$$null; exit 0
+	@docker volume rm -f theia-data theia-prometheus-data theia-prod-postgres-data theia-prod-postgres18-data theia-prod-victoriametrics-data theia-prod-victorialogs-data 2>$$null; exit 0
 	@Write-Output "Cleaned all production containers and volumes"
 else
 prod-clean: ## Stop production stack and remove volumes (resets database)
 	@$(PROD_COMPOSE_ENV); docker compose -f docker-compose.prod.yml --env-file .env.prod --profile metrics --profile postgres down -v
-	docker volume rm -f theia-data theia-prometheus-data theia-prod-postgres-data theia-prod-postgres18-data 2>/dev/null || true
+	docker volume rm -f theia-data theia-prometheus-data theia-prod-postgres-data theia-prod-postgres18-data theia-prod-victoriametrics-data theia-prod-victorialogs-data 2>/dev/null || true
 	@echo "Cleaned all production containers and volumes"
 endif
 
@@ -311,13 +315,13 @@ staging-logs: ## Follow staging backend logs
 # ---------------------------------------------------------------------------
 ifeq ($(IS_WINDOWS),1)
 clean: ## Stop containers, remove volumes, and prune build cache
-	docker compose $(DEV_COMPOSE_PROFILES) down -v
-	@docker volume rm -f theia-data theia-postgres-data theia-postgres18-data 2>$$null; exit 0
+	docker compose $(DEV_COMPOSE_PROFILES) --profile metrics down -v
+	@docker volume rm -f theia-data theia-postgres-data theia-postgres18-data theia-victoriametrics-data theia-victorialogs-data 2>$$null; exit 0
 	@Write-Output "Cleaned all containers and volumes"
 else
 clean: ## Stop containers, remove volumes, and prune build cache
-	docker compose $(DEV_COMPOSE_PROFILES) down -v
-	docker volume rm -f theia-data theia-postgres-data theia-postgres18-data 2>/dev/null || true
+	docker compose $(DEV_COMPOSE_PROFILES) --profile metrics down -v
+	docker volume rm -f theia-data theia-postgres-data theia-postgres18-data theia-victoriametrics-data theia-victorialogs-data 2>/dev/null || true
 	@echo "Cleaned all containers and volumes"
 endif
 
@@ -396,7 +400,7 @@ wisp-bgp: ## Show BGP and propagated default routes in the WISP lab
 endif
 
 verify: ## Run go vet, go build, and vulnerability scanning inside container
-	docker compose --profile test run --build --rm --no-deps backend sh -c "go vet ./... && go build ./cmd/theia/ && govulncheck ./..."
+	docker compose --profile test run --build --rm --no-deps -e THEIA_VICTORIAMETRICS_URL= -e THEIA_VICTORIALOGS_URL= backend sh -c "go vet ./... && go build ./cmd/theia/ && govulncheck ./..."
 
 logs: ## Follow backend container logs
 	docker compose logs -f backend
