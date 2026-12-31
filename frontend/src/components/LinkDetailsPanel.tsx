@@ -7,6 +7,8 @@ import { deleteLink, fetchDeviceInterfaces, updateLink } from '../api/client';
 import type { Device, DeviceInterface, InterfaceInfo, Link } from '../types/api';
 import { InterfaceSelect } from './LinkInterfaceSelect';
 import { formatBandwidth } from './linkSemantics';
+import { MaterialIcon } from './MaterialIcon';
+import type { MonitoringAccess, MonitoringDrilldownInput } from './monitoring/drilldown';
 import { Badge, Button, InlineNotice, Sheet, SpecRow } from './ui';
 
 interface LinkDetailsPanelProps {
@@ -16,6 +18,8 @@ interface LinkDetailsPanelProps {
   onDeleted: () => void;
   onClose: () => void;
   readOnly?: boolean;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 type InterfaceLabelInfo = Pick<DeviceInterface, 'if_name' | 'if_descr'>;
@@ -42,6 +46,8 @@ export function LinkDetailsPanel({
   onDeleted,
   onClose: _onClose,
   readOnly = false,
+  onOpenMonitoring,
+  monitoringAccess,
 }: LinkDetailsPanelProps) {
   const deviceMap = new Map(devices.map((d) => [d.id, d]));
   const sourceDevice = deviceMap.get(link.source_device_id);
@@ -76,6 +82,28 @@ export function LinkDetailsPanel({
   const targetSpeedLabel = targetIsVirtual ? 'Virtual link' : formatBandwidth(link.target_if_speed);
   const sourceStatusLabel = sourceIsVirtual ? 'virtual' : link.source_if_oper_status || 'unknown';
   const targetStatusLabel = targetIsVirtual ? 'virtual' : link.target_if_oper_status || 'unknown';
+  const drilldownDevice = !sourceIsVirtual
+    ? sourceDevice
+    : !targetIsVirtual
+      ? targetDevice
+      : undefined;
+  const drilldownDeviceId = !sourceIsVirtual
+    ? link.source_device_id
+    : !targetIsVirtual
+      ? link.target_device_id
+      : undefined;
+  const drilldownSummaryIfName = !sourceIsVirtual ? sourceSummaryIfName : targetSummaryIfName;
+  const drilldownRawIfName = !sourceIsVirtual ? link.source_if_name : link.target_if_name;
+  const drilldownInterfaceName =
+    drilldownSummaryIfName !== '—' && drilldownSummaryIfName !== 'Pending discovery'
+      ? drilldownSummaryIfName
+      : drilldownRawIfName || undefined;
+  const canOpenMetrics = Boolean(
+    onOpenMonitoring && drilldownDeviceId && (monitoringAccess?.metrics ?? true),
+  );
+  const canOpenLogs = Boolean(
+    onOpenMonitoring && drilldownDeviceId && (monitoringAccess?.logs ?? true),
+  );
 
   const [editing, setEditing] = useState(false);
   const [sourceIfName, setSourceIfName] = useState(link.source_if_name);
@@ -322,6 +350,48 @@ export function LinkDetailsPanel({
             ID {link.id.slice(0, 8)}
           </span>
         </div>
+        {(canOpenMetrics || canOpenLogs) && drilldownDeviceId && onOpenMonitoring && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-outline pt-2.5">
+            {canOpenMetrics && (
+              <Button
+                size="xs"
+                variant="secondary"
+                leftIcon={<MaterialIcon name="speed" size={14} />}
+                onClick={() =>
+                  onOpenMonitoring({
+                    tab: 'metrics',
+                    deviceId: drilldownDeviceId,
+                    hostname: drilldownDevice?.hostname,
+                    ip: drilldownDevice?.ip,
+                    vendor: drilldownDevice?.vendor,
+                    interfaceName: drilldownInterfaceName,
+                  })
+                }
+              >
+                View Metrics
+              </Button>
+            )}
+            {canOpenLogs && (
+              <Button
+                size="xs"
+                variant="secondary"
+                leftIcon={<MaterialIcon name="description" size={14} />}
+                onClick={() =>
+                  onOpenMonitoring({
+                    tab: 'logs',
+                    deviceId: drilldownDeviceId,
+                    hostname: drilldownDevice?.hostname,
+                    ip: drilldownDevice?.ip,
+                    vendor: drilldownDevice?.vendor,
+                    interfaceName: drilldownInterfaceName,
+                  })
+                }
+              >
+                View Logs
+              </Button>
+            )}
+          </div>
+        )}
       </Sheet>
 
       {readOnly ? (

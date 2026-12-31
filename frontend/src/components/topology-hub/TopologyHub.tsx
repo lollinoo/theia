@@ -8,6 +8,7 @@ import type { Area, CanvasMap, Device, Link } from '../../types/api';
 import type { SnapshotPayload } from '../../types/metrics';
 import { AreaManager } from '../AreaManager';
 import { MaterialIcon } from '../MaterialIcon';
+import type { MonitoringAccess, MonitoringDrilldownInput } from '../monitoring/drilldown';
 import { Button, EmptyState, PageHeader, Sheet } from '../ui';
 import { AreaSummaryCard } from './AreaSummaryCard';
 import { SavedMapsSection } from './SavedMapsSection';
@@ -36,6 +37,8 @@ export interface TopologyHubProps {
   onSetPrimaryMap?: (map: CanvasMap) => void;
   canOpenSettings?: boolean;
   onOpenSettings: () => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 function StatBlock({
@@ -86,6 +89,8 @@ export function TopologyHub({
   onSetPrimaryMap,
   canOpenSettings = false,
   onOpenSettings,
+  onOpenMonitoring,
+  monitoringAccess,
 }: TopologyHubProps) {
   const model = useMemo(
     () => buildTopologyHubModel({ devices, areas, links, snapshot, maps }),
@@ -122,6 +127,21 @@ export function TopologyHub({
       ),
     [model.areas],
   );
+  const areaDeviceIdsByArea = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const device of devices) {
+      if (!device.area_ids) continue;
+      for (const areaId of device.area_ids) {
+        const list = map.get(areaId);
+        if (list) {
+          list.push(device.id);
+        } else {
+          map.set(areaId, [device.id]);
+        }
+      }
+    }
+    return map;
+  }, [devices]);
 
   return (
     <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8">
@@ -143,6 +163,8 @@ export function TopologyHub({
           onDuplicateMap={onDuplicateMap}
           onDeleteMap={onDeleteMap}
           onSetPrimaryMap={onSetPrimaryMap}
+          onOpenMonitoring={onOpenMonitoring}
+          monitoringAccess={monitoringAccess}
         />
 
         <section className="flex min-w-0 flex-col gap-6" aria-labelledby="selected-map-heading">
@@ -205,6 +227,8 @@ export function TopologyHub({
                 onAreasChange={onAreasChange}
                 onOpenArea={onOpenArea}
                 onCreateMapFromArea={onCreateMapFromArea}
+                onOpenMonitoring={onOpenMonitoring}
+                monitoringAccess={monitoringAccess}
               />
             ) : model.areas.length > 0 ? (
               <>
@@ -221,8 +245,11 @@ export function TopologyHub({
                     <AreaSummaryCard
                       key={areaModel.area.id}
                       areaModel={areaModel}
+                      deviceIds={areaDeviceIdsByArea.get(areaModel.area.id)}
                       onOpenArea={onOpenArea}
                       onCreateMapFromArea={onCreateMapFromArea}
+                      onOpenMonitoring={onOpenMonitoring}
+                      monitoringAccess={monitoringAccess}
                     />
                   ))}
                 </div>

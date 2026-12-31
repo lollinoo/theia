@@ -21,6 +21,7 @@ export type LogExportFormat = 'csv' | 'json';
 export type SyslogUnknownIPPolicy = 'drop' | 'allowlist';
 
 export interface LogQueryFilter {
+  datasource_id?: string;
   source_type?: LogQuerySourceType;
   device_ids?: string[];
   area_ids?: string[];
@@ -212,15 +213,14 @@ export class VictoriaLogsNotConfiguredError extends ApiHttpError {
 }
 
 export function isVictoriaLogsNotConfiguredPayload(payload: unknown): payload is {
-  code: 'victorialogs_not_configured';
+  code: 'victorialogs_not_configured' | 'datasource_not_configured';
   error?: string;
 } {
-  return (
-    typeof payload === 'object' &&
-    payload !== null &&
-    'code' in payload &&
-    (payload as { code?: unknown }).code === 'victorialogs_not_configured'
-  );
+  if (typeof payload !== 'object' || payload === null || !('code' in payload)) {
+    return false;
+  }
+  const code = (payload as { code?: unknown }).code;
+  return code === 'victorialogs_not_configured' || code === 'datasource_not_configured';
 }
 
 function cleanStringList(values?: string[]): string[] | undefined {
@@ -239,6 +239,8 @@ function cleanNonEmpty(value?: string): string | undefined {
 /** Builds a clean filter payload omitting empty regexes and default source_type. */
 export function serializeLogFilter(filter: LogQueryFilter): LogQueryFilter {
   const out: LogQueryFilter = {};
+  const datasourceId = cleanNonEmpty(filter.datasource_id);
+  if (datasourceId) out.datasource_id = datasourceId;
   if (filter.source_type === 'theia_backend' || filter.source_type === 'all') {
     out.source_type = filter.source_type;
   }
@@ -538,6 +540,7 @@ export function buildLogTailUrl(params: LogTailParams): string {
   const clean = serializeLogFilter(params);
   const qs = new URLSearchParams();
 
+  if (clean.datasource_id) qs.set('datasource_id', clean.datasource_id);
   if (clean.source_type) qs.set('source_type', clean.source_type);
   if (clean.device_ids) qs.set('device_ids', clean.device_ids.join(','));
   if (clean.area_ids) qs.set('area_ids', clean.area_ids.join(','));

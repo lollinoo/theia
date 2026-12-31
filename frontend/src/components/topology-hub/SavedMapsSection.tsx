@@ -5,6 +5,7 @@
 import { memo, useEffect, useState } from 'react';
 import type { CanvasMap } from '../../types/api';
 import { MaterialIcon } from '../MaterialIcon';
+import type { MonitoringAccess, MonitoringDrilldownInput } from '../monitoring/drilldown';
 import { Badge, Button, InlineNotice } from '../ui';
 import { MapSummaryCard } from './MapSummaryCard';
 
@@ -22,6 +23,8 @@ export interface SavedMapsSectionProps {
   onDuplicateMap: (map: CanvasMap) => void;
   onDeleteMap: (map: CanvasMap) => void;
   onSetPrimaryMap?: (map: CanvasMap) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 /** Renders the SavedMapsSection component within the topology hub. */
@@ -38,6 +41,8 @@ export const SavedMapsSection = memo(function SavedMapsSection({
   onDuplicateMap,
   onDeleteMap,
   onSetPrimaryMap,
+  onOpenMonitoring,
+  monitoringAccess,
 }: SavedMapsSectionProps) {
   const hasMaps = maps.length > 0;
   const [dismissedError, setDismissedError] = useState<string | null>(null);
@@ -124,6 +129,8 @@ export const SavedMapsSection = memo(function SavedMapsSection({
               onDuplicate={onDuplicateMap}
               onDelete={onDeleteMap}
               onSetPrimary={onSetPrimaryMap}
+              onOpenMonitoring={onOpenMonitoring}
+              monitoringAccess={monitoringAccess}
             />
           ))}
         </ul>

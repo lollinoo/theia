@@ -7,6 +7,7 @@ import type { DeviceAddressReachabilityResult } from '../api/client';
 import type { Device } from '../types/api';
 import { type DeviceMetricsDTO, formatUptime } from '../types/metrics';
 import { MaterialIcon } from './MaterialIcon';
+import type { MonitoringAccess, MonitoringDrilldownInput } from './monitoring/drilldown';
 import { Button, InlineNotice, StatusBadge } from './ui';
 
 interface DeviceDetailsPanelProps {
@@ -16,6 +17,8 @@ interface DeviceDetailsPanelProps {
   onCheckAddressReachability?: (deviceId: string) => Promise<DeviceAddressReachabilityResult[]>;
   onPromoteAddress?: (addressId: string) => Promise<void>;
   addressReachabilityState?: DeviceAddressReachabilityPanelState;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 const percentFormatter = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
@@ -207,6 +210,8 @@ export function DeviceDetailsPanel({
   onCheckAddressReachability,
   onPromoteAddress,
   addressReachabilityState,
+  onOpenMonitoring,
+  monitoringAccess,
 }: DeviceDetailsPanelProps) {
   const [interfacesExpanded, setInterfacesExpanded] = useState(false);
   const [internalAddressReachability, setInternalAddressReachability] = useState<
@@ -250,6 +255,12 @@ export function DeviceDetailsPanel({
   const deviceLabel =
     device.tags?.display_name || device.sys_name || device.hostname || device.ip || device.id;
   const modelLabel = [device.vendor, device.hardware_model].filter(Boolean).join(' ');
+  const canOpenMetrics = Boolean(
+    onOpenMonitoring && device.device_type !== 'virtual' && (monitoringAccess?.metrics ?? true),
+  );
+  const canOpenLogs = Boolean(
+    onOpenMonitoring && device.device_type !== 'virtual' && (monitoringAccess?.logs ?? true),
+  );
   const reachabilityByKey = new Map(
     addressReachability.flatMap((result) => [
       [addressResultKey(result), result],
@@ -345,6 +356,46 @@ export function DeviceDetailsPanel({
             </p>
           </div>
         </div>
+        {(canOpenMetrics || canOpenLogs) && onOpenMonitoring && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {canOpenMetrics && (
+              <Button
+                size="xs"
+                variant="secondary"
+                leftIcon={<MaterialIcon name="speed" size={14} />}
+                onClick={() =>
+                  onOpenMonitoring({
+                    tab: 'metrics',
+                    deviceId: device.id,
+                    hostname: device.hostname,
+                    ip: device.ip,
+                    vendor: device.vendor,
+                  })
+                }
+              >
+                View Metrics
+              </Button>
+            )}
+            {canOpenLogs && (
+              <Button
+                size="xs"
+                variant="secondary"
+                leftIcon={<MaterialIcon name="description" size={14} />}
+                onClick={() =>
+                  onOpenMonitoring({
+                    tab: 'logs',
+                    deviceId: device.id,
+                    hostname: device.hostname,
+                    ip: device.ip,
+                    vendor: device.vendor,
+                  })
+                }
+              >
+                View Logs
+              </Button>
+            )}
+          </div>
+        )}
       </section>
 
       <section className="space-y-2 py-4">

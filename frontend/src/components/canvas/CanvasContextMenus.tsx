@@ -7,6 +7,7 @@ import { type Dispatch, memo, type SetStateAction, useCallback } from 'react';
 import type { Device } from '../../types/api';
 import { ContextMenu } from '../ContextMenu';
 import type { LinkEdgeType } from '../LinkEdge';
+import type { MonitoringAccess, MonitoringDrilldownInput } from '../monitoring/drilldown';
 import { buildDeviceContextMenuItems } from './canvasHelpers';
 import type { CanvasDeviceMenu, CanvasEdgeMenu, CanvasPanelContent } from './useCanvasMenus';
 
@@ -26,6 +27,8 @@ interface CanvasContextMenusProps {
   setPanelContent: Dispatch<SetStateAction<CanvasPanelContent | null>>;
   editMode: boolean;
   resetLinkRoute: (edgeId: string) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 /** Renders the CanvasContextMenus component within the topology canvas. */
@@ -45,7 +48,11 @@ export const CanvasContextMenus = memo(function CanvasContextMenus({
   setPanelContent,
   editMode,
   resetLinkRoute,
+  onOpenMonitoring,
+  monitoringAccess,
 }: CanvasContextMenusProps) {
+  const canOpenMetrics = Boolean(onOpenMonitoring && (monitoringAccess?.metrics ?? true));
+  const canOpenLogs = Boolean(onOpenMonitoring && (monitoringAccess?.logs ?? true));
   const closeDeviceMenu = useCallback(() => {
     setDeviceMenu(null);
   }, [setDeviceMenu]);
@@ -81,6 +88,32 @@ export const CanvasContextMenus = memo(function CanvasContextMenus({
               if (d) void launchWinbox(d.id);
               setDeviceMenu(null);
             },
+            onOpenMetrics:
+              canOpenMetrics && d && onOpenMonitoring
+                ? () => {
+                    onOpenMonitoring({
+                      tab: 'metrics',
+                      deviceId: d.id,
+                      hostname: d.hostname,
+                      ip: d.ip,
+                      vendor: d.vendor,
+                    });
+                    setDeviceMenu(null);
+                  }
+                : undefined,
+            onOpenLogs:
+              canOpenLogs && d && onOpenMonitoring
+                ? () => {
+                    onOpenMonitoring({
+                      tab: 'logs',
+                      deviceId: d.id,
+                      hostname: d.hostname,
+                      ip: d.ip,
+                      vendor: d.vendor,
+                    });
+                    setDeviceMenu(null);
+                  }
+                : undefined,
             onOpenGrafana: () => {
               if (gUrl) window.open(gUrl, '_blank', 'noopener,noreferrer');
               setDeviceMenu(null);
@@ -102,8 +135,24 @@ export const CanvasContextMenus = memo(function CanvasContextMenus({
         (() => {
           const me = edges.find((e) => e.id === edgeMenu.edgeID);
           const ml = me?.data?.link;
-          const sd = ml ? devices.find((d) => d.id === ml.source_device_id) : undefined;
-          const gUrl = grafanaUrl(sd);
+          const sourceDevice = ml ? devices.find((d) => d.id === ml.source_device_id) : undefined;
+          const targetDevice = ml ? devices.find((d) => d.id === ml.target_device_id) : undefined;
+          const sourceIsVirtual = sourceDevice?.device_type === 'virtual';
+          const targetIsVirtual = targetDevice?.device_type === 'virtual';
+          const drilldownDevice = !sourceIsVirtual
+            ? sourceDevice
+            : !targetIsVirtual
+              ? targetDevice
+              : undefined;
+          const drilldownDeviceId = !sourceIsVirtual
+            ? ml?.source_device_id
+            : !targetIsVirtual
+              ? ml?.target_device_id
+              : undefined;
+          const drilldownInterfaceName = !sourceIsVirtual
+            ? ml?.source_if_name || undefined
+            : ml?.target_if_name || undefined;
+          const gUrl = grafanaUrl(drilldownDevice ?? sourceDevice);
           return (
             <ContextMenu
               position={edgeMenu}
@@ -122,6 +171,44 @@ export const CanvasContextMenus = memo(function CanvasContextMenus({
                     setEdgeMenu(null);
                   },
                 },
+                ...(ml && drilldownDevice && drilldownDeviceId && onOpenMonitoring && canOpenMetrics
+                  ? [
+                      {
+                        label: 'View Metrics',
+                        icon: 'speed',
+                        onClick: () => {
+                          onOpenMonitoring({
+                            tab: 'metrics',
+                            deviceId: drilldownDeviceId,
+                            hostname: drilldownDevice.hostname,
+                            ip: drilldownDevice.ip,
+                            vendor: drilldownDevice.vendor,
+                            interfaceName: drilldownInterfaceName,
+                          });
+                          setEdgeMenu(null);
+                        },
+                      },
+                    ]
+                  : []),
+                ...(ml && drilldownDevice && drilldownDeviceId && onOpenMonitoring && canOpenLogs
+                  ? [
+                      {
+                        label: 'View Logs',
+                        icon: 'description',
+                        onClick: () => {
+                          onOpenMonitoring({
+                            tab: 'logs',
+                            deviceId: drilldownDeviceId,
+                            hostname: drilldownDevice.hostname,
+                            ip: drilldownDevice.ip,
+                            vendor: drilldownDevice.vendor,
+                            interfaceName: drilldownInterfaceName,
+                          });
+                          setEdgeMenu(null);
+                        },
+                      },
+                    ]
+                  : []),
                 {
                   label: gUrl ? 'Open in Grafana' : 'Open in Grafana (not configured)',
                   icon: 'hub',

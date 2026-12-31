@@ -84,6 +84,7 @@ import { FloatingConnectionLine } from './FloatingConnectionLine';
 import LinkEdge, { type LinkEdgeType } from './LinkEdge';
 import { LinkLabelLayer } from './LinkLabelLayer';
 import { type LinkRouteCommit, resolveLinkBadgeScale } from './linkSemantics';
+import type { MonitoringAccess, MonitoringDrilldownInput } from './monitoring/drilldown';
 import { SidePanel } from './SidePanel';
 import { Toolbar } from './Toolbar';
 import ZoomControls from './ZoomControls';
@@ -222,6 +223,8 @@ interface CanvasProps {
   onActiveAlertCountChange?: (count: number) => void;
   chromeHidden?: boolean;
   onChromeHiddenChange?: (hidden: boolean) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 type FitViewPadding = NonNullable<FitViewOptions['padding']>;
@@ -256,6 +259,8 @@ function CanvasInner({
   onActiveAlertCountChange,
   chromeHidden,
   onChromeHiddenChange,
+  onOpenMonitoring,
+  monitoringAccess,
 }: CanvasProps) {
   const requestedTopologyRunID =
     importedNodePlacementRequest?.mapId === mapId
@@ -1424,6 +1429,8 @@ function CanvasInner({
         setPanelContent={setPanelContent}
         editMode={editMode}
         resetLinkRoute={handleResetLinkRoute}
+        onOpenMonitoring={onOpenMonitoring}
+        monitoringAccess={monitoringAccess}
       />
 
       <SidePanel
@@ -1451,6 +1458,8 @@ function CanvasInner({
           onRemoveDeviceFromMap={handleRemoveDeviceFromMap}
           onSettingsChange={refreshSettings}
           onWinBoxAvailabilityChange={handleWinBoxAvailabilityChange}
+          onOpenMonitoring={onOpenMonitoring}
+          monitoringAccess={monitoringAccess}
         />
       </SidePanel>
 
@@ -1603,7 +1612,10 @@ function areCanvasPropsEqual(prev: CanvasProps, next: CanvasProps): boolean {
     prev.onDetailDeviceChange === next.onDetailDeviceChange &&
     prev.onInteractionActiveChange === next.onInteractionActiveChange &&
     prev.chromeHidden === next.chromeHidden &&
-    prev.onChromeHiddenChange === next.onChromeHiddenChange
+    prev.onChromeHiddenChange === next.onChromeHiddenChange &&
+    prev.onOpenMonitoring === next.onOpenMonitoring &&
+    prev.monitoringAccess?.metrics === next.monitoringAccess?.metrics &&
+    prev.monitoringAccess?.logs === next.monitoringAccess?.logs
   );
 }
 

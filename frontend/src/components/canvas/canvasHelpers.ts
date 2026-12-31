@@ -77,7 +77,7 @@ export function viewportSize(): { width: number; height: number } {
   };
 }
 
-type DeviceContextMenuItemId = 'winbox' | 'grafana' | 'configure';
+type DeviceContextMenuItemId = 'winbox' | 'metrics' | 'logs' | 'grafana' | 'configure';
 
 /** Describes the device context menu item contract used by the topology canvas. */
 export type DeviceContextMenuItem = ContextMenuItem & { id: DeviceContextMenuItemId };
@@ -88,6 +88,8 @@ interface BuildDeviceContextMenuItemsOptions {
   winboxDisabled: boolean;
   winboxTitle?: string;
   onOpenWinbox: () => void;
+  onOpenMetrics?: () => void;
+  onOpenLogs?: () => void;
   onOpenGrafana: () => void;
   onConfigure: () => void;
 }
@@ -99,6 +101,8 @@ export function buildDeviceContextMenuItems({
   winboxDisabled,
   winboxTitle,
   onOpenWinbox,
+  onOpenMetrics,
+  onOpenLogs,
   onOpenGrafana,
   onConfigure,
 }: BuildDeviceContextMenuItemsOptions): DeviceContextMenuItem[] {
@@ -111,6 +115,26 @@ export function buildDeviceContextMenuItems({
       title: winboxTitle,
       onClick: onOpenWinbox,
     },
+    ...(onOpenMetrics
+      ? [
+          {
+            id: 'metrics' as const,
+            label: 'View Metrics',
+            icon: 'speed',
+            onClick: onOpenMetrics,
+          },
+        ]
+      : []),
+    ...(onOpenLogs
+      ? [
+          {
+            id: 'logs' as const,
+            label: 'View Logs',
+            icon: 'description',
+            onClick: onOpenLogs,
+          },
+        ]
+      : []),
     {
       id: 'grafana',
       label: grafanaEnabled ? 'Open in Grafana' : 'Open in Grafana (not configured)',

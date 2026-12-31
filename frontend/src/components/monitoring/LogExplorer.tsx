@@ -6,6 +6,11 @@
  */
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DatasourceNotConfiguredError,
+  type MonitoringDatasource,
+  queryMonitoringRawLogs,
+} from '../../api/monitoringDatasources';
+import {
   createSavedLogQuery,
   deleteSavedLogQuery,
   exportMonitoringLogs,
@@ -45,6 +50,7 @@ import {
   StatusGlyph,
   Textarea,
 } from '../ui';
+import { escapeRegexLiteral, type MonitoringDrilldownTarget } from './drilldown';
 import { LogStreamTable } from './LogStreamTable';
 import { LogVolumePanels } from './LogVolumePanels';
 import { useLogLiveTail } from './useLogLiveTail';
@@ -153,6 +159,16 @@ export interface LogExplorerProps {
   savedMaps: CanvasMap[];
   selectedAreaId: string | null;
   selectedMapId: string | null;
+  initialTarget?: MonitoringDrilldownTarget | null;
+  datasources?: MonitoringDatasource[];
+}
+
+function pickDefaultLogsDatasource(items: MonitoringDatasource[]): string {
+  const def = items.find((d) => d.is_default);
+  if (def) return def.id;
+  const sys = items.find((d) => d.is_system);
+  if (sys) return sys.id;
+  return items[0]?.id ?? '';
 }
 
 function toDatetimeLocalValue(iso: string): string {
@@ -177,11 +193,36 @@ export function LogExplorer({
   savedMaps,
   selectedAreaId,
   selectedMapId,
+  initialTarget = null,
+  datasources = [],
 }: LogExplorerProps) {
   const { hasPermission } = useAuth();
   const { resolvedTheme } = useTheme();
   const canViewSystemLogs = hasPermission('monitoring:system:read');
   const canShareQueries = hasPermission('dashboards:write') || hasPermission('datasources:manage');
+
+  const logDatasources = useMemo(() => datasources.filter((d) => d.kind === 'logs'), [datasources]);
+  const [selectedDatasourceId, setSelectedDatasourceId] = useState<string>(() =>
+    pickDefaultLogsDatasource(logDatasources),
+  );
+
+  useEffect(() => {
+    if (logDatasources.length === 0) {
+      setSelectedDatasourceId('');
+      return;
+    }
+    if (!logDatasources.some((d) => d.id === selectedDatasourceId)) {
+      setSelectedDatasourceId(pickDefaultLogsDatasource(logDatasources));
+    }
+  }, [logDatasources, selectedDatasourceId]);
+
+  const selectedLogsDatasource = useMemo(
+    () => logDatasources.find((d) => d.id === selectedDatasourceId) ?? null,
+    [logDatasources, selectedDatasourceId],
+  );
+  const isLokiDatasource = selectedLogsDatasource?.type === 'loki';
+  const [lokiQueryInput, setLokiQueryInput] = useState('{job=~".+"}');
+  const [lokiQuery, setLokiQuery] = useState('{job=~".+"}');
 
   // Scope & filter state
   const [scopeType, setScopeType] = useState<ScopeType>('fleet');
@@ -246,6 +287,69 @@ export function LogExplorer({
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const activeWindowRef = useRef<{ start: string; end: string } | null>(null);
   const popoverRefs = useRef<Partial<Record<PopoverId, HTMLDivElement | null>>>({});
+  const lastAppliedRequestIdRef = useRef<number | null>(null);
+
+  // Automatically disable Live Tail when switching to a Loki datasource.
+  useEffect(() => {
+    if (isLokiDatasource && liveTailActive) {
+      setLiveTailActive(false);
+    }
+  }, [isLokiDatasource, liveTailActive]);
+
+  // Hydrate contextual drill-down target synchronously on new requestId.
+  useEffect(() => {
+    if (initialTarget?.tab !== 'logs') return;
+    if (lastAppliedRequestIdRef.current === initialTarget.requestId) return;
+    lastAppliedRequestIdRef.current = initialTarget.requestId;
+
+    setLiveTailActive(false);
+    setZoomRange(null);
+
+    if (initialTarget.deviceIds && initialTarget.deviceIds.length > 0) {
+      setScopeType('devices');
+      setSelectedDeviceIds(initialTarget.deviceIds);
+      setSourceIp('');
+    } else if (initialTarget.deviceId) {
+      setScopeType('devices');
+      setSelectedDeviceIds([initialTarget.deviceId]);
+      setSourceIp('');
+    } else if (initialTarget.areaId) {
+      setScopeType('areas');
+      setSelectedAreaIds([initialTarget.areaId]);
+      setSourceIp(initialTarget.ip ?? '');
+    } else if (initialTarget.mapId) {
+      setScopeType('map');
+      setScopeMapId(initialTarget.mapId);
+      setSourceIp(initialTarget.ip ?? '');
+    } else if (initialTarget.vendor) {
+      setScopeType('vendor');
+      setSelectedVendor(initialTarget.vendor);
+      setSourceIp(initialTarget.ip ?? '');
+    } else {
+      setScopeType('fleet');
+      setSourceIp(initialTarget.ip ?? '');
+    }
+
+    if (initialTarget.query?.trim()) {
+      const trimmed = initialTarget.query.trim();
+      setIncludeRegexInput(trimmed);
+      setIncludeRegex(trimmed);
+      setLokiQueryInput(trimmed);
+      setLokiQuery(trimmed);
+    } else if (initialTarget.interfaceName?.trim()) {
+      const escaped = escapeRegexLiteral(initialTarget.interfaceName.trim());
+      setIncludeRegexInput(escaped);
+      setIncludeRegex(escaped);
+    } else {
+      setIncludeRegexInput('');
+      setIncludeRegex('');
+    }
+
+    if (initialTarget.start && initialTarget.end) {
+      setAppliedCustomRange({ start: initialTarget.start, end: initialTarget.end });
+      setTimePreset('custom');
+    }
+  }, [initialTarget]);
 
   // Debounce regex inputs (300ms)
   useEffect(() => {
@@ -319,7 +423,15 @@ export function LogExplorer({
 
   const activeFilter = useMemo<LogQueryFilter>(() => {
     const filter: LogQueryFilter = {};
-    if (canViewSystemLogs && includeSystemLogs) {
+    // Omit datasource_id only when the bundled system datasource is also the active default;
+    // otherwise send its explicit ID so switching back from an external default routes to bundled VL.
+    if (
+      selectedLogsDatasource &&
+      !(selectedLogsDatasource.is_system && selectedLogsDatasource.is_default)
+    ) {
+      filter.datasource_id = selectedLogsDatasource.id;
+    }
+    if (canViewSystemLogs && !isLokiDatasource && includeSystemLogs) {
       filter.source_type = 'all';
     }
     if (scopeType === 'devices' && selectedDeviceIds.length > 0) {
@@ -342,10 +454,12 @@ export function LogExplorer({
     excludeRegex,
     includeRegex,
     includeSystemLogs,
+    isLokiDatasource,
     scopeMapId,
     scopeType,
     selectedAreaIds,
     selectedDeviceIds,
+    selectedLogsDatasource,
     selectedVendor,
     severities,
     sourceIp,
@@ -368,13 +482,13 @@ export function LogExplorer({
   }, [appliedCustomRange, timePreset, zoomRange]);
 
   const liveTail = useLogLiveTail({
-    enabled: liveTailActive,
+    enabled: liveTailActive && !isLokiDatasource,
     filter: activeFilter,
   });
 
   // Fetch query + histogram + aggregations whenever filters/window/refresh change (paused in Live Tail).
   useEffect(() => {
-    if (liveTailActive) {
+    if (liveTailActive && !isLokiDatasource) {
       queryAbortRef.current?.abort();
       loadMoreAbortRef.current?.abort();
       setLoading(false);
@@ -394,6 +508,52 @@ export function LogExplorer({
     setLoading(true);
     setError(null);
     setNotConfigured(false);
+
+    // Loki datasources use POST /api/v1/monitoring/query/logs (never structured VictoriaLogs endpoints).
+    if (isLokiDatasource && selectedLogsDatasource) {
+      const effectiveLogQL = lokiQuery.trim() || '{job=~".+"}';
+      void queryMonitoringRawLogs(
+        {
+          datasource_id: selectedLogsDatasource.id,
+          query: effectiveLogQL,
+          start,
+          end,
+          limit: PAGE_LIMIT,
+          direction,
+        },
+        { signal: controller.signal },
+      )
+        .then((rawRes) => {
+          if (controller.signal.aborted) return;
+          setEntries(rawRes.entries ?? []);
+          setHasMore(Boolean(rawRes.has_more));
+          setSummary(null);
+          setHistogram(null);
+          setAggregations(null);
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          if (
+            err instanceof VictoriaLogsNotConfiguredError ||
+            err instanceof DatasourceNotConfiguredError
+          ) {
+            setNotConfigured(true);
+            setError(err.message);
+          } else {
+            setError(err instanceof Error ? err.message : 'Failed to load Loki logs');
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setLoading(false);
+          }
+        });
+
+      return () => {
+        controller.abort();
+        loadMoreAbortRef.current?.abort();
+      };
+    }
 
     void Promise.all([
       queryMonitoringLogs(
@@ -439,7 +599,10 @@ export function LogExplorer({
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
-        if (err instanceof VictoriaLogsNotConfiguredError) {
+        if (
+          err instanceof VictoriaLogsNotConfiguredError ||
+          err instanceof DatasourceNotConfiguredError
+        ) {
           setNotConfigured(true);
           setError(err.message);
         } else {
@@ -456,7 +619,18 @@ export function LogExplorer({
       controller.abort();
       loadMoreAbortRef.current?.abort();
     };
-  }, [activeFilter, direction, groupBy, liveTailActive, refreshTick, resolveTimeWindow, step]);
+  }, [
+    activeFilter,
+    direction,
+    groupBy,
+    isLokiDatasource,
+    liveTailActive,
+    lokiQuery,
+    refreshTick,
+    resolveTimeWindow,
+    selectedLogsDatasource,
+    step,
+  ]);
 
   // Auto-refresh interval (suspended during Live Tail).
   useEffect(() => {
@@ -508,17 +682,30 @@ export function LogExplorer({
 
     setLoadingMore(true);
     try {
-      const res = await queryMonitoringLogs(
-        {
-          ...activeFilter,
-          start: new Date(nextStartMs).toISOString(),
-          end: new Date(nextEndMs).toISOString(),
-          limit: PAGE_LIMIT,
-          direction,
-          include_summary: false,
-        },
-        { signal: controller.signal },
-      );
+      const res =
+        isLokiDatasource && selectedLogsDatasource
+          ? await queryMonitoringRawLogs(
+              {
+                datasource_id: selectedLogsDatasource.id,
+                query: lokiQuery.trim() || '{job=~".+"}',
+                start: new Date(nextStartMs).toISOString(),
+                end: new Date(nextEndMs).toISOString(),
+                limit: PAGE_LIMIT,
+                direction,
+              },
+              { signal: controller.signal },
+            )
+          : await queryMonitoringLogs(
+              {
+                ...activeFilter,
+                start: new Date(nextStartMs).toISOString(),
+                end: new Date(nextEndMs).toISOString(),
+                limit: PAGE_LIMIT,
+                direction,
+                include_summary: false,
+              },
+              { signal: controller.signal },
+            );
       if (controller.signal.aborted) return;
 
       const seen = new Set(entries.map(logEntryIdentityKey));
@@ -551,7 +738,16 @@ export function LogExplorer({
         setLoadingMore(false);
       }
     }
-  }, [activeFilter, direction, entries, loadingMore, resolveTimeWindow]);
+  }, [
+    activeFilter,
+    direction,
+    entries,
+    isLokiDatasource,
+    loadingMore,
+    lokiQuery,
+    resolveTimeWindow,
+    selectedLogsDatasource,
+  ]);
 
   const handleExport = useCallback(
     async (format: LogExportFormat) => {
@@ -758,206 +954,231 @@ export function LogExplorer({
       {/* Scope, Time & Live Tail Toolbar */}
       <Sheet padded className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Scope selector */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Logs Datasource selector (when log datasources are available) */}
+          {logDatasources.length > 0 && (
             <Select
-              aria-label="Log scope"
-              value={scopeType}
-              onChange={(event) => setScopeType(event.target.value as ScopeType)}
-              className="h-8 w-44 text-xs"
+              aria-label="Logs datasource"
+              value={selectedDatasourceId}
+              onChange={(event) => setSelectedDatasourceId(event.target.value)}
+              className="h-8 w-48 text-xs"
             >
-              <option value="fleet">Fleet (All Devices)</option>
-              <option value="devices">Device(s)</option>
-              <option value="areas">Area(s)</option>
-              <option value="map">Saved Map</option>
-              <option value="vendor">Vendor</option>
+              {logDatasources.map((ds) => (
+                <option key={ds.id} value={ds.id}>
+                  {ds.name}
+                  {ds.is_default ? ' (Default)' : ''}
+                </option>
+              ))}
             </Select>
+          )}
 
-            {scopeType === 'devices' && (
-              <div
-                ref={(el) => {
-                  popoverRefs.current.devices = el;
-                }}
-                className="relative"
-              >
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  aria-expanded={openPopover === 'devices'}
-                  rightIcon={<MaterialIcon name="expand_more" size={16} />}
-                  onClick={() => setOpenPopover((curr) => (curr === 'devices' ? null : 'devices'))}
-                >
-                  {selectedDeviceIds.length > 0
-                    ? `${selectedDeviceIds.length} device${selectedDeviceIds.length === 1 ? '' : 's'}`
-                    : 'Select devices'}
-                </Button>
-                {openPopover === 'devices' && (
-                  <div className="absolute left-0 top-full z-30 mt-1 w-72 rounded-lg border border-outline-strong bg-elevated p-2 shadow-floating">
-                    <Input
-                      value={deviceSearch}
-                      onChange={(event) => setDeviceSearch(event.target.value)}
-                      placeholder="Filter hostname or IP..."
-                      className="mb-2 h-8 text-xs"
-                    />
-                    <div className="max-h-56 space-y-0.5 overflow-y-auto">
-                      {filteredDevices.map((device) => {
-                        const checked = selectedDeviceIds.includes(device.id);
-                        return (
-                          <label
-                            key={device.id}
-                            className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-surface-container"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setSelectedDeviceIds((prev) =>
-                                  checked
-                                    ? prev.filter((id) => id !== device.id)
-                                    : [...prev, device.id],
-                                )
-                              }
-                              className="h-3.5 w-3.5 rounded border-outline accent-primary"
-                            />
-                            <span className="min-w-0 flex-1 truncate text-on-bg">
-                              {device.hostname}
-                            </span>
-                            <span className="font-mono text-[11px] theia-tabular text-on-bg-muted">
-                              {device.ip}
-                            </span>
-                          </label>
-                        );
-                      })}
-                      {filteredDevices.length === 0 && (
-                        <p className="px-2 py-3 text-center text-xs text-on-bg-muted">
-                          No matching devices.
-                        </p>
-                      )}
-                    </div>
-                    <div className="mt-2 flex items-center justify-between border-t border-outline pt-2">
-                      <Button variant="ghost" size="xs" onClick={() => setSelectedDeviceIds([])}>
-                        Clear
-                      </Button>
-                      <Button variant="secondary" size="xs" onClick={() => setOpenPopover(null)}>
-                        Done
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {scopeType === 'areas' && (
-              <div
-                ref={(el) => {
-                  popoverRefs.current.areas = el;
-                }}
-                className="relative"
-              >
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  aria-expanded={openPopover === 'areas'}
-                  rightIcon={<MaterialIcon name="expand_more" size={16} />}
-                  onClick={() => setOpenPopover((curr) => (curr === 'areas' ? null : 'areas'))}
-                >
-                  {selectedAreaIds.length > 0
-                    ? `${selectedAreaIds.length} area${selectedAreaIds.length === 1 ? '' : 's'}`
-                    : 'Select areas'}
-                </Button>
-                {openPopover === 'areas' && (
-                  <div className="absolute left-0 top-full z-30 mt-1 w-64 rounded-lg border border-outline-strong bg-elevated p-2 shadow-floating">
-                    <div className="max-h-56 space-y-0.5 overflow-y-auto">
-                      {areas.map((area) => {
-                        const checked = selectedAreaIds.includes(area.id);
-                        return (
-                          <label
-                            key={area.id}
-                            className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-surface-container"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setSelectedAreaIds((prev) =>
-                                  checked
-                                    ? prev.filter((id) => id !== area.id)
-                                    : [...prev, area.id],
-                                )
-                              }
-                              className="h-3.5 w-3.5 rounded border-outline accent-primary"
-                            />
-                            <span
-                              aria-hidden="true"
-                              className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
-                              style={{ backgroundColor: adaptAreaColor(area.color, resolvedTheme) }}
-                            />
-                            <span className="min-w-0 flex-1 truncate text-on-bg">{area.name}</span>
-                          </label>
-                        );
-                      })}
-                      {areas.length === 0 && (
-                        <p className="px-2 py-3 text-center text-xs text-on-bg-muted">
-                          No areas available.
-                        </p>
-                      )}
-                    </div>
-                    <div className="mt-2 flex items-center justify-between border-t border-outline pt-2">
-                      <Button variant="ghost" size="xs" onClick={() => setSelectedAreaIds([])}>
-                        Clear
-                      </Button>
-                      <Button variant="secondary" size="xs" onClick={() => setOpenPopover(null)}>
-                        Done
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {scopeType === 'map' && (
+          {/* Scope selector (VictoriaLogs structured mode) */}
+          {!isLokiDatasource && (
+            <div className="flex flex-wrap items-center gap-2">
               <Select
-                aria-label="Saved map scope"
-                value={scopeMapId}
-                onChange={(event) => setScopeMapId(event.target.value)}
+                aria-label="Log scope"
+                value={scopeType}
+                onChange={(event) => setScopeType(event.target.value as ScopeType)}
                 className="h-8 w-44 text-xs"
               >
-                {savedMaps.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
+                <option value="fleet">Fleet (All Devices)</option>
+                <option value="devices">Device(s)</option>
+                <option value="areas">Area(s)</option>
+                <option value="map">Saved Map</option>
+                <option value="vendor">Vendor</option>
               </Select>
-            )}
 
-            {scopeType === 'vendor' && (
-              <Select
-                aria-label="Vendor scope"
-                value={selectedVendor}
-                onChange={(event) => setSelectedVendor(event.target.value)}
-                className="h-8 w-40 text-xs"
-              >
-                <option value="">All vendors</option>
-                {availableVendors.map((v) => (
-                  <option key={v} value={v}>
-                    {v}
-                  </option>
-                ))}
-              </Select>
-            )}
+              {scopeType === 'devices' && (
+                <div
+                  ref={(el) => {
+                    popoverRefs.current.devices = el;
+                  }}
+                  className="relative"
+                >
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    aria-expanded={openPopover === 'devices'}
+                    rightIcon={<MaterialIcon name="expand_more" size={16} />}
+                    onClick={() =>
+                      setOpenPopover((curr) => (curr === 'devices' ? null : 'devices'))
+                    }
+                  >
+                    {selectedDeviceIds.length > 0
+                      ? `${selectedDeviceIds.length} device${selectedDeviceIds.length === 1 ? '' : 's'}`
+                      : 'Select devices'}
+                  </Button>
+                  {openPopover === 'devices' && (
+                    <div className="absolute left-0 top-full z-30 mt-1 w-72 rounded-lg border border-outline-strong bg-elevated p-2 shadow-floating">
+                      <Input
+                        value={deviceSearch}
+                        onChange={(event) => setDeviceSearch(event.target.value)}
+                        placeholder="Filter hostname or IP..."
+                        className="mb-2 h-8 text-xs"
+                      />
+                      <div className="max-h-56 space-y-0.5 overflow-y-auto">
+                        {filteredDevices.map((device) => {
+                          const checked = selectedDeviceIds.includes(device.id);
+                          return (
+                            <label
+                              key={device.id}
+                              className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-surface-container"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setSelectedDeviceIds((prev) =>
+                                    checked
+                                      ? prev.filter((id) => id !== device.id)
+                                      : [...prev, device.id],
+                                  )
+                                }
+                                className="h-3.5 w-3.5 rounded border-outline accent-primary"
+                              />
+                              <span className="min-w-0 flex-1 truncate text-on-bg">
+                                {device.hostname}
+                              </span>
+                              <span className="font-mono text-[11px] theia-tabular text-on-bg-muted">
+                                {device.ip}
+                              </span>
+                            </label>
+                          );
+                        })}
+                        {filteredDevices.length === 0 && (
+                          <p className="px-2 py-3 text-center text-xs text-on-bg-muted">
+                            No matching devices.
+                          </p>
+                        )}
+                      </div>
+                      <div className="mt-2 flex items-center justify-between border-t border-outline pt-2">
+                        <Button variant="ghost" size="xs" onClick={() => setSelectedDeviceIds([])}>
+                          Clear
+                        </Button>
+                        <Button variant="secondary" size="xs" onClick={() => setOpenPopover(null)}>
+                          Done
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
-            {canViewSystemLogs && (
-              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-outline bg-surface-container px-2.5 text-xs font-medium text-on-bg-secondary hover:border-outline-strong hover:text-on-bg">
-                <input
-                  type="checkbox"
-                  checked={includeSystemLogs}
-                  onChange={(event) => setIncludeSystemLogs(event.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-outline accent-primary"
-                />
-                <span>System Logs</span>
-              </label>
-            )}
-          </div>
+              {scopeType === 'areas' && (
+                <div
+                  ref={(el) => {
+                    popoverRefs.current.areas = el;
+                  }}
+                  className="relative"
+                >
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    aria-expanded={openPopover === 'areas'}
+                    rightIcon={<MaterialIcon name="expand_more" size={16} />}
+                    onClick={() => setOpenPopover((curr) => (curr === 'areas' ? null : 'areas'))}
+                  >
+                    {selectedAreaIds.length > 0
+                      ? `${selectedAreaIds.length} area${selectedAreaIds.length === 1 ? '' : 's'}`
+                      : 'Select areas'}
+                  </Button>
+                  {openPopover === 'areas' && (
+                    <div className="absolute left-0 top-full z-30 mt-1 w-64 rounded-lg border border-outline-strong bg-elevated p-2 shadow-floating">
+                      <div className="max-h-56 space-y-0.5 overflow-y-auto">
+                        {areas.map((area) => {
+                          const checked = selectedAreaIds.includes(area.id);
+                          return (
+                            <label
+                              key={area.id}
+                              className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-surface-container"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setSelectedAreaIds((prev) =>
+                                    checked
+                                      ? prev.filter((id) => id !== area.id)
+                                      : [...prev, area.id],
+                                  )
+                                }
+                                className="h-3.5 w-3.5 rounded border-outline accent-primary"
+                              />
+                              <span
+                                aria-hidden="true"
+                                className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
+                                style={{
+                                  backgroundColor: adaptAreaColor(area.color, resolvedTheme),
+                                }}
+                              />
+                              <span className="min-w-0 flex-1 truncate text-on-bg">
+                                {area.name}
+                              </span>
+                            </label>
+                          );
+                        })}
+                        {areas.length === 0 && (
+                          <p className="px-2 py-3 text-center text-xs text-on-bg-muted">
+                            No areas available.
+                          </p>
+                        )}
+                      </div>
+                      <div className="mt-2 flex items-center justify-between border-t border-outline pt-2">
+                        <Button variant="ghost" size="xs" onClick={() => setSelectedAreaIds([])}>
+                          Clear
+                        </Button>
+                        <Button variant="secondary" size="xs" onClick={() => setOpenPopover(null)}>
+                          Done
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {scopeType === 'map' && (
+                <Select
+                  aria-label="Saved map scope"
+                  value={scopeMapId}
+                  onChange={(event) => setScopeMapId(event.target.value)}
+                  className="h-8 w-44 text-xs"
+                >
+                  {savedMaps.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+
+              {scopeType === 'vendor' && (
+                <Select
+                  aria-label="Vendor scope"
+                  value={selectedVendor}
+                  onChange={(event) => setSelectedVendor(event.target.value)}
+                  className="h-8 w-40 text-xs"
+                >
+                  <option value="">All vendors</option>
+                  {availableVendors.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </Select>
+              )}
+
+              {canViewSystemLogs && !isLokiDatasource && (
+                <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-outline bg-surface-container px-2.5 text-xs font-medium text-on-bg-secondary hover:border-outline-strong hover:text-on-bg">
+                  <input
+                    type="checkbox"
+                    checked={includeSystemLogs}
+                    onChange={(event) => setIncludeSystemLogs(event.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-outline accent-primary"
+                  />
+                  <span>System Logs</span>
+                </label>
+              )}
+            </div>
+          )}
 
           {/* Time controls & Live Tail */}
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -1162,6 +1383,12 @@ export function LogExplorer({
             <Button
               variant={liveTailActive ? 'primary' : 'secondary'}
               size="sm"
+              disabled={isLokiDatasource}
+              title={
+                isLokiDatasource
+                  ? 'Live Tail is only available on VictoriaLogs datasources'
+                  : undefined
+              }
               leftIcon={<MaterialIcon name="sync" size={16} />}
               onClick={() => setLiveTailActive((active) => !active)}
             >
@@ -1216,217 +1443,245 @@ export function LogExplorer({
           </div>
         )}
 
-        {/* Filter Bar: Severities, Topics, Regexes, Saved Queries & Export */}
-        <div className="flex flex-wrap items-center gap-2 border-t border-outline pt-3">
-          {/* Severity pills (Shape-Plus-Hue) */}
-          <div
-            role="group"
-            aria-label="Severity filters"
-            className="flex flex-wrap items-center gap-1"
-          >
-            {SEVERITY_PILLS.map((pill) => {
-              const active = severities.includes(pill.id);
-              return (
-                <button
-                  key={pill.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => toggleSeverity(pill.id)}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
-                    active
-                      ? pill.activeClass
-                      : 'border-outline bg-surface-container text-on-bg-secondary hover:border-outline-strong hover:text-on-bg'
-                  }`}
-                >
-                  <StatusGlyph status={pill.glyph} size={10} />
-                  <span>{pill.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Topic multi-select */}
-          <div
-            ref={(el) => {
-              popoverRefs.current.topics = el;
-            }}
-            className="relative"
-          >
+        {/* Filter Bar: Loki LogQL input OR VictoriaLogs structured filters */}
+        {isLokiDatasource ? (
+          <div className="flex flex-wrap items-center gap-2 border-t border-outline pt-3">
+            <Input
+              aria-label="Loki LogQL query"
+              mono
+              value={lokiQueryInput}
+              onChange={(event) => setLokiQueryInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  setLokiQuery(lokiQueryInput.trim() || '{job=~".+"}');
+                }
+              }}
+              placeholder='{job=~".+"}'
+              className="h-8 flex-1 text-xs"
+            />
             <Button
-              variant="secondary"
+              variant="primary"
               size="sm"
-              aria-expanded={openPopover === 'topics'}
-              leftIcon={<MaterialIcon name="tune" size={15} />}
-              onClick={() => setOpenPopover((curr) => (curr === 'topics' ? null : 'topics'))}
+              leftIcon={<MaterialIcon name="search" size={15} />}
+              onClick={() => setLokiQuery(lokiQueryInput.trim() || '{job=~".+"}')}
             >
-              {topics.length > 0 ? `Topics (${topics.length})` : 'Topics'}
+              Run LogQL
             </Button>
-            {openPopover === 'topics' && (
-              <div className="absolute left-0 top-full z-30 mt-1 w-64 rounded-lg border border-outline-strong bg-elevated p-2 shadow-floating">
-                <Input
-                  value={topicSearch}
-                  onChange={(event) => setTopicSearch(event.target.value)}
-                  placeholder="Filter topics..."
-                  className="mb-2 h-8 text-xs"
-                />
-                <div className="max-h-52 space-y-0.5 overflow-y-auto">
-                  {filteredTopics.map((topic) => {
-                    const checked = topics.includes(topic);
-                    return (
-                      <label
-                        key={topic}
-                        className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-surface-container"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleTopic(topic)}
-                          className="h-3.5 w-3.5 rounded border-outline accent-primary"
-                        />
-                        <span className="font-mono text-on-bg">{topic}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-                <div className="mt-2 flex items-center justify-between border-t border-outline pt-2">
-                  <Button variant="ghost" size="xs" onClick={() => setTopics([])}>
-                    Clear
-                  </Button>
-                  <Button variant="secondary" size="xs" onClick={() => setOpenPopover(null)}>
-                    Done
-                  </Button>
-                </div>
-              </div>
-            )}
           </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 border-t border-outline pt-3">
+            {/* Severity pills (Shape-Plus-Hue) */}
+            <div
+              role="group"
+              aria-label="Severity filters"
+              className="flex flex-wrap items-center gap-1"
+            >
+              {SEVERITY_PILLS.map((pill) => {
+                const active = severities.includes(pill.id);
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleSeverity(pill.id)}
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                      active
+                        ? pill.activeClass
+                        : 'border-outline bg-surface-container text-on-bg-secondary hover:border-outline-strong hover:text-on-bg'
+                    }`}
+                  >
+                    <StatusGlyph status={pill.glyph} size={10} />
+                    <span>{pill.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-          {/* Include & Exclude regex inputs */}
-          <div className="flex min-w-[14rem] flex-1 items-center gap-2">
-            <Input
-              aria-label="Include regex or search"
-              mono
-              value={includeRegexInput}
-              onChange={(event) => setIncludeRegexInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  setIncludeRegex(includeRegexInput.trim());
-                }
-              }}
-              placeholder="Include regex / search..."
-              className="h-8 text-xs"
-            />
-            <Input
-              aria-label="Exclude regex"
-              mono
-              value={excludeRegexInput}
-              onChange={(event) => setExcludeRegexInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  setExcludeRegex(excludeRegexInput.trim());
-                }
-              }}
-              placeholder="Exclude regex..."
-              className="h-8 text-xs"
-            />
-          </div>
-
-          {/* Saved Queries & Export */}
-          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Topic multi-select */}
             <div
               ref={(el) => {
-                popoverRefs.current.saved = el;
+                popoverRefs.current.topics = el;
               }}
               className="relative"
             >
               <Button
                 variant="secondary"
                 size="sm"
-                aria-expanded={openPopover === 'saved'}
-                leftIcon={<MaterialIcon name="history" size={15} />}
-                onClick={() => setOpenPopover((curr) => (curr === 'saved' ? null : 'saved'))}
+                aria-expanded={openPopover === 'topics'}
+                leftIcon={<MaterialIcon name="tune" size={15} />}
+                onClick={() => setOpenPopover((curr) => (curr === 'topics' ? null : 'topics'))}
               >
-                Saved
+                {topics.length > 0 ? `Topics (${topics.length})` : 'Topics'}
               </Button>
-              {openPopover === 'saved' && (
-                <div className="absolute right-0 top-full z-30 mt-1 w-72 rounded-lg border border-outline-strong bg-elevated p-2 shadow-floating">
-                  <div className="mb-2 flex items-center justify-between border-b border-outline pb-2">
-                    <span className="text-xs font-semibold text-on-bg">Saved Queries</span>
-                    <Button
-                      variant="primary"
-                      size="xs"
-                      leftIcon={<MaterialIcon name="add" size={14} />}
-                      onClick={() => {
-                        setOpenPopover(null);
-                        setSaveQueryError(null);
-                        setSaveModalOpen(true);
-                      }}
-                    >
-                      Save current
-                    </Button>
-                  </div>
-                  <div className="max-h-56 space-y-1 overflow-y-auto">
-                    {savedQueries.map((q) => (
-                      <div
-                        key={q.id}
-                        className="flex items-center justify-between gap-1 rounded-md px-2 py-1.5 hover:bg-surface-container"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleApplySavedQuery(q)}
-                          className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              {openPopover === 'topics' && (
+                <div className="absolute left-0 top-full z-30 mt-1 w-64 rounded-lg border border-outline-strong bg-elevated p-2 shadow-floating">
+                  <Input
+                    value={topicSearch}
+                    onChange={(event) => setTopicSearch(event.target.value)}
+                    placeholder="Filter topics..."
+                    className="mb-2 h-8 text-xs"
+                  />
+                  <div className="max-h-52 space-y-0.5 overflow-y-auto">
+                    {filteredTopics.map((topic) => {
+                      const checked = topics.includes(topic);
+                      return (
+                        <label
+                          key={topic}
+                          className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-surface-container"
                         >
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-on-bg">
-                              {q.name}
-                            </span>
-                            {q.is_shared && <Badge tone="primary">Shared</Badge>}
-                          </div>
-                          {q.description && (
-                            <p className="truncate text-[11px] text-on-bg-muted">{q.description}</p>
-                          )}
-                        </button>
-                        {q.can_edit && (
-                          <IconButton
-                            variant="ghost"
-                            size="sm"
-                            aria-label={`Delete saved query ${q.name}`}
-                            onClick={() => void handleDeleteSavedQuery(q.id)}
-                          >
-                            <MaterialIcon name="delete" size={15} />
-                          </IconButton>
-                        )}
-                      </div>
-                    ))}
-                    {savedQueries.length === 0 && (
-                      <p className="px-2 py-3 text-center text-xs text-on-bg-muted">
-                        No saved queries yet.
-                      </p>
-                    )}
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleTopic(topic)}
+                            className="h-3.5 w-3.5 rounded border-outline accent-primary"
+                          />
+                          <span className="font-mono text-on-bg">{topic}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-2 flex items-center justify-between border-t border-outline pt-2">
+                    <Button variant="ghost" size="xs" onClick={() => setTopics([])}>
+                      Clear
+                    </Button>
+                    <Button variant="secondary" size="xs" onClick={() => setOpenPopover(null)}>
+                      Done
+                    </Button>
                   </div>
                 </div>
               )}
             </div>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={exportingFormat === 'csv'}
-              leftIcon={<MaterialIcon name="download" size={15} />}
-              onClick={() => void handleExport('csv')}
-            >
-              CSV
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={exportingFormat === 'json'}
-              leftIcon={<MaterialIcon name="download" size={15} />}
-              onClick={() => void handleExport('json')}
-            >
-              JSON
-            </Button>
+            {/* Include & Exclude regex inputs */}
+            <div className="flex min-w-[14rem] flex-1 items-center gap-2">
+              <Input
+                aria-label="Include regex or search"
+                mono
+                value={includeRegexInput}
+                onChange={(event) => setIncludeRegexInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    setIncludeRegex(includeRegexInput.trim());
+                  }
+                }}
+                placeholder="Include regex / search..."
+                className="h-8 text-xs"
+              />
+              <Input
+                aria-label="Exclude regex"
+                mono
+                value={excludeRegexInput}
+                onChange={(event) => setExcludeRegexInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    setExcludeRegex(excludeRegexInput.trim());
+                  }
+                }}
+                placeholder="Exclude regex..."
+                className="h-8 text-xs"
+              />
+            </div>
+
+            {/* Saved Queries & Export */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div
+                ref={(el) => {
+                  popoverRefs.current.saved = el;
+                }}
+                className="relative"
+              >
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  aria-expanded={openPopover === 'saved'}
+                  leftIcon={<MaterialIcon name="history" size={15} />}
+                  onClick={() => setOpenPopover((curr) => (curr === 'saved' ? null : 'saved'))}
+                >
+                  Saved
+                </Button>
+                {openPopover === 'saved' && (
+                  <div className="absolute right-0 top-full z-30 mt-1 w-72 rounded-lg border border-outline-strong bg-elevated p-2 shadow-floating">
+                    <div className="mb-2 flex items-center justify-between border-b border-outline pb-2">
+                      <span className="text-xs font-semibold text-on-bg">Saved Queries</span>
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        leftIcon={<MaterialIcon name="add" size={14} />}
+                        onClick={() => {
+                          setOpenPopover(null);
+                          setSaveQueryError(null);
+                          setSaveModalOpen(true);
+                        }}
+                      >
+                        Save current
+                      </Button>
+                    </div>
+                    <div className="max-h-56 space-y-1 overflow-y-auto">
+                      {savedQueries.map((q) => (
+                        <div
+                          key={q.id}
+                          className="flex items-center justify-between gap-1 rounded-md px-2 py-1.5 hover:bg-surface-container"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleApplySavedQuery(q)}
+                            className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-medium text-on-bg">
+                                {q.name}
+                              </span>
+                              {q.is_shared && <Badge tone="primary">Shared</Badge>}
+                            </div>
+                            {q.description && (
+                              <p className="truncate text-[11px] text-on-bg-muted">
+                                {q.description}
+                              </p>
+                            )}
+                          </button>
+                          {q.can_edit && (
+                            <IconButton
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Delete saved query ${q.name}`}
+                              onClick={() => void handleDeleteSavedQuery(q.id)}
+                            >
+                              <MaterialIcon name="delete" size={15} />
+                            </IconButton>
+                          )}
+                        </div>
+                      ))}
+                      {savedQueries.length === 0 && (
+                        <p className="px-2 py-3 text-center text-xs text-on-bg-muted">
+                          No saved queries yet.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={exportingFormat === 'csv'}
+                leftIcon={<MaterialIcon name="download" size={15} />}
+                onClick={() => void handleExport('csv')}
+              >
+                CSV
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={exportingFormat === 'json'}
+                leftIcon={<MaterialIcon name="download" size={15} />}
+                onClick={() => void handleExport('json')}
+              >
+                JSON
+              </Button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Active removable filter chips */}
         {(topics.length > 0 || sourceIp.trim().length > 0) && (
@@ -1477,7 +1732,7 @@ export function LogExplorer({
           )}
 
           {/* 3 Clickable KPI Stat Cards (Parity w/ mikrotik-logs.json panels 201-203) */}
-          {!liveTailActive && (
+          {!liveTailActive && !isLokiDatasource && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <button
                 type="button"
@@ -1549,7 +1804,7 @@ export function LogExplorer({
           )}
 
           {/* Stacked Volume Histogram + Top Breakdown Bar Gauge */}
-          {!liveTailActive && (
+          {!liveTailActive && !isLokiDatasource && (
             <LogVolumePanels
               histogram={histogram}
               aggregations={aggregations}

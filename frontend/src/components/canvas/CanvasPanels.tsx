@@ -19,6 +19,7 @@ import {
   resolveDeviceMonitoringState,
   sanitizeDeviceMetricsForDisplay,
 } from '../deviceVisualState';
+import type { MonitoringAccess, MonitoringDrilldownInput } from '../monitoring/drilldown';
 import { buildAlertsPanelModel } from './panelAdapters';
 import type { RuntimeState } from './runtimeAdapters';
 
@@ -113,6 +114,8 @@ interface CanvasPanelsProps {
   onRemoveDeviceFromMap?: (deviceId: string) => void | Promise<void>;
   onSettingsChange?: () => void;
   onWinBoxAvailabilityChange?: (deviceId: string, hasWinboxProfile: boolean) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 /** Renders the CanvasPanels component within the topology canvas. */
@@ -135,6 +138,8 @@ export function CanvasPanels({
   onRemoveDeviceFromMap,
   onSettingsChange,
   onWinBoxAvailabilityChange,
+  onOpenMonitoring,
+  monitoringAccess,
 }: CanvasPanelsProps) {
   const [addressReachabilityByDevice, setAddressReachabilityByDevice] = useState<
     Map<string, DeviceAddressReachabilityPanelState>
@@ -288,6 +293,8 @@ export function CanvasPanels({
               detailMetrics={runtimeState.devicesById.get(device.id)?.metrics ?? null}
               onCheckAddressReachability={handleCheckAddressReachability}
               addressReachabilityState={addressReachabilityState}
+              onOpenMonitoring={onOpenMonitoring}
+              monitoringAccess={monitoringAccess}
               onPromoteAddress={
                 mutationBlocked
                   ? undefined
@@ -363,6 +370,8 @@ export function CanvasPanels({
                 link={liveLink}
                 readOnly={!editMode || mutationBlocked}
                 devices={devices}
+                onOpenMonitoring={onOpenMonitoring}
+                monitoringAccess={monitoringAccess}
                 onUpdated={() => {
                   setPanelContent(null);
                   void loadTopology(true);

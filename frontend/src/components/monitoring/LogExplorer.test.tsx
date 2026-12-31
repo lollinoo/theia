@@ -49,6 +49,27 @@ const mockDeleteSavedLogQuery = vi.fn();
 const mockFetchSyslogSettings = vi.fn();
 const mockUpdateSyslogSettings = vi.fn();
 
+const mockListMonitoringDatasources = vi.fn();
+const mockQueryMonitoringMetrics = vi.fn();
+const mockFetchMonitoringMetricLabels = vi.fn();
+const mockFetchMonitoringMetricLabelValues = vi.fn();
+const mockQueryMonitoringRawLogs = vi.fn();
+
+vi.mock('../../api/monitoringDatasources', async () => {
+  const actual = await vi.importActual<typeof import('../../api/monitoringDatasources')>(
+    '../../api/monitoringDatasources',
+  );
+  return {
+    ...actual,
+    listMonitoringDatasources: (...args: unknown[]) => mockListMonitoringDatasources(...args),
+    queryMonitoringMetrics: (...args: unknown[]) => mockQueryMonitoringMetrics(...args),
+    fetchMonitoringMetricLabels: (...args: unknown[]) => mockFetchMonitoringMetricLabels(...args),
+    fetchMonitoringMetricLabelValues: (...args: unknown[]) =>
+      mockFetchMonitoringMetricLabelValues(...args),
+    queryMonitoringRawLogs: (...args: unknown[]) => mockQueryMonitoringRawLogs(...args),
+  };
+});
+
 vi.mock('../../api/monitoringLogs', async () => {
   const actual = await vi.importActual<typeof import('../../api/monitoringLogs')>(
     '../../api/monitoringLogs',
@@ -283,6 +304,77 @@ function stubDefaultResponses() {
     ...sampleSyslogSettings,
     ...input,
   }));
+  mockListMonitoringDatasources.mockResolvedValue({
+    items: [
+      {
+        id: 'bundled-victoriametrics',
+        uid: 'bundled-victoriametrics',
+        name: 'VictoriaMetrics (Bundled)',
+        kind: 'metrics',
+        type: 'victoriametrics',
+        url: 'http://victoriametrics:8428',
+        is_system: true,
+        is_default: true,
+        configured: true,
+        auth_type: 'none',
+        custom_header_names: [],
+        has_secret: false,
+        tls_skip_verify: false,
+        timeout_seconds: 15,
+        extra: {},
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'bundled-victorialogs',
+        uid: 'bundled-victorialogs',
+        name: 'VictoriaLogs (Bundled)',
+        kind: 'logs',
+        type: 'victorialogs',
+        url: 'http://victorialogs:9428',
+        is_system: true,
+        is_default: true,
+        configured: true,
+        auth_type: 'none',
+        custom_header_names: [],
+        has_secret: false,
+        tls_skip_verify: false,
+        timeout_seconds: 15,
+        extra: {},
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+    ],
+  });
+  mockQueryMonitoringMetrics.mockResolvedValue({
+    datasource_id: 'bundled-victoriametrics',
+    result_type: 'matrix',
+    series: [],
+    duration_ms: 5,
+    step_seconds: 15,
+  });
+  mockFetchMonitoringMetricLabels.mockResolvedValue({
+    datasource_id: 'bundled-victoriametrics',
+    labels: ['device_id', 'hostname', 'if_name'],
+    duration_ms: 2,
+  });
+  mockFetchMonitoringMetricLabelValues.mockResolvedValue({
+    datasource_id: 'bundled-victoriametrics',
+    label: '__name__',
+    values: ['theia_device_cpu_utilization_percent', 'theia_interface_rx_bytes_total'],
+    duration_ms: 2,
+  });
+  mockQueryMonitoringRawLogs.mockResolvedValue({
+    datasource_id: 'loki-ext',
+    datasource_type: 'loki',
+    entries: [makeLogEntry(77, { message: 'loki raw stream entry' })],
+    count: 1,
+    has_more: false,
+    truncated: false,
+    duration_ms: 6,
+    start: '2026-12-31T01:00:00.000Z',
+    end: '2026-12-31T01:10:00.000Z',
+  });
 }
 
 function createSSELiveStream(entry: LogEntryDTO): Response {
@@ -325,7 +417,7 @@ describe('Monitoring UI components', () => {
   });
 
   describe('MonitoringWorkspace', () => {
-    it('gates Syslog Settings behind datasources:manage and hydrates fleet inventory', async () => {
+    it('gates Syslog Settings behind datasources:manage, shows RBAC tabs, and hydrates fleet inventory', async () => {
       currentPermissions = ['monitoring:read', 'logs:read', 'devices:read', 'topology:read'];
       const { rerender } = render(
         <MonitoringWorkspace
@@ -337,12 +429,26 @@ describe('Monitoring UI components', () => {
         />,
       );
 
+      // Metrics Explorer is first when monitoring:read is granted.
+      expect(screen.getByRole('tab', { name: 'Metrics Explorer' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      expect(screen.getByRole('tab', { name: 'Log Explorer' })).toBeInTheDocument();
+      expect(screen.queryByRole('tab', { name: 'Datasources' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Syslog Settings' })).not.toBeInTheDocument();
+
       await waitFor(() => {
-        expect(mockQueryMonitoringLogs).toHaveBeenCalled();
         expect(mockFetchDevices).toHaveBeenCalledTimes(1);
         expect(mockFetchAreas).toHaveBeenCalledTimes(1);
+        expect(mockListMonitoringDatasources).toHaveBeenCalledTimes(1);
       });
-      expect(screen.queryByRole('button', { name: 'Syslog Settings' })).not.toBeInTheDocument();
+
+      // Switch to Log Explorer tab and verify logs query runs.
+      fireEvent.click(screen.getByRole('tab', { name: 'Log Explorer' }));
+      await waitFor(() => {
+        expect(mockQueryMonitoringLogs).toHaveBeenCalled();
+      });
 
       currentPermissions = ['monitoring:read', 'logs:read', 'datasources:manage'];
       rerender(
@@ -355,6 +461,7 @@ describe('Monitoring UI components', () => {
         />,
       );
 
+      expect(screen.getByRole('tab', { name: 'Datasources' })).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Syslog Settings' }));
       await waitFor(() => {
         expect(mockFetchSyslogSettings).toHaveBeenCalledTimes(1);
@@ -362,7 +469,7 @@ describe('Monitoring UI components', () => {
       expect(screen.getByTestId('syslog-settings-drawer')).toHaveAttribute('aria-hidden', 'false');
     });
 
-    it('shows unavailable empty state when user has monitoring:read without logs:read', () => {
+    it('renders Metrics Explorer when user has monitoring:read without logs:read', async () => {
       currentPermissions = ['monitoring:read'];
       render(
         <MonitoringWorkspace
@@ -374,10 +481,125 @@ describe('Monitoring UI components', () => {
         />,
       );
 
-      expect(screen.getByText('Log Explorer unavailable')).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: 'Metrics Explorer' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      expect(screen.queryByRole('tab', { name: 'Log Explorer' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Run Query' })).toBeInTheDocument();
+      await waitFor(() => {
+        expect(mockListMonitoringDatasources).toHaveBeenCalledTimes(1);
+      });
       expect(mockQueryMonitoringLogs).not.toHaveBeenCalled();
+    });
+
+    it('shows Monitoring unavailable empty state when user lacks monitoring:read, logs:read, and datasources:manage', () => {
+      currentPermissions = [];
+      render(
+        <MonitoringWorkspace
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          selectedAreaId={null}
+          selectedMapId="map-1"
+        />,
+      );
+
+      expect(screen.getByText('Monitoring unavailable')).toBeInTheDocument();
+      expect(mockQueryMonitoringLogs).not.toHaveBeenCalled();
+      expect(mockListMonitoringDatasources).not.toHaveBeenCalled();
       expect(mockFetchDevices).not.toHaveBeenCalled();
       expect(mockFetchAreas).not.toHaveBeenCalled();
+    });
+
+    it('hydrates LogExplorer drill-down target and routes Loki datasources to raw log query without calling structured VL endpoints', async () => {
+      currentPermissions = ['logs:read', 'monitoring:system:read'];
+      render(
+        <LogExplorer
+          devices={sampleDevices}
+          areas={sampleAreas}
+          savedMaps={sampleMaps}
+          selectedAreaId={null}
+          selectedMapId="map-1"
+          initialTarget={{
+            tab: 'logs',
+            deviceId: DEV_1_ID,
+            interfaceName: 'ether1 (wan)',
+            start: '2026-12-31T00:00:00.000Z',
+            end: '2026-12-31T01:00:00.000Z',
+            requestId: 1,
+          }}
+          datasources={[
+            {
+              id: 'bundled-victorialogs',
+              uid: 'bundled-victorialogs',
+              name: 'VictoriaLogs (Bundled)',
+              kind: 'logs',
+              type: 'victorialogs',
+              url: 'http://victorialogs:9428',
+              is_system: true,
+              is_default: true,
+              configured: true,
+              auth_type: 'none',
+              custom_header_names: [],
+              has_secret: false,
+              tls_skip_verify: false,
+              timeout_seconds: 15,
+              extra: {},
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:00Z',
+            },
+            {
+              id: 'loki-ext',
+              uid: 'loki-ext',
+              name: 'External Loki',
+              kind: 'logs',
+              type: 'loki',
+              url: 'https://loki.internal:3100',
+              is_system: false,
+              is_default: false,
+              configured: true,
+              auth_type: 'none',
+              custom_header_names: [],
+              has_secret: false,
+              tls_skip_verify: false,
+              timeout_seconds: 15,
+              extra: { org_id: 'tenant-1' },
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(mockQueryMonitoringLogs).toHaveBeenCalledWith(
+          expect.objectContaining({
+            device_ids: [DEV_1_ID],
+            include_regex: 'ether1 \\(wan\\)',
+            start: '2026-12-31T00:00:00.000Z',
+            end: '2026-12-31T01:00:00.000Z',
+          }),
+          expect.any(Object),
+        );
+      });
+
+      const structuredCallsBeforeLoki = mockQueryMonitoringLogs.mock.calls.length;
+      fireEvent.change(screen.getByLabelText('Logs datasource'), { target: { value: 'loki-ext' } });
+
+      await waitFor(() => {
+        expect(mockQueryMonitoringRawLogs).toHaveBeenCalledWith(
+          expect.objectContaining({
+            datasource_id: 'loki-ext',
+            query: '{job=~".+"}',
+          }),
+          expect.any(Object),
+        );
+      });
+      expect(mockQueryMonitoringLogs.mock.calls.length).toBe(structuredCallsBeforeLoki);
+      expect(screen.getByRole('button', { name: 'Live Tail' })).toBeDisabled();
+      expect(screen.queryByLabelText('System Logs')).not.toBeInTheDocument();
+      expect(screen.getByText('loki raw stream entry')).toBeInTheDocument();
     });
   });
 

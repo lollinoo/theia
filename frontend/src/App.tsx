@@ -26,6 +26,11 @@ import type { ImportedNodePlacementRequest } from './components/canvas/importedN
 import { resolveDeviceVisualState } from './components/deviceVisualState';
 import { EncryptionKeyOnboardingModal } from './components/EncryptionKeyOnboardingModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import type {
+  MonitoringAccess,
+  MonitoringDrilldownInput,
+  MonitoringDrilldownTarget,
+} from './components/monitoring/drilldown';
 import NavigationPill, { type FleetHealthSummary } from './components/NavigationPill';
 import type { CreateMapDialogSubmit } from './components/topology-hub/CreateMapDialog';
 import type { DuplicateMapDialogSubmit } from './components/topology-hub/DuplicateMapDialog';
@@ -168,7 +173,9 @@ function App() {
   const [canvasInteractionActive, setCanvasInteractionActive] = useState(false);
   const [canvasChromeHidden, setCanvasChromeHidden] = useState(initialCanvasChromeHidden);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [monitoringTarget, setMonitoringTarget] = useState<MonitoringDrilldownTarget | null>(null);
 
+  const monitoringRequestSeqRef = useRef(0);
   const loadMapsSeqRef = useRef(0);
   const loadMapsAbortControllerRef = useRef<AbortController | null>(null);
   const createMapInFlightRef = useRef(false);
@@ -186,7 +193,14 @@ function App() {
   const effectiveRuntimeUpdatesPaused =
     runtimeUpdatesPaused || activeView === 'admin' || activeView === 'settings';
   const { hasPermission, logout, user } = useAuth();
-  const canViewMonitoring = hasPermission('monitoring:read') || hasPermission('logs:read');
+  const canReadMetrics = hasPermission('monitoring:read');
+  const canReadLogs = hasPermission('logs:read');
+  const canManageDatasources = hasPermission('datasources:manage');
+  const canViewMonitoring = canReadMetrics || canReadLogs || canManageDatasources;
+  const monitoringAccess = useMemo<MonitoringAccess>(
+    () => ({ metrics: canReadMetrics, logs: canReadLogs }),
+    [canReadLogs, canReadMetrics],
+  );
   const canViewAdmin = hasPermission('admin:dashboard:read');
   const canReadSettings = hasPermission('settings:read');
   const canUpdateSettings = hasPermission('settings:update');
@@ -308,10 +322,26 @@ function App() {
     requestCanvasFitView();
   }, [requestCanvasFitView]);
 
+  const handleOpenMonitoring = useCallback(
+    (input: MonitoringDrilldownInput) => {
+      if ((input.tab === 'metrics' && !canReadMetrics) || (input.tab === 'logs' && !canReadLogs)) {
+        return;
+      }
+      const requestId = ++monitoringRequestSeqRef.current;
+      setMonitoringTarget({ ...input, requestId });
+      setActiveView('monitoring');
+    },
+    [canReadLogs, canReadMetrics],
+  );
+  const onOpenMonitoring = canReadMetrics || canReadLogs ? handleOpenMonitoring : undefined;
+
   const handleViewChange = useCallback(
     (view: ActiveView) => {
       if (view === 'monitoring' && !canViewMonitoring) {
         return;
+      }
+      if (view === 'monitoring') {
+        setMonitoringTarget(null);
       }
       if (view === 'admin' && !canViewAdmin) {
         return;
@@ -782,6 +812,8 @@ function App() {
                   onSetPrimaryMap={handleSetPrimaryMap}
                   canOpenSettings={canOpenSettings}
                   onOpenSettings={handleOpenSettings}
+                  onOpenMonitoring={onOpenMonitoring}
+                  monitoringAccess={monitoringAccess}
                 />
               </Suspense>
             </ErrorBoundary>
@@ -827,6 +859,8 @@ function App() {
                   onInteractionActiveChange={setCanvasInteractionActive}
                   onActiveAlertCountChange={setCanvasAlertCount}
                   onChromeHiddenChange={handleCanvasChromeHiddenChange}
+                  onOpenMonitoring={onOpenMonitoring}
+                  monitoringAccess={monitoringAccess}
                 />
               </ReactFlowProvider>
             </ErrorBoundary>
@@ -861,6 +895,8 @@ function App() {
                   onAreaSelect={handleAreaFilterSelect}
                   onOpenMap={openCanvasView}
                   loading={canvasTopologyLoading}
+                  onOpenMonitoring={onOpenMonitoring}
+                  monitoringAccess={monitoringAccess}
                 />
               </Suspense>
             </ErrorBoundary>
@@ -879,6 +915,7 @@ function App() {
                   savedMaps={canvasMaps}
                   selectedAreaId={selectedAreaId}
                   selectedMapId={selectedMapId}
+                  initialTarget={monitoringTarget}
                 />
               </Suspense>
             </ErrorBoundary>

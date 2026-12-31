@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ResolvedTheme } from '../../contexts/ThemeContext';
 import type { Area, Device } from '../../types/api';
+import type { MonitoringAccess, MonitoringDrilldownInput } from '../monitoring/drilldown';
 import { DeviceRow } from './DeviceRow';
 import type { RuntimeDeviceRow } from './runtimeDeviceRows';
 
@@ -28,6 +29,8 @@ interface DeviceTableProps {
   onBackupHistory: (device: Device) => void;
   onViewConfig: (device: Device) => void;
   onDeletePermanently?: (device: Device) => void;
+  onOpenMonitoring?: (target: MonitoringDrilldownInput) => void;
+  monitoringAccess?: MonitoringAccess;
 }
 
 const textCollator = new Intl.Collator(undefined, { sensitivity: 'accent' });
@@ -57,6 +60,8 @@ export function DeviceTable({
   onBackupHistory,
   onViewConfig,
   onDeletePermanently,
+  onOpenMonitoring,
+  monitoringAccess,
 }: DeviceTableProps) {
   const [sortKey, setSortKey] = useState<SortKey>('hostname');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
@@ -214,6 +219,8 @@ export function DeviceTable({
       onBackupHistory={onBackupHistory}
       onViewConfig={onViewConfig}
       onDeletePermanently={onDeletePermanently}
+      onOpenMonitoring={onOpenMonitoring}
+      monitoringAccess={monitoringAccess}
     />
   );
 
