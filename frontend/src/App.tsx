@@ -54,6 +54,11 @@ const Dashboard = lazy(() =>
     default: m.Dashboard,
   })),
 );
+const MonitoringWorkspace = lazy(() =>
+  import('./components/monitoring/MonitoringWorkspace').then((m) => ({
+    default: m.MonitoringWorkspace,
+  })),
+);
 const TopologyHub = lazy(() =>
   import('./components/topology-hub/TopologyHub').then((m) => ({
     default: m.TopologyHub,
@@ -86,7 +91,7 @@ const DeleteMapDialog = lazy(() =>
 );
 
 /** Top-level route-like application views rendered without unmounting the canvas runtime. */
-export type ActiveView = 'hub' | 'canvas' | 'dashboard' | 'admin' | 'settings';
+export type ActiveView = 'hub' | 'canvas' | 'dashboard' | 'monitoring' | 'admin' | 'settings';
 
 const viewLayerBaseClass = 'absolute inset-0 h-full w-full';
 const canvasChromeHiddenStorageKey = 'theia.canvas.chromeHidden';
@@ -181,6 +186,7 @@ function App() {
   const effectiveRuntimeUpdatesPaused =
     runtimeUpdatesPaused || activeView === 'admin' || activeView === 'settings';
   const { hasPermission, logout, user } = useAuth();
+  const canViewMonitoring = hasPermission('monitoring:read') || hasPermission('logs:read');
   const canViewAdmin = hasPermission('admin:dashboard:read');
   const canReadSettings = hasPermission('settings:read');
   const canUpdateSettings = hasPermission('settings:update');
@@ -304,6 +310,9 @@ function App() {
 
   const handleViewChange = useCallback(
     (view: ActiveView) => {
+      if (view === 'monitoring' && !canViewMonitoring) {
+        return;
+      }
       if (view === 'admin' && !canViewAdmin) {
         return;
       }
@@ -315,7 +324,7 @@ function App() {
         requestCanvasFitView();
       }
     },
-    [canOpenUserSettings, canViewAdmin, requestCanvasFitView],
+    [canOpenUserSettings, canViewAdmin, canViewMonitoring, requestCanvasFitView],
   );
 
   const handleManageMaps = useCallback(() => {
@@ -349,13 +358,16 @@ function App() {
   }, [canOpenSettings]);
 
   useEffect(() => {
+    if (activeView === 'monitoring' && !canViewMonitoring) {
+      setActiveView('canvas');
+    }
     if (activeView === 'admin' && !canViewAdmin) {
       setActiveView('canvas');
     }
     if (activeView === 'settings' && !canOpenUserSettings) {
       setActiveView('canvas');
     }
-  }, [activeView, canOpenUserSettings, canViewAdmin]);
+  }, [activeView, canOpenUserSettings, canViewAdmin, canViewMonitoring]);
 
   const handleSelectMapContext = useCallback((map: CanvasMap) => {
     const isSameMap = selectedMapIdRef.current === map.id;
@@ -728,6 +740,7 @@ function App() {
           alertCount={activeAlertCount}
           onQuickSearch={handleQuickSearch}
           onQuickAlerts={handleQuickAlerts}
+          canViewMonitoring={canViewMonitoring}
           canViewAdmin={canViewAdmin}
           canViewSettings={canOpenUserSettings}
           userLabel={user?.display_name || user?.username || 'User'}
@@ -848,6 +861,24 @@ function App() {
                   onAreaSelect={handleAreaFilterSelect}
                   onOpenMap={openCanvasView}
                   loading={canvasTopologyLoading}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
+        {canViewMonitoring && activeView === 'monitoring' && (
+          <div
+            {...viewLayerStateProps(activeView === 'monitoring')}
+            className={viewLayerClass(activeView === 'monitoring', 'overflow-hidden')}
+          >
+            <ErrorBoundary label="Monitoring" resetKey={activeView}>
+              <Suspense fallback={<ViewLoadingFallback label="Monitoring" />}>
+                <MonitoringWorkspace
+                  devices={canvasDevices}
+                  areas={navigationAreas}
+                  savedMaps={canvasMaps}
+                  selectedAreaId={selectedAreaId}
+                  selectedMapId={selectedMapId}
                 />
               </Suspense>
             </ErrorBoundary>

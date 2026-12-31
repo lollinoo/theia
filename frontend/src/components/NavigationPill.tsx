@@ -40,6 +40,7 @@ interface NavigationPillProps {
   alertCount?: number;
   onQuickSearch?: () => void;
   onQuickAlerts?: () => void;
+  canViewMonitoring?: boolean;
   canViewAdmin?: boolean;
   canViewSettings?: boolean;
   userLabel?: string;
@@ -61,6 +62,7 @@ export const NavigationPill = memo(function NavigationPill({
   alertCount = 0,
   onQuickSearch,
   onQuickAlerts,
+  canViewMonitoring = true,
   canViewAdmin = false,
   canViewSettings = false,
   userLabel = 'User',
@@ -99,6 +101,7 @@ export const NavigationPill = memo(function NavigationPill({
   const isTopologyContextView = activeView === 'canvas' || activeView === 'dashboard';
   const isAllAreas = isTopologyContextView && selectedAreaId === null;
   const isDashboard = activeView === 'dashboard';
+  const isMonitoring = activeView === 'monitoring';
   const isAdmin = activeView === 'admin';
   const isSettings = activeView === 'settings';
   const normalizedUserLabel = userLabel.trim() || 'User';
@@ -449,6 +452,19 @@ export const NavigationPill = memo(function NavigationPill({
           >
             <MaterialIcon name="devices" size={20} />
           </button>
+
+          {canViewMonitoring && (
+            <button
+              type="button"
+              onClick={() => onViewChange('monitoring')}
+              aria-label="Monitoring"
+              aria-current={isMonitoring ? 'page' : undefined}
+              title="Monitoring"
+              className={`inline-flex ${railNavItemClass(isMonitoring)}`}
+            >
+              <MaterialIcon name="speed" size={20} />
+            </button>
+          )}
         </div>
       </nav>
 

@@ -98,6 +98,7 @@ vi.mock('./components/NavigationPill', () => ({
     onMapSelect,
     onManageMaps,
     onLogout,
+    canViewMonitoring,
     canViewAdmin,
     userLabel,
   }: {
@@ -105,9 +106,12 @@ vi.mock('./components/NavigationPill', () => ({
     maps: CanvasMap[];
     selectedMapId: string | null;
     selectedMapName: string;
+    canViewMonitoring?: boolean;
     canViewAdmin: boolean;
     userLabel: string;
-    onViewChange: (view: 'hub' | 'canvas' | 'dashboard' | 'admin' | 'settings') => void;
+    onViewChange: (
+      view: 'hub' | 'canvas' | 'dashboard' | 'monitoring' | 'admin' | 'settings',
+    ) => void;
     onAreaSelect: (areaId: string | null) => void;
     onMapSelect: (map: CanvasMap) => void;
     onManageMaps: () => void;
@@ -126,6 +130,11 @@ vi.mock('./components/NavigationPill', () => ({
       <button type="button" onClick={() => onViewChange('dashboard')}>
         Dashboard
       </button>
+      {canViewMonitoring && (
+        <button type="button" onClick={() => onViewChange('monitoring')}>
+          Monitoring
+        </button>
+      )}
       {canViewAdmin && (
         <button type="button" onClick={() => onViewChange('admin')}>
           Admin
@@ -514,6 +523,28 @@ vi.mock('./components/settings/UserSettingsPage', () => {
   return {
     default: MockUserSettingsPage,
     UserSettingsPage: MockUserSettingsPage,
+  };
+});
+
+vi.mock('./components/monitoring/MonitoringWorkspace', () => {
+  const MockMonitoringWorkspace = ({
+    devices,
+    areas,
+    savedMaps,
+  }: {
+    devices: Device[];
+    areas: Area[];
+    savedMaps: CanvasMap[];
+  }) => (
+    <div data-testid="monitoring-workspace">
+      <span>{`monitoring-devices:${devices.length}`}</span>
+      <span>{`monitoring-areas:${areas.length}`}</span>
+      <span>{`monitoring-maps:${savedMaps.length}`}</span>
+    </div>
+  );
+  return {
+    default: MockMonitoringWorkspace,
+    MonitoringWorkspace: MockMonitoringWorkspace,
   };
 });
 
@@ -1648,5 +1679,34 @@ describe('App', () => {
     await clickButton('Create empty map');
     const reopenedDialog = await screen.findByRole('dialog', { name: 'Create map' });
     expect(within(reopenedDialog).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps Canvas mounted with inert/opacity-zero and WebSocket unpaused on Monitoring, and hides Monitoring without permission', async () => {
+    // Without monitoring:read or logs:read, Monitoring nav button is hidden.
+    hasPermissionMock.mockReturnValue(false);
+    const { unmount } = await renderApp();
+    expect(screen.queryByRole('button', { name: 'Monitoring' })).not.toBeInTheDocument();
+    unmount();
+
+    // With monitoring:read, switching to Monitoring keeps Canvas mounted and WS unpaused.
+    hasPermissionMock.mockImplementation((permission: string) => permission === 'monitoring:read');
+    await renderApp();
+    expect(screen.getByRole('button', { name: 'Monitoring' })).toBeInTheDocument();
+
+    await clickButton('Monitoring');
+    expect(await screen.findByTestId('monitoring-workspace')).toBeInTheDocument();
+
+    const canvasViewport = screen.getByTestId('canvas').parentElement;
+    expect(canvasViewport).not.toHaveClass('hidden');
+    expect(canvasViewport).toHaveClass('opacity-0');
+    expect(canvasViewport).toHaveClass('theia-opacity-zero');
+    expect(canvasViewport).toHaveAttribute('inert');
+
+    expect(useWebSocketMock).toHaveBeenLastCalledWith('/api/v1/ws', null, {
+      requireRuntimeBootstrap: true,
+      runtimeUpdatesPaused: false,
+      trackConnected: false,
+      trackPollingHealth: false,
+    });
   });
 });
